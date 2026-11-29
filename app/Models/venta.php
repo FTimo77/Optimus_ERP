@@ -18,6 +18,7 @@ class Venta extends Model
         'id_vehiculo',
         'id_user',
         'id_metodo_pago',
+        'id_fuente_venta',
         'tipo_operacion',
         'precio_base',
         'precio_acordado',
@@ -100,6 +101,11 @@ class Venta extends Model
     public function metodo_pago(): BelongsTo
     {
         return $this->belongsTo(Metodo_pago::class, 'id_metodo_pago', 'id_metodo_pago');
+    }
+
+    public function fuenteVenta(): BelongsTo
+    {
+        return $this->belongsTo(FuenteVenta::class, 'id_fuente_venta', 'id_fuente_venta');
     }
 
     public function pagos(): HasMany

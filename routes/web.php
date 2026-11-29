@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AdminCatalogosController;
 use App\Http\Controllers\InventarioVehiculoController;
 use App\Http\Controllers\MisVentasController;
 use App\Http\Controllers\ProfileController;
@@ -125,6 +126,14 @@ Route::middleware(['auth'])->group(function () {
     Route::patch('/usuarios/{user}/rol', [UsuarioController::class, 'actualizarRol'])
         ->name('usuarios.rol.update');
 
+    // 4.1 CONFIGURACIÓN DE CATÁLOGOS MAESTROS (Solo Administrador)
+    Route::middleware(['role:Administrador'])->prefix('admin/catalogos')->name('admin.catalogos.')->group(function () {
+        Route::get('/', [AdminCatalogosController::class, 'index'])->name('index');
+        Route::post('/{catalogo}', [AdminCatalogosController::class, 'store'])->name('store');
+        Route::put('/{catalogo}/{id}', [AdminCatalogosController::class, 'update'])->name('update');
+        Route::patch('/{catalogo}/{id}/toggle-activo', [AdminCatalogosController::class, 'toggleActivo'])->name('toggle-activo');
+    });
+
     // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Administrador)
     Route::get('/mis-ventas', [MisVentasController::class, 'index'])
         ->name('mis-ventas.index');
@@ -132,6 +141,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('mis-ventas.iniciar');
     Route::get('/mis-ventas/{venta}', [MisVentasController::class, 'show'])
         ->name('mis-ventas.show');
+    Route::patch('/mis-ventas/{venta}/fuente-venta', [MisVentasController::class, 'actualizarFuenteVenta'])
+        ->name('mis-ventas.fuente-venta.update');
     Route::patch('/mis-ventas/{venta}/operacion', [MisVentasController::class, 'actualizarOperacion'])
         ->name('mis-ventas.operacion.update');
     Route::post('/mis-ventas/{venta}/solicitar-descuento', [MisVentasController::class, 'solicitarAprobacionDescuento'])

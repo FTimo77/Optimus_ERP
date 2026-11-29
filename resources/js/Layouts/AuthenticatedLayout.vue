@@ -81,6 +81,13 @@ const showingNavigationDropdown = ref(false);
                                 >
                                     Usuarios
                                 </NavLink>
+                                <NavLink
+                                    v-if="$page.props.auth.roles?.includes('Administrador')"
+                                    :href="route('admin.catalogos.index')"
+                                    :active="route().current('admin.catalogos.*')"
+                                >
+                                    Catálogos
+                                </NavLink>
                             </div>
                         </div>
 
@@ -226,6 +233,13 @@ const showingNavigationDropdown = ref(false);
                             :active="route().current('usuarios.*')"
                         >
                             Usuarios
+                        </ResponsiveNavLink>
+                        <ResponsiveNavLink
+                            v-if="$page.props.auth.roles?.includes('Administrador')"
+                            :href="route('admin.catalogos.index')"
+                            :active="route().current('admin.catalogos.*')"
+                        >
+                            Configuración / Catálogos
                         </ResponsiveNavLink>
                     </div>
 

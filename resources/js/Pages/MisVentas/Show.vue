@@ -14,6 +14,10 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    fuentesVenta: {
+        type: Array,
+        default: () => [],
+    },
     success: {
         type: String,
         default: null,
@@ -48,6 +52,33 @@ watch(
         }
     },
 );
+
+// 0. Formulario de Fuente de Venta (Origen comercial)
+const fuenteVentaForm = useForm({
+    id_fuente_venta: props.venta.id_fuente_venta || '',
+});
+const fuenteVentaGuardadaOk = ref(false);
+
+watch(
+    () => props.venta.id_fuente_venta,
+    (nuevoValor) => {
+        fuenteVentaForm.id_fuente_venta = nuevoValor || '';
+    },
+);
+
+const guardarFuenteVenta = () => {
+    if (!fuenteVentaForm.id_fuente_venta) {
+        return;
+    }
+
+    fuenteVentaGuardadaOk.value = false;
+    fuenteVentaForm.patch(route('mis-ventas.fuente-venta.update', props.venta.id_venta), {
+        preserveScroll: true,
+        onSuccess: () => {
+            fuenteVentaGuardadaOk.value = true;
+        },
+    });
+};
 
 // 1. Formulario de Tipo de Operación y Precio Acordado
 const operacionForm = useForm({
@@ -975,6 +1006,73 @@ const estadoClases = (estado) => ({
                             Descargar constancia (.docx)
                         </a>
                     </div>
+                </section>
+
+                <!-- ORIGEN DE LA VENTA (FUENTE DE VENTA) -->
+                <section class="rounded-lg border border-indigo-200 bg-white p-4 shadow-sm">
+                    <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                        <div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h3 class="text-xs font-extrabold uppercase tracking-wide text-indigo-950">
+                                    Origen de la Venta (Fuente comercial)
+                                </h3>
+                                <span
+                                    v-if="venta.fuente_venta_nombre"
+                                    class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
+                                >
+                                    ✓ {{ venta.fuente_venta_nombre }}
+                                </span>
+                                <span
+                                    v-else
+                                    class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900"
+                                >
+                                    Sin registrar
+                                </span>
+                            </div>
+                            <p class="mt-0.5 text-xs text-gray-500">
+                                Indica por qué canal llegó el cliente (Patio, Marketplace, Pauta, Referido, etc.). Se guarda automáticamente al seleccionar.
+                            </p>
+                        </div>
+
+                        <div class="flex w-full items-center gap-2 sm:w-auto">
+                            <label for="fuente-venta-select" class="sr-only">Fuente de venta</label>
+                            <select
+                                id="fuente-venta-select"
+                                v-model="fuenteVentaForm.id_fuente_venta"
+                                :disabled="fuenteVentaForm.processing"
+                                class="block w-full rounded-md border-gray-300 bg-white text-sm font-medium text-gray-900 shadow-xs focus:border-indigo-500 focus:ring-indigo-500 sm:w-64"
+                                @change="guardarFuenteVenta"
+                            >
+                                <option value="" disabled>Seleccione el origen de la venta...</option>
+                                <option
+                                    v-for="fuente in fuentesVenta"
+                                    :key="fuente.id_fuente_venta"
+                                    :value="fuente.id_fuente_venta"
+                                >
+                                    {{ fuente.nombre }}
+                                </option>
+                            </select>
+                            <span
+                                v-if="fuenteVentaForm.processing"
+                                class="whitespace-nowrap text-xs font-semibold text-indigo-700"
+                            >
+                                Guardando...
+                            </span>
+                            <span
+                                v-else-if="fuenteVentaGuardadaOk"
+                                class="whitespace-nowrap text-xs font-bold text-emerald-700"
+                            >
+                                Guardado
+                            </span>
+                        </div>
+                    </div>
+                    <p
+                        v-if="fuenteVentaForm.errors.id_fuente_venta"
+                        role="alert"
+                        class="mt-2 text-xs font-medium text-red-600"
+                    >
+                        {{ fuenteVentaForm.errors.id_fuente_venta }}
+                    </p>
                 </section>
 
                 <!-- PASO 1: IDENTIFICACIÓN DEL COMPRADOR (SUBIDA Y ESCANEO DE CÉDULA CON IA EN SEGUNDO PLANO) -->

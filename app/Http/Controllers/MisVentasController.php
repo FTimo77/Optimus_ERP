@@ -7,6 +7,7 @@ use App\Models\Credito;
 use App\Models\CuotaCredito;
 use App\Models\Documentos_vehiculo;
 use App\Models\estado_vehiculo as EstadoVehiculo;
+use App\Models\FuenteVenta;
 use App\Models\Metodo_pago as MetodoPago;
 use App\Models\Movimientos_vehiculo;
 use App\Models\PagoCredito;
@@ -281,6 +282,7 @@ class MisVentasController extends Controller
             'vehiculo.clase',
             'vehiculo.transmision',
             'vehiculo.patio',
+            'fuenteVenta',
             'vehiculo.estado',
             'vehiculo.tipoContrato',
             'vehiculo.documentos.tipoContrato',
@@ -415,11 +417,21 @@ class MisVentasController extends Controller
         $estrategiaConstancia = $this->constanciaVentaGeneratorService->resolverEstrategia($venta);
         $vendedorAnterior = $this->constanciaVentaGeneratorService->resolverDatosClienteVendedor($venta);
 
+        $fuentesVenta = Schema::hasTable('fuente_venta')
+            ? FuenteVenta::query()
+                ->where('activo', true)
+                ->orderBy('nombre')
+                ->get(['id_fuente_venta', 'nombre', 'descripcion'])
+            : collect();
+
         return Inertia::render('MisVentas/Show', [
             'tasasInteres' => $tasasInteres,
+            'fuentesVenta' => $fuentesVenta,
             'venta' => [
                 'id_venta' => $venta->id_venta,
                 'id_cliente' => $venta->id_cliente,
+                'id_fuente_venta' => $venta->id_fuente_venta,
+                'fuente_venta_nombre' => $venta->fuenteVenta?->nombre,
                 'cliente_nombre' => $venta->cliente
                     ? $venta->cliente->nombre_completo
                     : ($venta->datos_cedula_comprador['nombre_completo'] ?? null),
@@ -498,6 +510,46 @@ class MisVentasController extends Controller
             ],
             'success' => session('success'),
         ]);
+    }
+
+    public function actualizarFuenteVenta(Request $request, Venta $venta): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($this->puedeAccederVenta($usuario, $venta), 403);
+
+        $validated = $request->validate([
+            'id_fuente_venta' => ['required', 'integer', 'exists:fuente_venta,id_fuente_venta'],
+        ]);
+
+        DB::transaction(function () use ($usuario, $venta, $validated): void {
+            $ventaBloqueada = Venta::query()
+                ->with('fuenteVenta')
+                ->whereKey($venta->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $fuenteAnterior = $ventaBloqueada->fuenteVenta?->nombre;
+            $fuenteNueva = FuenteVenta::query()->findOrFail((int) $validated['id_fuente_venta']);
+
+            $ventaBloqueada->update([
+                'id_fuente_venta' => $fuenteNueva->id_fuente_venta,
+            ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Actualización de Fuente de Venta']);
+            $descripcion = $fuenteAnterior !== null && $fuenteAnterior !== $fuenteNueva->nombre
+                ? "Fuente de venta actualizada de «{$fuenteAnterior}» a «{$fuenteNueva->nombre}» por {$usuario->name}."
+                : "Fuente de venta registrada: «{$fuenteNueva->nombre}» por {$usuario->name}.";
+
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $ventaBloqueada->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => $descripcion,
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', 'Fuente de venta registrada correctamente.');
     }
 
     public function actualizarOperacion(Request $request, Venta $venta): RedirectResponse

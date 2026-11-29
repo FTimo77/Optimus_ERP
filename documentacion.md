@@ -209,6 +209,29 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-29 — Catálogo `fuente_venta` en Mis Ventas y Panel de Administración de Catálogos Maestros
+- **Resumen funcional:**
+  1. Se creó el catálogo `fuente_venta` (con seeder `FuenteVentaSeeder`: Patio, Marketplace, Pauta de Instagram, Pauta de Facebook, Referido, Web / Redes Orgánicas, Otro) vinculado a `ventas.id_fuente_venta`. Al inicio de `MisVentas/Show.vue`, se incorporó el selector de **Origen de la Venta** con guardado inmediato (`PATCH /mis-ventas/{venta}/fuente-venta`) y registro automático en el Kardex (`movimientos_vehiculos`).
+  2. Se implementó la sección **Configuración / Catálogos** (`/admin/catalogos`), visible y accesible exclusivamente para el rol **`Administrador`** (`middleware(['auth', 'role:Administrador'])`), permitiendo crear, editar y activar/desactivar registros de los 12 catálogos maestros (`fuente_venta`, `tipo_contrato`, `tipo_cliente`, `tasas_interes`, `patio`, `marca_vehiculo`, `clase_vehiculo`, `color_vehiculo`, `tipo_combustible`, `transmision`, `pais`, `estado_vehiculo`) sin eliminar físicamente registros referenciados por llaves foráneas.
+- **Base de datos:**
+  - Migración: `database/migrations/2026_11_29_140000_create_fuente_venta_and_add_activo_to_catalogs.php` (crea `fuente_venta`, agrega `ventas.id_fuente_venta` FK nullable y añade columna booleana `activo` a las 10 tablas catálogo que no la tenían).
+  - Seeder: `database/seeders/FuenteVentaSeeder.php` (registrado en `DatabaseSeeder.php`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_11_29_140000_create_fuente_venta_and_add_activo_to_catalogs.php` (nuevo)
+  - `app/Models/FuenteVenta.php` (nuevo)
+  - `app/Models/venta.php` (`id_fuente_venta`, relación `fuenteVenta()`)
+  - `database/seeders/FuenteVentaSeeder.php` (nuevo)
+  - `database/seeders/DatabaseSeeder.php`
+  - `bootstrap/app.php` (alias de middleware Spatie `role`, `permission`, `role_or_permission`)
+  - `app/Http/Controllers/MisVentasController.php` (`show`, `actualizarFuenteVenta`)
+  - `app/Http/Controllers/AdminCatalogosController.php` (nuevo)
+  - `routes/web.php` (`mis-ventas.fuente-venta.update`, grupo `admin.catalogos.*`)
+  - `resources/js/Layouts/AuthenticatedLayout.vue` (enlace **Catálogos** solo para `Administrador`)
+  - `resources/js/Pages/MisVentas/Show.vue` (selector inicial de Origen de la Venta)
+  - `resources/js/Pages/Admin/Catalogos/Index.vue` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `php artisan migrate`, `php artisan db:seed --class=FuenteVentaSeeder`, `npm run build`.
+
 ### 2026-11-26 — Reglas de categoría Empresa en Validación Documental e Inventario (`Contrato de compra y venta`)
 - **Resumen funcional:** Para expedientes y vehículos de categoría **Empresa**:
   1. En `ValidacionDocumentos/Show.vue` (`TablaDocumentacionCard.vue`) y `ValidacionDocumentosController` (`escanearCedula`, `generarConstancia`), se deshabilitó/ocultó la subida de cédula del vendedor y la generación de constancia con el aviso *«Datos respaldados por el Proveedor registrado»*, eliminando el bloqueo de `pendiente_constancia`.
