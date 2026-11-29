@@ -209,6 +209,26 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-29 — Adaptación del motor de auditoría vehicular (`auditoria_completa.cjs`) para Linux / Docker / Render y soporte de proxy ecuatoriano (`AUDITORIA_PROXY_URL`)
+- **Resumen funcional:** Se endureció el motor de auditoría en Node.js/Puppeteer para ejecutarse de forma estable en contenedores Linux con `/dev/shm` limitado (Render/Docker) y tolerar bloqueos WAF/geobloqueo de IPs extranjeras hacia portales de Ecuador:
+  1. **Puppeteer en Linux/Docker (`auditoria_completa.cjs`):** Resolución automática de `PUPPETEER_EXECUTABLE_PATH` / `/usr/bin/chromium` en Linux (condicionando rutas de Windows solo a `process.platform === 'win32'`) y flags `--no-sandbox`, `--disable-setuid-sandbox`, `--disable-dev-shm-usage`, `--disable-gpu`, `--no-zygote`, `--disable-blink-features=AutomationControlled`.
+  2. **Helper compartido (`scripts/auditoria/proxy_helper.cjs`):** Implementa `fetchConProxyOpcional` (túnel HTTP CONNECT nativo sin dependencias externas) y `abrirPaginaAislada` (`browser.createBrowserContext()` + `page.authenticate()` + cierre garantizado en `finally`) controlados por la variable de entorno opcional `AUDITORIA_PROXY_URL` (`http://usuario:password@host:puerto`).
+  3. **Resiliencia y fallbacks:**
+     - `propietario.cjs`: HTTP directo/proxy → fallback en pestaña aislada de Puppeteer → respaldo secundario desde SRI (`vehiculo.nombrePropietario`/`razonSocial`) o AMT (`propietario_detectado`) en `auditoria_completa.cjs`.
+     - `fiscalia.cjs`: HTTP directo/proxy con captura real de `HTTP 403`/timeouts → fallback en contexto aislado con espera dinámica (`waitForFunction`, 15 s) y diagnóstico detallado en `error` y `motivo`.
+     - `amt.cjs`: timeout ampliado a 18 s, detección explícita de `HTTP 403`/HTML WAF y errores de descifrado AES sin fallos silenciosos.
+     - `sri.cjs`: ejecución en contexto aislado `BrowserContext` con cierre limpio en `finally`.
+- **Archivos creados o modificados:**
+  - `scripts/auditoria/proxy_helper.cjs` (nuevo)
+  - `auditoria_completa.cjs`
+  - `scripts/auditoria/propietario.cjs`
+  - `scripts/auditoria/amt.cjs`
+  - `scripts/auditoria/fiscalia.cjs`
+  - `scripts/auditoria/sri.cjs`
+  - `.env.example` (`AUDITORIA_PROXY_URL`)
+  - `documentacion.md`
+- **Variables de entorno opcionales en Render:** Definir `AUDITORIA_PROXY_URL=http://usuario:password@host:puerto` únicamente si los portales estatales bloquean la IP del contenedor.
+
 ### 2026-11-29 — Normalización de mayúsculas/minúsculas para compatibilidad total con Linux (PSR-4, Inertia y Git)
 - **Resumen funcional:** Se corrigieron todas las discrepancias de mayúsculas y minúsculas entre el índice de Git, el autoloader PSR-4 de Composer y el resolvedor de páginas de Inertia/Vite para despliegue en servidores Linux (Docker / Render):
   1. Se renombraron mediante `git mv` los **22 modelos Eloquent** en `app/Models/` para que el nombre de archivo coincida carácter por carácter con el nombre de su clase (`Clase_Vehiculo.php`, `Cliente.php`, `Color_vehiculo.php`, `Documentos_vehiculo.php`, `Estado_vehiculo.php`, `Imagen_vehiculo.php`, `Inspeccion_detalle.php`, `Inspeccion_log.php`, `Item_inspeccion.php`, `Marca_vehiculo.php`, `Metodo_pago.php`, `Movimientos_vehiculo.php`, `Pais.php`, `Patio.php`, `Proveedor.php`, `Tipo_combustible.php`, `Tipo_movimiento.php`, `Tipo_transaccion.php`, `Transacciones_caja.php`, `Transmision.php`, `Vehiculo.php`, `Venta.php`).

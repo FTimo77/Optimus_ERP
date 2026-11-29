@@ -1,12 +1,17 @@
 const crypto = require('crypto');
 const fs = require('fs');
+const {
+    DEFAULT_UA,
+    describirErrorRed,
+    fetchConProxyOpcional
+} = require('./proxy_helper.cjs');
 
 const AMT_SECRET_KEY = 'CVozg4dSw&e@OlZylS4&qUQuGu?wSen2';
 
 const placaRaw = (process.argv[2] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const archivoSalida = process.argv[3] || '';
 
-if (!placaRaw) {
+if (require.main === module && !placaRaw) {
     console.log(JSON.stringify({ ok: false, error: 'Placa vacía. Uso: node ./scripts/auditoria/amt.cjs PFI0582' }));
     process.exit(1);
 }
@@ -62,7 +67,6 @@ function extraerArregloMultas(desencriptado) {
                 return desencriptado[k];
             }
         }
-        // Si es un solo objeto de multa directo
         if (desencriptado.numBoleta || desencriptado.Valor || desencriptado.Total || desencriptado.valorSaldoTotal || desencriptado.placa) {
             return [desencriptado];
         }
@@ -73,23 +77,65 @@ function extraerArregloMultas(desencriptado) {
 async function consultarMultasAMT(placaBuscada) {
     try {
         const url = `https://apis.amt.gob.ec/api-gateway/public-api/paymentOrders/vehicle-action/${placaBuscada}/0`;
-        const res = await fetch(url, {
+        const res = await fetchConProxyOpcional(url, {
             method: 'GET',
             headers: {
                 'Accept': 'application/json, text/plain, */*',
                 'Origin': 'https://servicios.amt.gob.ec',
                 'Referer': 'https://servicios.amt.gob.ec/',
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+                'User-Agent': DEFAULT_UA
             },
-            signal: AbortSignal.timeout(10000)
+            timeoutMs: 18000
         });
 
         if (!res.ok) {
-            return { ok: false, fuente: 'AMT', placa: placaBuscada, total: 0, cantidad: 0, listado: [], error: `HTTP ${res.status}` };
+            const motivoHttp = res.status === 403
+                ? 'AMT bloqueó la consulta (HTTP 403 - posible geobloqueo de IP extranjera)'
+                : `AMT no disponible (HTTP ${res.status})`;
+
+            return {
+                ok: false,
+                fuente: 'AMT',
+                placa: placaBuscada,
+                tiene_multas: false,
+                cantidad: 0,
+                total: 0,
+                listado: [],
+                error: motivoHttp
+            };
         }
 
-        const json = await res.json();
+        const texto = await res.text();
+        let json;
+        try {
+            json = JSON.parse(texto);
+        } catch (parseErr) {
+            return {
+                ok: false,
+                fuente: 'AMT',
+                placa: placaBuscada,
+                tiene_multas: false,
+                cantidad: 0,
+                total: 0,
+                listado: [],
+                error: 'AMT devolvió una respuesta no válida (posible página de bloqueo WAF/HTML).'
+            };
+        }
+
         const desencriptado = json?.retorno ? desencriptarRetornoAMT(json.retorno) : null;
+        if (desencriptado?.error_decrypt) {
+            return {
+                ok: false,
+                fuente: 'AMT',
+                placa: placaBuscada,
+                tiene_multas: false,
+                cantidad: 0,
+                total: 0,
+                listado: [],
+                error: `No se pudo descifrar la respuesta de AMT: ${desencriptado.error_decrypt}`
+            };
+        }
+
         const items = extraerArregloMultas(desencriptado);
 
         let totalCalculado = 0;
@@ -139,11 +185,20 @@ async function consultarMultasAMT(placaBuscada) {
             propietario_detectado: (listado[0]?.propietario || desencriptado?.infoVehicle?.razonSocial || desencriptado?.nombres || '').trim() || null,
             cedula_detectada: listado[0]?.identificacion || desencriptado?.identificacion || null,
             listado,
-            // Si listado sale vacío pero había datos en retorno, mostramos qué estructura trajo para verla
+            error: null,
             debug_retorno: listado.length === 0 ? desencriptado : undefined
         };
     } catch (e) {
-        return { ok: false, fuente: 'AMT', placa: placaBuscada, total: 0, cantidad: 0, listado: [], error: e.message };
+        return {
+            ok: false,
+            fuente: 'AMT',
+            placa: placaBuscada,
+            tiene_multas: false,
+            cantidad: 0,
+            total: 0,
+            listado: [],
+            error: describirErrorRed(e, 'AMT')
+        };
     }
 }
 

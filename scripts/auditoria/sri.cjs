@@ -1,16 +1,24 @@
+const { abrirPaginaAislada, describirErrorRed } = require('./proxy_helper.cjs');
+
 // Consulta de matrícula, rubros pendientes y transferencias de dominio en el SRI
 async function consultarSRI(browser, placaBuscada) {
-    const page = await browser.newPage();
+    let sesion = null;
     try {
-        await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
+        sesion = await abrirPaginaAislada(browser, { usarProxy: false });
+        const { page } = sesion;
+
         await page.goto('https://srienlinea.sri.gob.ec/sri-en-linea/SriVehiculosWeb/ConsultaValoresPagarVehiculos/Consultas/consultaRubros', {
             waitUntil: 'domcontentloaded',
             timeout: 25000
         });
+
         return await page.evaluate(async (p) => {
             const base = 'https://srienlinea.sri.gob.ec/sri-matriculacion-vehicular-recaudacion-servicio-internet/rest';
 
             const rVeh = await fetch(`${base}/BaseVehiculo/obtenerPorNumeroPlacaOPorNumeroCampvOPorNumeroCpn?numeroPlacaCampvCpn=${p}`, { headers: { 'Accept': 'application/json' } });
+            if (!rVeh.ok) {
+                return { ok: false, vehiculo: null, rubros: [], total_transferencias: 0, error: `SRI devolvió HTTP ${rVeh.status}` };
+            }
             const vehiculo = await rVeh.json();
             const cod = vehiculo?.codigoVehiculo || vehiculo?.vehiculo?.codigoVehiculo || null;
 
@@ -37,13 +45,20 @@ async function consultarSRI(browser, placaBuscada) {
                 ok: true,
                 vehiculo,
                 rubros,
-                total_transferencias: transferencias.length
+                total_transferencias: transferencias.length,
+                error: null
             };
         }, placaBuscada);
     } catch (e) {
-        return { ok: false, vehiculo: null, rubros: [], total_transferencias: 0 };
+        return {
+            ok: false,
+            vehiculo: null,
+            rubros: [],
+            total_transferencias: 0,
+            error: describirErrorRed(e, 'SRI')
+        };
     } finally {
-        await page.close().catch(() => {});
+        if (sesion) await sesion.cerrar();
     }
 }
 
