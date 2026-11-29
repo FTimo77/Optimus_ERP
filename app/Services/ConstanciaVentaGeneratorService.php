@@ -437,14 +437,19 @@ class ConstanciaVentaGeneratorService
                 $ahora->format('Ymd_His'),
             );
 
-            $rutaAbsoluta = Storage::disk('local')->path($rutaRelativa);
-            $directorio = dirname($rutaAbsoluta);
-
-            if (! is_dir($directorio) && ! mkdir($directorio, 0775, true) && ! is_dir($directorio)) {
-                throw new RuntimeException('No se pudo crear el directorio privado para la constancia de venta.');
+            $tempFile = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'constancia_out_'.bin2hex(random_bytes(8)).'.docx';
+            try {
+                $template->saveAs($tempFile);
+                $contenidoDocx = file_get_contents($tempFile);
+                if (! is_string($contenidoDocx) || $contenidoDocx === '') {
+                    throw new RuntimeException('No se pudo leer el archivo temporal de la constancia de venta.');
+                }
+                if (! Storage::disk(config('filesystems.default', 'r2'))->put($rutaRelativa, $contenidoDocx)) {
+                    throw new RuntimeException('No se pudo almacenar la constancia de venta en el disco configurado.');
+                }
+            } finally {
+                @unlink($tempFile);
             }
-
-            $template->saveAs($rutaAbsoluta);
 
             return $rutaRelativa;
         } finally {

@@ -165,7 +165,7 @@ class InventarioConsultaService
         $vehiculo->setAttribute(
             'imagen_url',
             $vehiculo->imagenPrincipal
-                ? Storage::disk('public')->url($vehiculo->imagenPrincipal->ruta_imagen)
+                ? $this->resolverUrlImagen($vehiculo->imagenPrincipal->ruta_imagen)
                 : null,
         );
 
@@ -269,7 +269,7 @@ class InventarioConsultaService
         $rutaMatricula = $vehiculo->documentos?->ruta_matricula ?? $validacion?->ruta_documento;
         $tieneMatriculaCargada = (is_string($rutaMatricula)
             && trim($rutaMatricula) !== ''
-            && Storage::disk('local')->exists($rutaMatricula))
+            && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaMatricula))
             || $custodiaMatricula?->estado === 'recibido';
 
         $vehiculo->setAttribute('custodia_actual', $custodiaActual);
@@ -336,12 +336,12 @@ class InventarioConsultaService
         $rutaContratoDoc = $vehiculo->documentos?->ruta_contrato;
         $tieneContratoCargado = is_string($rutaContratoDoc)
             && trim($rutaContratoDoc) !== ''
-            && Storage::disk('local')->exists($rutaContratoDoc);
+            && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaContratoDoc);
 
         $rutaContratoDoc2 = $vehiculo->documentos?->ruta_contrato_2;
         $tieneContrato2Cargado = is_string($rutaContratoDoc2)
             && trim($rutaContratoDoc2) !== ''
-            && Storage::disk('local')->exists($rutaContratoDoc2);
+            && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaContratoDoc2);
 
         $contratosCompletos = ! $requiereDocContrato
             || ($esDobleContrato ? ($tieneContratoCargado && $tieneContrato2Cargado) : $tieneContratoCargado);
@@ -404,7 +404,7 @@ class InventarioConsultaService
         foreach ($rutas as $clave => [$nombre, $ruta]) {
             $disponible = is_string($ruta)
                 && trim($ruta) !== ''
-                && Storage::disk('local')->exists($ruta);
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta);
 
             if ($disponible) {
                 $expediente[] = [
@@ -423,7 +423,7 @@ class InventarioConsultaService
                 $ruta = $rutas[$clave][1] ?? null;
                 $disponible = is_string($ruta)
                     && trim($ruta) !== ''
-                    && Storage::disk('local')->exists($ruta);
+                    && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta);
 
                 $documentosNuevo[] = [
                     'clave' => $clave,
@@ -452,7 +452,7 @@ class InventarioConsultaService
         }
 
         if ($extension === 'pdf') {
-            $contenido = Storage::disk('local')->get($ruta);
+            $contenido = Storage::disk(config('filesystems.default', 'r2'))->get($ruta);
             if (! is_string($contenido) || $contenido === '') {
                 return null;
             }
@@ -469,18 +469,43 @@ class InventarioConsultaService
         }
 
         if ($extension === 'docx' && class_exists(ZipArchive::class)) {
-            $rutaAbsoluta = Storage::disk('local')->path($ruta);
-            $zip = new ZipArchive();
-            if ($zip->open($rutaAbsoluta) === true) {
-                $appXml = $zip->getFromName('docProps/app.xml');
-                $zip->close();
-                if (is_string($appXml) && preg_match('/<Pages>(\d+)<\/Pages>/', $appXml, $m)) {
-                    return max(1, (int) $m[1]);
+            $contenido = Storage::disk(config('filesystems.default', 'r2'))->get($ruta);
+            if (! is_string($contenido) || $contenido === '') {
+                return null;
+            }
+            $tempFile = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'docx_pages_'.bin2hex(random_bytes(8)).'.docx';
+            try {
+                file_put_contents($tempFile, $contenido);
+                $zip = new ZipArchive();
+                if ($zip->open($tempFile) === true) {
+                    $appXml = $zip->getFromName('docProps/app.xml');
+                    $zip->close();
+                    if (is_string($appXml) && preg_match('/<Pages>(\d+)<\/Pages>/', $appXml, $m)) {
+                        return max(1, (int) $m[1]);
+                    }
                 }
+            } finally {
+                @unlink($tempFile);
             }
         }
 
         return null;
+    }
+
+    private function resolverUrlImagen(string $ruta): ?string
+    {
+        $disco = (string) config('filesystems.default', 'r2');
+        $driver = (string) config("filesystems.disks.{$disco}.driver", 'local');
+
+        try {
+            if ($driver === 's3') {
+                return Storage::disk($disco)->temporaryUrl($ruta, now()->addMinutes(30));
+            }
+
+            return Storage::disk($disco)->url($ruta);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

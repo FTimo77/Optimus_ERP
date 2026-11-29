@@ -120,14 +120,19 @@ class PagareGeneratorService
                 $credito->id_credito,
                 Carbon::now('America/Guayaquil')->format('Ymd_His'),
             );
-            $rutaAbsoluta = Storage::disk('local')->path($rutaRelativa);
-            $directorio = dirname($rutaAbsoluta);
-
-            if (! is_dir($directorio) && ! mkdir($directorio, 0775, true) && ! is_dir($directorio)) {
-                throw new RuntimeException('No se pudo crear el directorio privado para guardar el pagaré.');
+            $tempFile = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'pagare_out_'.bin2hex(random_bytes(8)).'.docx';
+            try {
+                $template->saveAs($tempFile);
+                $contenidoDocx = file_get_contents($tempFile);
+                if (! is_string($contenidoDocx) || $contenidoDocx === '') {
+                    throw new RuntimeException('No se pudo leer el archivo temporal del pagaré.');
+                }
+                if (! Storage::disk(config('filesystems.default', 'r2'))->put($rutaRelativa, $contenidoDocx)) {
+                    throw new RuntimeException('No se pudo almacenar el pagaré en el disco configurado.');
+                }
+            } finally {
+                @unlink($tempFile);
             }
-
-            $template->saveAs($rutaAbsoluta);
 
             return $rutaRelativa;
         } finally {
@@ -146,11 +151,12 @@ class PagareGeneratorService
 
             $credito->update(['ruta_pagare' => $rutaNueva]);
 
+            $disco = config('filesystems.default', 'r2');
             if (is_string($rutaAnterior)
                 && $rutaAnterior !== ''
                 && $rutaAnterior !== $rutaNueva
-                && Storage::disk('local')->exists($rutaAnterior)) {
-                Storage::disk('local')->delete($rutaAnterior);
+                && Storage::disk($disco)->exists($rutaAnterior)) {
+                Storage::disk($disco)->delete($rutaAnterior);
             }
 
             return $rutaNueva;

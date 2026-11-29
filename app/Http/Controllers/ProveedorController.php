@@ -70,7 +70,7 @@ class ProveedorController extends Controller
             foreach (self::MAPA_DOCUMENTOS as $clave => $config) {
                 $archivo = $request->file($config['input']);
                 if ($archivo !== null) {
-                    $ruta = $archivo->store("proveedores/{$carpeta}/{$clave}", 'local');
+                    $ruta = $archivo->store("proveedores/{$carpeta}/{$clave}", config('filesystems.default', 'r2'));
                     if (! is_string($ruta)) {
                         throw new RuntimeException("No se pudo guardar el documento {$config['etiqueta']} en almacenamiento privado.");
                     }
@@ -88,7 +88,7 @@ class ProveedorController extends Controller
             });
         } catch (Throwable $exception) {
             if ($rutasNuevas !== []) {
-                Storage::disk('local')->delete($rutasNuevas);
+                Storage::disk(config('filesystems.default', 'r2'))->delete($rutasNuevas);
             }
             throw $exception;
         }
@@ -111,7 +111,7 @@ class ProveedorController extends Controller
             foreach (self::MAPA_DOCUMENTOS as $clave => $config) {
                 $archivo = $request->file($config['input']);
                 if ($archivo !== null) {
-                    $ruta = $archivo->store("proveedores/{$carpeta}/{$clave}", 'local');
+                    $ruta = $archivo->store("proveedores/{$carpeta}/{$clave}", config('filesystems.default', 'r2'));
                     if (! is_string($ruta)) {
                         throw new RuntimeException("No se pudo actualizar el documento {$config['etiqueta']} en almacenamiento privado.");
                     }
@@ -138,13 +138,13 @@ class ProveedorController extends Controller
             });
 
             foreach ($rutasAnteriores as $rutaAnterior) {
-                if (Storage::disk('local')->exists($rutaAnterior)) {
-                    Storage::disk('local')->delete($rutaAnterior);
+                if (Storage::disk(config('filesystems.default', 'r2'))->exists($rutaAnterior)) {
+                    Storage::disk(config('filesystems.default', 'r2'))->delete($rutaAnterior);
                 }
             }
         } catch (Throwable $exception) {
             if ($rutasNuevas !== []) {
-                Storage::disk('local')->delete($rutasNuevas);
+                Storage::disk(config('filesystems.default', 'r2'))->delete($rutasNuevas);
             }
             throw $exception;
         }
@@ -179,8 +179,8 @@ class ProveedorController extends Controller
         });
 
         foreach (array_unique($rutasEliminar) as $ruta) {
-            if (Storage::disk('local')->exists($ruta)) {
-                Storage::disk('local')->delete($ruta);
+            if (Storage::disk(config('filesystems.default', 'r2'))->exists($ruta)) {
+                Storage::disk(config('filesystems.default', 'r2'))->delete($ruta);
             }
         }
 
@@ -203,12 +203,12 @@ class ProveedorController extends Controller
         abort_unless(
             is_string($ruta)
                 && trim($ruta) !== ''
-                && Storage::disk('local')->exists($ruta),
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta),
             404,
         );
 
         if ($request->boolean('inline')) {
-            return Storage::disk('local')->response($ruta, null, [
+            return Storage::disk(config('filesystems.default', 'r2'))->response($ruta, null, [
                 'X-Content-Type-Options' => 'nosniff',
             ]);
         }
@@ -219,7 +219,7 @@ class ProveedorController extends Controller
             ? "proveedor-{$identificador}-{$tipo}.{$extension}"
             : "proveedor-{$identificador}-{$tipo}";
 
-        return Storage::disk('local')->download(
+        return Storage::disk(config('filesystems.default', 'r2'))->download(
             $ruta,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -314,7 +314,7 @@ class ProveedorController extends Controller
 
             $disponible = is_string($ruta)
                 && trim($ruta) !== ''
-                && Storage::disk('local')->exists($ruta);
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta);
 
             $documentos[$clave] = [
                 'clave' => $clave,

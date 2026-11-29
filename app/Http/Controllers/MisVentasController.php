@@ -325,7 +325,7 @@ class MisVentasController extends Controller
             $tienePagare = $esModalidadCredito
                 && is_string($creditoModel->ruta_pagare)
                 && $creditoModel->ruta_pagare !== ''
-                && Storage::disk('local')->exists($creditoModel->ruta_pagare);
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($creditoModel->ruta_pagare);
 
             $creditoPayload = [
                 'id_credito' => $creditoModel->id_credito,
@@ -489,7 +489,7 @@ class MisVentasController extends Controller
                     'chasis' => $vehiculo?->chasis ?? '',
                     'motor' => $vehiculo?->motor ?? '',
                     'imagen_url' => $vehiculo?->imagenPrincipal
-                        ? Storage::disk('public')->url($vehiculo->imagenPrincipal->ruta_imagen)
+                        ? $this->resolverUrlImagen($vehiculo->imagenPrincipal->ruta_imagen)
                         : null,
                 ],
                 'pagos' => $venta->pagos->map(static fn (PagoVenta $pago): array => [
@@ -723,7 +723,7 @@ class MisVentasController extends Controller
         if ($formaPago === 'credito') {
             $tieneCedulaGuardada = is_string($venta->ruta_cedula_comprador)
                 && trim($venta->ruta_cedula_comprador) !== ''
-                && Storage::disk('local')->exists($venta->ruta_cedula_comprador);
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($venta->ruta_cedula_comprador);
 
             if (! $tieneCedulaGuardada) {
                 throw ValidationException::withMessages([
@@ -825,7 +825,7 @@ class MisVentasController extends Controller
                 : self::TASA_MENSUAL_MES_13_PCT;
 
             if ($montoInicialCredito > 0 && $request->hasFile('comprobante_inicial')) {
-                $rutaInicial = $request->file('comprobante_inicial')->store("ventas/{$venta->id_venta}/pagos", 'local');
+                $rutaInicial = $request->file('comprobante_inicial')->store("ventas/{$venta->id_venta}/pagos", config('filesystems.default', 'r2'));
                 if (! is_string($rutaInicial)) {
                     throw ValidationException::withMessages([
                         'comprobante_inicial' => 'No se pudo almacenar el comprobante de entrada en el disco privado.',
@@ -930,9 +930,9 @@ class MisVentasController extends Controller
 
             foreach ($request->file('cuotas', []) as $idx => $archivosItem) {
                 $archivoCuota = $archivosItem['comprobante'] ?? null;
-                $ruta = $archivoCuota?->store("ventas/{$venta->id_venta}/pagos", 'local');
+                $ruta = $archivoCuota?->store("ventas/{$venta->id_venta}/pagos", config('filesystems.default', 'r2'));
                 if (! is_string($ruta)) {
-                    Storage::disk('local')->delete($rutasSubidas);
+                    Storage::disk(config('filesystems.default', 'r2'))->delete($rutasSubidas);
                     throw ValidationException::withMessages([
                         'cuotas' => 'No se pudo almacenar uno de los comprobantes en el disco privado.',
                     ]);
@@ -964,9 +964,9 @@ class MisVentasController extends Controller
 
                 foreach ($request->file('pagos_contado', []) as $idx => $archivosItem) {
                     $archivoContado = $archivosItem['comprobante'] ?? null;
-                    $ruta = $archivoContado?->store("ventas/{$venta->id_venta}/pagos", 'local');
+                    $ruta = $archivoContado?->store("ventas/{$venta->id_venta}/pagos", config('filesystems.default', 'r2'));
                     if (! is_string($ruta)) {
-                        Storage::disk('local')->delete($rutasSubidas);
+                        Storage::disk(config('filesystems.default', 'r2'))->delete($rutasSubidas);
                         throw ValidationException::withMessages([
                             'pagos_contado' => 'No se pudo almacenar uno de los comprobantes de contado en el disco privado.',
                         ]);
@@ -983,7 +983,7 @@ class MisVentasController extends Controller
                 }
             } else {
                 $archivoContado = $request->file('documento_comprobante');
-                $ruta = $archivoContado?->store("ventas/{$venta->id_venta}/pagos", 'local');
+                $ruta = $archivoContado?->store("ventas/{$venta->id_venta}/pagos", config('filesystems.default', 'r2'));
                 if (! is_string($ruta)) {
                     throw ValidationException::withMessages([
                         'documento_comprobante' => 'No se pudo almacenar el comprobante de pago en el disco privado.',
@@ -1157,7 +1157,7 @@ class MisVentasController extends Controller
             });
         } catch (Throwable $exception) {
             if ($rutasSubidas !== []) {
-                Storage::disk('local')->delete($rutasSubidas);
+                Storage::disk(config('filesystems.default', 'r2'))->delete($rutasSubidas);
             }
 
             throw $exception;
@@ -1275,7 +1275,7 @@ class MisVentasController extends Controller
             'fecha_pago' => ['nullable', 'date'],
         ]);
 
-        $ruta = $request->file('comprobante')->store("ventas/{$venta->id_venta}/pagos", 'local');
+        $ruta = $request->file('comprobante')->store("ventas/{$venta->id_venta}/pagos", config('filesystems.default', 'r2'));
         if (! is_string($ruta)) {
             throw ValidationException::withMessages([
                 'comprobante' => 'No se pudo almacenar el comprobante en el disco privado.',
@@ -1351,7 +1351,7 @@ class MisVentasController extends Controller
                 }
             });
         } catch (Throwable $exception) {
-            Storage::disk('local')->delete($ruta);
+            Storage::disk(config('filesystems.default', 'r2'))->delete($ruta);
             throw $exception;
         }
 
@@ -1364,7 +1364,7 @@ class MisVentasController extends Controller
         abort_unless(
             $pago->id_venta === $venta->id_venta
                 && is_string($pago->ruta_comprobante)
-                && Storage::disk('local')->exists($pago->ruta_comprobante),
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($pago->ruta_comprobante),
             404,
         );
 
@@ -1373,7 +1373,7 @@ class MisVentasController extends Controller
             ? "comprobante-venta-{$venta->id_vehiculo}-{$pago->id_pago_venta}.{$extension}"
             : "comprobante-venta-{$venta->id_vehiculo}-{$pago->id_pago_venta}";
 
-        return Storage::disk('local')->download(
+        return Storage::disk(config('filesystems.default', 'r2'))->download(
             $pago->ruta_comprobante,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -1401,7 +1401,7 @@ class MisVentasController extends Controller
         }
 
         $rutaAnterior = $venta->ruta_cedula_comprador;
-        $rutaCedula = $archivo->store('documentos/cedulas', 'local');
+        $rutaCedula = $archivo->store('documentos/cedulas', config('filesystems.default', 'r2'));
 
         if ($rutaCedula === false) {
             return response()->json([
@@ -1415,8 +1415,8 @@ class MisVentasController extends Controller
             'ruta_cedula_comprador' => $rutaCedula,
         ]);
 
-        if ($rutaAnterior !== null && $rutaAnterior !== $rutaCedula && Storage::disk('local')->exists($rutaAnterior)) {
-            Storage::disk('local')->delete($rutaAnterior);
+        if ($rutaAnterior !== null && $rutaAnterior !== $rutaCedula && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaAnterior)) {
+            Storage::disk(config('filesystems.default', 'r2'))->delete($rutaAnterior);
         }
 
         $cedulaUrl = route('mis-ventas.cedula', $venta->id_venta);
@@ -1771,7 +1771,7 @@ class MisVentasController extends Controller
             ]);
 
         if ($rutaAnterior !== null && $rutaAnterior !== $rutaRelativa) {
-            Storage::disk('local')->delete($rutaAnterior);
+            Storage::disk(config('filesystems.default', 'r2'))->delete($rutaAnterior);
         }
 
         return response()->json([
@@ -1787,13 +1787,13 @@ class MisVentasController extends Controller
         abort_unless($this->puedeAccederVenta($request->user(), $venta), 403);
         abort_unless(
             $venta->ruta_constancia_generada !== null
-                && Storage::disk('local')->exists($venta->ruta_constancia_generada),
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($venta->ruta_constancia_generada),
             404,
         );
 
         $prefijo = ($venta->tipo_operacion ?? 'venta') === 'reserva' ? 'constancia-reserva' : 'constancia-venta';
 
-        return Storage::disk('local')->download(
+        return Storage::disk(config('filesystems.default', 'r2'))->download(
             $venta->ruta_constancia_generada,
             "{$prefijo}-{$venta->id_vehiculo}.docx",
             ['X-Content-Type-Options' => 'nosniff'],
@@ -1805,7 +1805,7 @@ class MisVentasController extends Controller
         abort_unless($this->puedeAccederVenta($request->user(), $venta), 403);
         abort_unless(
             $venta->ruta_cedula_comprador !== null
-                && Storage::disk('local')->exists($venta->ruta_cedula_comprador),
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($venta->ruta_cedula_comprador),
             404,
         );
 
@@ -1814,7 +1814,7 @@ class MisVentasController extends Controller
             ? "cedula-comprador-{$venta->id_vehiculo}.{$extension}"
             : "cedula-comprador-{$venta->id_vehiculo}";
 
-        return Storage::disk('local')->download(
+        return Storage::disk(config('filesystems.default', 'r2'))->download(
             $venta->ruta_cedula_comprador,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -1849,7 +1849,7 @@ class MisVentasController extends Controller
         // Almacenamiento privado obligatorio en disco 'local'
         $rutaComprobante = $request->file('comprobante')->store(
             "ventas/{$venta->id_venta}/creditos/{$credito->id_credito}/pagos",
-            'local',
+            config('filesystems.default', 'r2'),
         );
 
         if (! is_string($rutaComprobante)) {
@@ -1992,7 +1992,7 @@ class MisVentasController extends Controller
                 ]);
             });
         } catch (Throwable $exception) {
-            Storage::disk('local')->delete($rutaComprobante);
+            Storage::disk(config('filesystems.default', 'r2'))->delete($rutaComprobante);
             throw $exception;
         }
 
@@ -2011,19 +2011,19 @@ class MisVentasController extends Controller
         abort_unless(
             is_string($credito->ruta_pagare)
                 && $credito->ruta_pagare !== ''
-                && Storage::disk('local')->exists($credito->ruta_pagare),
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($credito->ruta_pagare),
             404,
         );
 
         if ($request->boolean('inline')) {
-            return Storage::disk('local')->response($credito->ruta_pagare, null, [
+            return Storage::disk(config('filesystems.default', 'r2'))->response($credito->ruta_pagare, null, [
                 'X-Content-Type-Options' => 'nosniff',
             ]);
         }
 
         $extension = pathinfo($credito->ruta_pagare, PATHINFO_EXTENSION) ?: 'docx';
 
-        return Storage::disk('local')->download(
+        return Storage::disk(config('filesystems.default', 'r2'))->download(
             $credito->ruta_pagare,
             "pagare-amortizacion-{$venta->id_vehiculo}-{$credito->id_credito}.{$extension}",
             ['X-Content-Type-Options' => 'nosniff'],
@@ -2042,12 +2042,12 @@ class MisVentasController extends Controller
         abort_unless(
             is_string($pagoCredito->ruta_comprobante)
                 && $pagoCredito->ruta_comprobante !== ''
-                && Storage::disk('local')->exists($pagoCredito->ruta_comprobante),
+                && Storage::disk(config('filesystems.default', 'r2'))->exists($pagoCredito->ruta_comprobante),
             404,
         );
 
         if ($request->boolean('inline')) {
-            return Storage::disk('local')->response($pagoCredito->ruta_comprobante, null, [
+            return Storage::disk(config('filesystems.default', 'r2'))->response($pagoCredito->ruta_comprobante, null, [
                 'X-Content-Type-Options' => 'nosniff',
             ]);
         }
@@ -2057,7 +2057,7 @@ class MisVentasController extends Controller
             ? "comprobante-credito-{$venta->id_vehiculo}-{$credito->id_credito}-{$pagoCredito->id_pago_credito}.{$extension}"
             : "comprobante-credito-{$venta->id_vehiculo}-{$credito->id_credito}-{$pagoCredito->id_pago_credito}";
 
-        return Storage::disk('local')->download(
+        return Storage::disk(config('filesystems.default', 'r2'))->download(
             $pagoCredito->ruta_comprobante,
             $nombre,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -2096,12 +2096,6 @@ class MisVentasController extends Controller
             preg_replace('/[^A-Z0-9]/i', '', $venta->id_vehiculo) ?: $venta->id_venta,
             $ahora->format('Ymd_His'),
         );
-        $rutaAbsoluta = Storage::disk('local')->path($rutaRelativa);
-        $directorio = dirname($rutaAbsoluta);
-
-        if (! is_dir($directorio) && ! mkdir($directorio, 0775, true) && ! is_dir($directorio)) {
-            throw new RuntimeException('No se pudo crear el directorio privado para la constancia.');
-        }
 
         $esCasado = (bool) ($datosComprador['es_casado'] ?? false);
         $nombreConyuge = (string) ($datosComprador['nombre_conyuge'] ?? '');
@@ -2139,9 +2133,37 @@ class MisVentasController extends Controller
         $template->setValue('costo_adquisicion', $precioFormateado);
         $template->setValue('costo_letras', $precioLetras);
 
-        $template->saveAs($rutaAbsoluta);
+        $tempFile = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'constancia_venta_'.bin2hex(random_bytes(8)).'.docx';
+        try {
+            $template->saveAs($tempFile);
+            $contenido = file_get_contents($tempFile);
+            if (! is_string($contenido) || $contenido === '') {
+                throw new RuntimeException('No se pudo leer el archivo temporal de la constancia.');
+            }
+            if (! Storage::disk(config('filesystems.default', 'r2'))->put($rutaRelativa, $contenido)) {
+                throw new RuntimeException('No se pudo guardar la constancia en el almacenamiento configurado.');
+            }
+        } finally {
+            @unlink($tempFile);
+        }
 
         return $rutaRelativa;
+    }
+
+    private function resolverUrlImagen(string $ruta): ?string
+    {
+        $disco = (string) config('filesystems.default', 'r2');
+        $driver = (string) config("filesystems.disks.{$disco}.driver", config('filesystems.default', 'r2'));
+
+        try {
+            if ($driver === 's3') {
+                return Storage::disk($disco)->temporaryUrl($ruta, now()->addMinutes(30));
+            }
+
+            return Storage::disk($disco)->url($ruta);
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**
@@ -2273,8 +2295,8 @@ class MisVentasController extends Controller
         // Si existía un crédito previo (ej. rechazado y reconfigurado), limpiamos sus cuotas previas
         $previos = Credito::query()->where('id_venta', $venta->id_venta)->get();
         foreach ($previos as $previo) {
-            if (is_string($previo->ruta_pagare) && $previo->ruta_pagare !== '' && Storage::disk('local')->exists($previo->ruta_pagare)) {
-                Storage::disk('local')->delete($previo->ruta_pagare);
+            if (is_string($previo->ruta_pagare) && $previo->ruta_pagare !== '' && Storage::disk(config('filesystems.default', 'r2'))->exists($previo->ruta_pagare)) {
+                Storage::disk(config('filesystems.default', 'r2'))->delete($previo->ruta_pagare);
             }
             $previo->delete();
         }
@@ -2388,8 +2410,8 @@ class MisVentasController extends Controller
     ): void {
         $previos = Credito::query()->where('id_venta', $venta->id_venta)->get();
         foreach ($previos as $previo) {
-            if (is_string($previo->ruta_pagare) && $previo->ruta_pagare !== '' && Storage::disk('local')->exists($previo->ruta_pagare)) {
-                Storage::disk('local')->delete($previo->ruta_pagare);
+            if (is_string($previo->ruta_pagare) && $previo->ruta_pagare !== '' && Storage::disk(config('filesystems.default', 'r2'))->exists($previo->ruta_pagare)) {
+                Storage::disk(config('filesystems.default', 'r2'))->delete($previo->ruta_pagare);
             }
             $previo->delete();
         }

@@ -209,6 +209,24 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-29 — Migración completa y estandarización del almacenamiento permanente a Cloudflare R2 (`r2`)
+- **Resumen funcional:** Se configuró `'default' => env('FILESYSTEM_DISK', 'r2')` y el disco `'r2'` (driver `s3`, `use_path_style_endpoint`, `throw => true`, `url`, `root`) en `config/filesystems.php`, y se migraron absolutamente todas las operaciones de subida, existencia, lectura, descarga y eliminación de archivos permanentes en controladores y servicios a `Storage::disk(config('filesystems.default', 'r2'))` (incluyendo Validación Documental, Ingreso, Inventario, Proveedores, Mis Ventas, Créditos, Pagarés y Constancias). Los documentos Word generados por `PhpWord` (`TemplateProcessor`) se escriben en `sys_get_temp_dir()`, se suben mediante `Storage::disk(...)->put()` y se eliminan con `@unlink` en `finally`. Las imágenes de inventario/ventas en driver `s3`/`r2` se entregan mediante `temporaryUrl(..., now()->addMinutes(30))`. Los archivos temporales de scripts Node (`storage_path('app/...')`) y las plantillas `.docx` base permanecen en disco local temporal.
+- **Archivos modificados:**
+  - `config/filesystems.php`
+  - `.env.example`
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/ProveedorController.php`
+  - `app/Services/ConstanciaVentaGeneratorService.php`
+  - `app/Services/PagareGeneratorService.php`
+  - `app/Services/Inventario/CustodiaDocumentosService.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Services/Inventario/MultasPagosVehiculoService.php`
+  - `app/Services/VehiculoIngreso/AuditoriaVehicularService.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `documentacion.md`
+- **Comandos requeridos en local / despliegue:** Configurar `FILESYSTEM_DISK=r2` y variables `R2_*` en `.env` / Render y ejecutar `php artisan config:clear`.
+
 ### 2026-11-29 — Adaptación del motor de auditoría vehicular (`auditoria_completa.cjs`) para Linux / Docker / Render y soporte de proxy ecuatoriano (`AUDITORIA_PROXY_URL`)
 - **Resumen funcional:** Se endureció el motor de auditoría en Node.js/Puppeteer para ejecutarse de forma estable en contenedores Linux con `/dev/shm` limitado (Render/Docker) y tolerar bloqueos WAF/geobloqueo de IPs extranjeras hacia portales de Ecuador:
   1. **Puppeteer en Linux/Docker (`auditoria_completa.cjs`):** Resolución automática de `PUPPETEER_EXECUTABLE_PATH` / `/usr/bin/chromium` en Linux (condicionando rutas de Windows solo a `process.platform === 'win32'`) y flags `--no-sandbox`, `--disable-setuid-sandbox`, `--disable-dev-shm-usage`, `--disable-gpu`, `--no-zygote`, `--disable-blink-features=AutomationControlled`.
