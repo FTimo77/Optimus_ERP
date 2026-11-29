@@ -2,14 +2,14 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\clase_vehiculo;
+use App\Models\Clase_Vehiculo;
 use App\Models\Cliente;
-use App\Models\color_vehiculo;
-use App\Models\marca_vehiculo;
-use App\Models\pais;
+use App\Models\Color_vehiculo;
+use App\Models\Marca_vehiculo;
+use App\Models\Pais;
 use App\Models\Proveedor;
-use App\Models\tipo_combustible;
-use App\Models\transmision;
+use App\Models\Tipo_combustible;
+use App\Models\Transmision;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
 use App\Services\VehiculoIngreso\AxisCloudService;
 use App\Services\VehiculoIngreso\VehiculoIngresoService;
@@ -30,12 +30,12 @@ class VehiculoIngresoController extends Controller
     public function create(): Response
     {
         return Inertia::render('Vehiculos/Ingreso', [
-            'marcas' => marca_vehiculo::all(),
-            'clases' => clase_vehiculo::all(),
-            'paises' => pais::all(),
-            'colores' => color_vehiculo::all(),
-            'combustibles' => tipo_combustible::all(),
-            'transmisiones' => transmision::all(),
+            'marcas' => Marca_vehiculo::all(),
+            'clases' => Clase_Vehiculo::all(),
+            'paises' => Pais::all(),
+            'colores' => Color_vehiculo::all(),
+            'combustibles' => Tipo_combustible::all(),
+            'transmisiones' => Transmision::all(),
             'proveedores' => Proveedor::query()
                 ->orderBy('nombre')
                 ->get(['id_proveedor', 'nombre', 'ruc_cedula', 'cedula', 'tipo', 'ciudad']),

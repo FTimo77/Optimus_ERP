@@ -2,25 +2,25 @@
 
 namespace App\Services\VehiculoIngreso;
 
-use App\Models\clase_vehiculo;
+use App\Models\Clase_Vehiculo;
 use App\Models\Cliente;
-use App\Models\color_vehiculo;
+use App\Models\Color_vehiculo;
 use App\Models\Documentos_vehiculo;
-use App\Models\estado_vehiculo;
-use App\Models\imagen_vehiculo;
-use App\Models\marca_vehiculo;
+use App\Models\Estado_vehiculo;
+use App\Models\Imagen_vehiculo;
+use App\Models\Marca_vehiculo;
 use App\Models\Movimientos_vehiculo;
-use App\Models\pais;
+use App\Models\Pais;
 use App\Models\Proveedor;
 use App\Models\Servicio;
+use App\Models\Tipo_combustible;
 use App\Models\Tipo_movimiento;
-use App\Models\tipo_combustible;
 use App\Models\TipoCliente;
 use App\Models\TipoContrato;
 use App\Models\TipoVehiculo;
-use App\Models\transmision;
+use App\Models\Transmision;
 use App\Models\ValidacionDocumento;
-use App\Models\vehiculo as Vehiculo;
+use App\Models\Vehiculo;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -172,7 +172,7 @@ class VehiculoIngresoService
             ]);
         }
 
-        $validated['id_estado'] = estado_vehiculo::firstOrCreate(['nombre' => 'Creado'])->id_estado;
+        $validated['id_estado'] = Estado_vehiculo::firstOrCreate(['nombre' => 'Creado'])->id_estado;
         $validated['metodo_ingreso'] = $categoriaIngreso;
 
         $images = $validated['imagenes'] ?? [];
@@ -244,7 +244,7 @@ class VehiculoIngresoService
                 $vehiculo = Vehiculo::create($validated);
 
                 foreach ($imagePaths as $index => $imagePath) {
-                    imagen_vehiculo::create([
+                    Imagen_vehiculo::create([
                         'id_vehiculo' => $vehiculo->id_vehiculo,
                         'ruta_imagen' => $imagePath,
                         'es_principal' => $index === 0,
@@ -377,16 +377,16 @@ class VehiculoIngresoService
             'id_vehiculo' => $valorAxis('id_vehiculo', 'placa'),
             'id_marca' => in_array('id_marca', $camposPendientes, true)
                 ? $request->input('id_marca')
-                : marca_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['marca']), 'UTF-8'))])->id_marca,
+                : Marca_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['marca']), 'UTF-8'))])->id_marca,
             'id_clase' => in_array('id_clase', $camposPendientes, true)
                 ? $request->input('id_clase')
-                : clase_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['clase']), 'UTF-8'))])->id_clase,
+                : Clase_Vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['clase']), 'UTF-8'))])->id_clase,
             'id_pais' => in_array('id_pais', $camposPendientes, true)
                 ? $request->input('id_pais')
-                : pais::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['pais']), 'UTF-8'))])->id_pais,
+                : Pais::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['pais']), 'UTF-8'))])->id_pais,
             'id_color' => in_array('id_color', $camposPendientes, true)
                 ? $request->input('id_color')
-                : color_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['color']), 'UTF-8'))])->id_color,
+                : Color_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower(trim($datosOficiales['color']), 'UTF-8'))])->id_color,
             'modelo' => $valorAxis('modelo', 'modelo'),
             'anio' => in_array('anio', $camposPendientes, true)
                 ? $request->input('anio')
@@ -775,12 +775,12 @@ class VehiculoIngresoService
                 $color = $this->resolverColorPorNombre($validated['color_nombre']);
 
                 $idClase = $validated['id_clase']
-                    ?? clase_vehiculo::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_clase;
+                    ?? Clase_Vehiculo::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_clase;
                 $idPais = $validated['id_pais']
-                    ?? pais::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_pais;
-                $idCombustible = tipo_combustible::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_tipo_combustible;
-                $idTransmision = transmision::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_transmision;
-                $idEstado = estado_vehiculo::firstOrCreate(['nombre' => 'En Inventario'])->id_estado;
+                    ?? Pais::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_pais;
+                $idCombustible = Tipo_combustible::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_tipo_combustible;
+                $idTransmision = Transmision::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_transmision;
+                $idEstado = Estado_vehiculo::firstOrCreate(['nombre' => 'En Inventario'])->id_estado;
                 $tipoContratoPropietario = TipoContrato::firstOrCreate(
                     ['nombre' => 'Propietario Optimus'],
                     ['requiere_documento' => false, 'cantidad_documentos' => 0],
@@ -834,7 +834,7 @@ class VehiculoIngresoService
                 ]);
 
                 foreach ($imagePaths as $index => $imagePath) {
-                    imagen_vehiculo::create([
+                    Imagen_vehiculo::create([
                         'id_vehiculo' => $vehiculo->id_vehiculo,
                         'ruta_imagen' => $imagePath,
                         'es_principal' => $index === 0,
@@ -904,25 +904,25 @@ class VehiculoIngresoService
         return $candidata;
     }
 
-    private function resolverMarcaPorNombre(string $nombre): marca_vehiculo
+    private function resolverMarcaPorNombre(string $nombre): Marca_vehiculo
     {
         $normalizado = mb_strtoupper(trim($nombre), 'UTF-8');
 
-        $existente = marca_vehiculo::query()
+        $existente = Marca_vehiculo::query()
             ->whereRaw('LOWER(nombre) = ?', [mb_strtolower($normalizado, 'UTF-8')])
             ->first();
 
-        return $existente ?? marca_vehiculo::firstOrCreate(['nombre' => $normalizado]);
+        return $existente ?? Marca_vehiculo::firstOrCreate(['nombre' => $normalizado]);
     }
 
-    private function resolverColorPorNombre(string $nombre): color_vehiculo
+    private function resolverColorPorNombre(string $nombre): Color_vehiculo
     {
         $normalizado = mb_strtoupper(trim($nombre), 'UTF-8');
 
-        $existente = color_vehiculo::query()
+        $existente = Color_vehiculo::query()
             ->whereRaw('LOWER(nombre) = ?', [mb_strtolower($normalizado, 'UTF-8')])
             ->first();
 
-        return $existente ?? color_vehiculo::firstOrCreate(['nombre' => $normalizado]);
+        return $existente ?? Color_vehiculo::firstOrCreate(['nombre' => $normalizado]);
     }
 }

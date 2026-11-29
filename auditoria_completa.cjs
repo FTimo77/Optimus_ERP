@@ -13,7 +13,9 @@ const { consultarMultasATM } = require('./scripts/auditoria/atm.cjs');
 const { consultarPensionesSUPA } = require('./scripts/auditoria/supa.cjs');
 const { consultarCausasJudiciales } = require('./scripts/auditoria/satje.cjs');
 
-process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR || 'C:\\Users\\LENOVO\\.cache\\puppeteer';
+if (process.platform === 'win32') {
+    process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR || 'C:\\Users\\LENOVO\\.cache\\puppeteer';
+}
 
 const placaRaw = (process.argv[2] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const arg3Raw = (process.argv[3] || '').trim().replace(/^["']+|["']+$/g, '');

@@ -2,10 +2,10 @@
 
 namespace App\Services\VehiculoIngreso;
 
-use App\Models\clase_vehiculo;
-use App\Models\color_vehiculo;
-use App\Models\marca_vehiculo;
-use App\Models\pais;
+use App\Models\Clase_Vehiculo;
+use App\Models\Color_vehiculo;
+use App\Models\Marca_vehiculo;
+use App\Models\Pais;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
@@ -102,10 +102,10 @@ class AxisCloudService
             $cilindraje = (string) ((float) $coincidencias[1] * 1000);
         }
 
-        $marca = $nombreMarca ? marca_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreMarca, 'UTF-8'))]) : null;
-        $pais = $nombrePais ? pais::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombrePais, 'UTF-8'))]) : null;
-        $color = $nombreColor ? color_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreColor, 'UTF-8'))]) : null;
-        $clase = $nombreClase ? clase_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreClase, 'UTF-8'))]) : null;
+        $marca = $nombreMarca ? Marca_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreMarca, 'UTF-8'))]) : null;
+        $pais = $nombrePais ? Pais::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombrePais, 'UTF-8'))]) : null;
+        $color = $nombreColor ? Color_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreColor, 'UTF-8'))]) : null;
+        $clase = $nombreClase ? Clase_Vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreClase, 'UTF-8'))]) : null;
 
         return response()->json([
             'success' => true,
@@ -125,10 +125,10 @@ class AxisCloudService
                 'id_clase' => $clase ? $clase->id_clase : '',
             ],
             'catalogos' => [
-                'marcas' => marca_vehiculo::all(),
-                'paises' => pais::all(),
-                'colores' => color_vehiculo::all(),
-                'clases' => clase_vehiculo::all(),
+                'marcas' => Marca_vehiculo::all(),
+                'paises' => Pais::all(),
+                'colores' => Color_vehiculo::all(),
+                'clases' => Clase_Vehiculo::all(),
             ],
         ]);
     }

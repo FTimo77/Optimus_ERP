@@ -209,6 +209,25 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-29 — Normalización de mayúsculas/minúsculas para compatibilidad total con Linux (PSR-4, Inertia y Git)
+- **Resumen funcional:** Se corrigieron todas las discrepancias de mayúsculas y minúsculas entre el índice de Git, el autoloader PSR-4 de Composer y el resolvedor de páginas de Inertia/Vite para despliegue en servidores Linux (Docker / Render):
+  1. Se renombraron mediante `git mv` los **22 modelos Eloquent** en `app/Models/` para que el nombre de archivo coincida carácter por carácter con el nombre de su clase (`Clase_Vehiculo.php`, `Cliente.php`, `Color_vehiculo.php`, `Documentos_vehiculo.php`, `Estado_vehiculo.php`, `Imagen_vehiculo.php`, `Inspeccion_detalle.php`, `Inspeccion_log.php`, `Item_inspeccion.php`, `Marca_vehiculo.php`, `Metodo_pago.php`, `Movimientos_vehiculo.php`, `Pais.php`, `Patio.php`, `Proveedor.php`, `Tipo_combustible.php`, `Tipo_movimiento.php`, `Tipo_transaccion.php`, `Transacciones_caja.php`, `Transmision.php`, `Vehiculo.php`, `Venta.php`).
+  2. Se renombró mediante `git mv` el directorio `resources/js/Pages/vehiculos/` a `resources/js/Pages/Vehiculos/` (`Ingreso.vue` e `Inventario.vue`) para coincidir exactamente con `Inertia::render('Vehiculos/...')`.
+  3. Se unificaron todos los `use App\Models\...` y referencias de clase en minúsculas en controladores y servicios (`MisVentasController`, `ValidacionDocumentosController`, `VehiculoIngresoController`, `AxisCloudService`, `VehiculoIngresoService`).
+  4. Se restringió `PUPPETEER_CACHE_DIR` de Windows en `auditoria_completa.cjs` únicamente a `process.platform === 'win32'` y se habilitó el seguimiento en Git de `storage/app/plantillas/*.docx` en `storage/app/.gitignore`.
+- **Archivos modificados / renombrados:**
+  - 22 modelos en `app/Models/*.php` (`git mv`)
+  - `resources/js/Pages/Vehiculos/Ingreso.vue` y `resources/js/Pages/Vehiculos/Inventario.vue` (`git mv`)
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/VehiculoIngresoController.php`
+  - `app/Services/VehiculoIngreso/AxisCloudService.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `auditoria_completa.cjs`
+  - `storage/app/.gitignore`
+  - `documentacion.md`
+- **Comandos requeridos para subir a producción:** `git add .`, `git commit -m "Fix Linux case sensitivity (PSR-4 & Inertia)"`, `git push`.
+
 ### 2026-11-29 — Catálogo `fuente_venta` en Mis Ventas y Panel de Administración de Catálogos Maestros
 - **Resumen funcional:**
   1. Se creó el catálogo `fuente_venta` (con seeder `FuenteVentaSeeder`: Patio, Marketplace, Pauta de Instagram, Pauta de Facebook, Referido, Web / Redes Orgánicas, Otro) vinculado a `ventas.id_fuente_venta`. Al inicio de `MisVentas/Show.vue`, se incorporó el selector de **Origen de la Venta** con guardado inmediato (`PATCH /mis-ventas/{venta}/fuente-venta`) y registro automático en el Kardex (`movimientos_vehiculos`).
