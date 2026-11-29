@@ -198,7 +198,7 @@ const cerrarDetalles = () => {
                                 class="whitespace-nowrap rounded border border-gray-300 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                                 @click="limpiarFiltros"
                             >
-                                Limpiar
+                                Limpiarr
                             </button>
                         </div>
                     </div>
