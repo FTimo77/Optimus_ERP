@@ -16,8 +16,8 @@ async function consultarAxis(browser, placaBuscada) {
                 }
             });
         });
-        await page.goto('https://servicios.axiscloud.ec/CRV/?ps_empresa=05', { waitUntil: 'networkidle2', timeout: 25000 });
-        const input = await page.$('input[type="text"]');
+        await page.goto('https://servicios.axiscloud.ec/CRV/?ps_empresa=05', { waitUntil: 'domcontentloaded', timeout: 25000 });
+        const input = await page.waitForSelector('input[type="text"]', { timeout: 15000 }).catch(() => null);
         if (input) {
             await input.click({ clickCount: 3 });
             await input.type(placaBuscada, { delay: 30 });

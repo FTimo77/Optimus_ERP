@@ -194,13 +194,13 @@ async function fetchConProxyOpcional(urlStr, options = {}) {
  */
 async function abrirPaginaAislada(browser, { usarProxy = true } = {}) {
     const proxy = usarProxy ? obtenerConfigProxy() : null;
-    const opcionesContexto = proxy ? { proxyServer: proxy.server } : {};
 
     let context = null;
     let page = null;
 
-    if (typeof browser.createBrowserContext === 'function') {
-        context = await browser.createBrowserContext(opcionesContexto);
+    // Solo crear un BrowserContext extra cuando hay proxy configurado para no consumir RAM/CPU adicional en Docker
+    if (proxy && typeof browser.createBrowserContext === 'function') {
+        context = await browser.createBrowserContext({ proxyServer: proxy.server });
         page = await context.newPage();
     } else {
         page = await browser.newPage();
