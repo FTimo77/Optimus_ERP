@@ -267,7 +267,7 @@ class CustodiaDocumentosService
         try {
             // Almacenamiento privado y seguro en disco local (nunca en public)
             if ($archivo1 !== null) {
-                $ruta = $archivo1->store("documentos/contratos/{$vehiculo->id_vehiculo}", config('filesystems.default'));
+                $ruta = $archivo1->store("documentos/contratos/{$vehiculo->id_vehiculo}", 'local');
                 if ($ruta === false) {
                     throw new RuntimeException('No se pudo almacenar el contrato 1 en el disco privado.');
                 }
@@ -276,7 +276,7 @@ class CustodiaDocumentosService
             }
 
             if ($archivo2 !== null) {
-                $ruta = $archivo2->store("documentos/contratos/{$vehiculo->id_vehiculo}", config('filesystems.default'));
+                $ruta = $archivo2->store("documentos/contratos/{$vehiculo->id_vehiculo}", 'local');
                 if ($ruta === false) {
                     throw new RuntimeException('No se pudo almacenar el contrato 2 en el disco privado.');
                 }
@@ -323,13 +323,13 @@ class CustodiaDocumentosService
             });
 
             foreach ($rutasAnteriores as $rutaAnterior) {
-                if (Storage::disk(config('filesystems.default'))->exists($rutaAnterior)) {
-                    Storage::disk(config('filesystems.default'))->delete($rutaAnterior);
+                if (Storage::disk('local')->exists($rutaAnterior)) {
+                    Storage::disk('local')->delete($rutaAnterior);
                 }
             }
         } catch (Throwable $exception) {
             if ($rutasNuevas !== []) {
-                Storage::disk(config('filesystems.default'))->delete($rutasNuevas);
+                Storage::disk('local')->delete($rutasNuevas);
             }
             throw $exception;
         }
@@ -345,7 +345,7 @@ class CustodiaDocumentosService
         abort_unless(
             is_string($ruta)
                 && trim($ruta) !== ''
-                && Storage::disk(config('filesystems.default'))->exists($ruta),
+                && Storage::disk('local')->exists($ruta),
             404,
         );
 
@@ -355,7 +355,7 @@ class CustodiaDocumentosService
             ? "contrato{$sufijo}-{$vehiculo->id_vehiculo}.{$extension}"
             : "contrato{$sufijo}-{$vehiculo->id_vehiculo}";
 
-        return Storage::disk(config('filesystems.default'))->download(
+        return Storage::disk('local')->download(
             $ruta,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -372,20 +372,21 @@ class CustodiaDocumentosService
 
         if (! isset($mapaColumnas[$tipo])) {
             throw ValidationException::withMessages([
-                'tipo' => 'Tipo de documento no permitido para vehículos nuevos.',
+                'tipo' => 'Tipo de documento no permitido.',
             ]);
         }
 
-        if (strtolower(trim((string) ($vehiculo->metodo_ingreso ?? ''))) !== 'nuevos') {
+        $esNuevo = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? ''))) === 'nuevos';
+        if ($tipo === 'factura' && ! $esNuevo) {
             throw ValidationException::withMessages([
-                'archivo' => 'Esta carga directa aplica únicamente para vehículos ingresados en la categoría «Nuevos».',
+                'archivo' => 'La carga directa de factura aplica únicamente para vehículos ingresados en la categoría «Nuevos».',
             ]);
         }
 
         $columna = $mapaColumnas[$tipo];
 
         // Almacenamiento privado y seguro exclusivamente en disco local (nunca en public)
-        $rutaNueva = $archivo->store("documentos/vehiculos/{$vehiculo->id_vehiculo}/{$tipo}", config('filesystems.default'));
+        $rutaNueva = $archivo->store("documentos/vehiculos/{$vehiculo->id_vehiculo}/{$tipo}", 'local');
         if ($rutaNueva === false) {
             throw new RuntimeException('No se pudo almacenar el documento en el disco privado.');
         }
@@ -413,15 +414,15 @@ class CustodiaDocumentosService
                 }
             });
         } catch (Throwable $exception) {
-            Storage::disk(config('filesystems.default'))->delete($rutaNueva);
+            Storage::disk('local')->delete($rutaNueva);
             throw $exception;
         }
 
         if (is_string($rutaAnterior)
             && $rutaAnterior !== ''
             && $rutaAnterior !== $rutaNueva
-            && Storage::disk(config('filesystems.default'))->exists($rutaAnterior)) {
-            Storage::disk(config('filesystems.default'))->delete($rutaAnterior);
+            && Storage::disk('local')->exists($rutaAnterior)) {
+            Storage::disk('local')->delete($rutaAnterior);
         }
     }
 
@@ -464,12 +465,12 @@ class CustodiaDocumentosService
         abort_unless(
             is_string($ruta)
                 && trim($ruta) !== ''
-                && Storage::disk(config('filesystems.default'))->exists($ruta),
+                && Storage::disk('local')->exists($ruta),
             404,
         );
 
         if ($inline) {
-            return Storage::disk(config('filesystems.default'))->response($ruta, null, [
+            return Storage::disk('local')->response($ruta, null, [
                 'X-Content-Type-Options' => 'nosniff',
             ]);
         }
@@ -479,7 +480,7 @@ class CustodiaDocumentosService
             ? "{$tipo}-{$vehiculo->id_vehiculo}.{$extension}"
             : "{$tipo}-{$vehiculo->id_vehiculo}";
 
-        return Storage::disk(config('filesystems.default'))->download(
+        return Storage::disk('local')->download(
             $ruta,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],

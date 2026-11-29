@@ -11,6 +11,7 @@ use App\Models\imagen_vehiculo;
 use App\Models\marca_vehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\pais;
+use App\Models\Proveedor;
 use App\Models\Servicio;
 use App\Models\Tipo_movimiento;
 use App\Models\tipo_combustible;
@@ -95,7 +96,16 @@ class VehiculoIngresoService
             'id_tipo_combustible' => ['required', 'exists:tipo_combustibles,id_tipo_combustible'],
             'id_transmision' => ['required', 'exists:transmisiones,id_transmision'],
             'id_patio' => ['nullable', 'exists:patios,id_patio'],
-            'id_proveedor' => ['nullable', 'exists:proveedores,id_proveedor'],
+            'id_proveedor' => [
+                $request->input('categoria_ingreso') === 'empresa' ? 'required' : 'nullable',
+                'exists:proveedores,id_proveedor',
+            ],
+            'lugar_retiro' => [
+                $request->input('categoria_ingreso') === 'empresa' ? 'required' : 'nullable',
+                'string',
+                'max:255',
+            ],
+            'cantidad_llaves_confirmadas' => ['nullable', 'integer', 'min:0', 'max:10'],
             'modelo' => ['required', 'string', 'max:100'],
             'anio' => ['required', 'integer', 'min:1980', 'max:'.(date('Y') + 1)],
             'motor' => ['required', 'string', 'max:100', 'unique:vehiculos,motor'],
@@ -171,10 +181,10 @@ class VehiculoIngresoService
         $imagePaths = [];
 
         foreach ($images as $image) {
-            $imagePath = $image->store('vehiculos', config('filesystems.default'));
+            $imagePath = $image->store('vehiculos', 'public');
 
             if (! is_string($imagePath)) {
-                Storage::disk(config('filesystems.default'))->delete($imagePaths);
+                Storage::disk('public')->delete($imagePaths);
 
                 throw new RuntimeException('No se pudo guardar la imagen del vehículo.');
             }
@@ -254,22 +264,33 @@ class VehiculoIngresoService
                 $detalleVendedor = $clienteVendedor !== null
                     ? sprintf(' · Vendedor: %s (CI: %s)', $clienteVendedor->nombre_completo, $clienteVendedor->cedula)
                     : '';
+                $proveedor = $vehiculo->id_proveedor !== null
+                    ? Proveedor::query()->find($vehiculo->id_proveedor)
+                    : null;
+                $detalleProveedor = $proveedor !== null
+                    ? sprintf(' · Proveedor: %s (%s)', $proveedor->nombre, $proveedor->ruc_cedula ?? $proveedor->cedula ?? 'S/N')
+                    : '';
+                $detalleRetiro = is_string($vehiculo->lugar_retiro) && trim($vehiculo->lugar_retiro) !== ''
+                    ? sprintf(' · Lugar de retiro: %s', trim($vehiculo->lugar_retiro))
+                    : '';
 
                 Movimientos_vehiculo::create([
                     'id_vehiculo' => $vehiculo->id_vehiculo,
                     'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                     'id_usuario' => $request->user()->id,
                     'descripcion' => sprintf(
-                        'Ingreso de vehículo al inventario (%s %s)%s.',
+                        'Ingreso de vehículo al inventario (%s %s)%s%s%s.',
                         $vehiculo->modelo,
                         (string) $vehiculo->anio,
                         $detalleVendedor,
+                        $detalleProveedor,
+                        $detalleRetiro,
                     ),
                     'fecha_movimiento' => now(),
                 ]);
             });
         } catch (Throwable $exception) {
-            Storage::disk(config('filesystems.default'))->delete($imagePaths);
+            Storage::disk('public')->delete($imagePaths);
 
             throw $exception;
         }
@@ -342,7 +363,7 @@ class VehiculoIngresoService
             }
         }
 
-        if (! Storage::disk(config('filesystems.default'))->exists($validacion->ruta_documento)) {
+        if (! Storage::disk('local')->exists($validacion->ruta_documento)) {
             throw ValidationException::withMessages([
                 'validacion_id' => 'No se encontró el archivo privado de la matrícula auditada. Vuelve a subirlo.',
             ]);
@@ -413,7 +434,7 @@ class VehiculoIngresoService
 
         try {
             foreach ($imagenes as $imagen) {
-                $rutaImagen = $imagen->store("validacion-documentos/{$validacion->id}/imagenes", config('filesystems.default'));
+                $rutaImagen = $imagen->store("validacion-documentos/{$validacion->id}/imagenes", 'local');
 
                 if (! is_string($rutaImagen)) {
                     throw new RuntimeException('No se pudo guardar una imagen del vehículo para revisión.');
@@ -446,7 +467,7 @@ class VehiculoIngresoService
             });
         } catch (Throwable $exception) {
             if ($rutasImagenesTemporales !== []
-                && ! Storage::disk(config('filesystems.default'))->delete($rutasImagenesTemporales)) {
+                && ! Storage::disk('local')->delete($rutasImagenesTemporales)) {
                 Log::warning('Could not remove temporary vehicle images after audited submission failed.', [
                     'validacion_id' => $validacion->id,
                     'file_paths' => $rutasImagenesTemporales,
@@ -483,7 +504,7 @@ class VehiculoIngresoService
             ]);
         }
 
-        $rutaDocumento = $documentoMatricula->store('validacion-documentos', config('filesystems.default'));
+        $rutaDocumento = $documentoMatricula->store('validacion-documentos', 'local');
         if (! is_string($rutaDocumento)) {
             throw ValidationException::withMessages([
                 'documento_matricula' => 'No se pudo guardar la matrícula para revisión manual. Inténtalo nuevamente.',
@@ -498,7 +519,7 @@ class VehiculoIngresoService
             $rutasImagenesTemporales = [];
 
             foreach ($imagenes as $imagen) {
-                $rutaImagen = $imagen->store("validacion-documentos/manual/{$placa}/imagenes", config('filesystems.default'));
+                $rutaImagen = $imagen->store("validacion-documentos/manual/{$placa}/imagenes", 'local');
 
                 if (! is_string($rutaImagen)) {
                     throw ValidationException::withMessages([
@@ -534,7 +555,7 @@ class VehiculoIngresoService
                 'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,
             ]));
         } catch (Throwable $exception) {
-            if (! Storage::disk(config('filesystems.default'))->delete($rutasArchivosTemporales)) {
+            if (! Storage::disk('local')->delete($rutasArchivosTemporales)) {
                 Log::warning('Could not remove temporary files after a failed manual document submission.', [
                     'plate' => $placa,
                     'file_paths' => $rutasArchivosTemporales,
@@ -587,7 +608,7 @@ class VehiculoIngresoService
         $rutasArchivosTemporales = [];
 
         if ($documentoMatricula !== null) {
-            $rutaGuardada = $documentoMatricula->store('validacion-documentos', config('filesystems.default'));
+            $rutaGuardada = $documentoMatricula->store('validacion-documentos', 'local');
             if (! is_string($rutaGuardada)) {
                 throw ValidationException::withMessages([
                     'documento_matricula' => 'No se pudo guardar la matrícula para revisión manual. Inténtalo nuevamente.',
@@ -618,9 +639,15 @@ class VehiculoIngresoService
                     ? DB::table('marca_vehiculos')->where('id_marca', $validated['id_marca'])->value('nombre')
                     : null;
 
+                $tipoContratoCompraVenta = TipoContrato::firstOrCreate(
+                    ['nombre' => 'Contrato de compra y venta'],
+                    ['requiere_documento' => true, 'cantidad_documentos' => 1],
+                );
+
                 $validacion = ValidacionDocumento::create([
                     'placa' => $placa,
                     'categoria_ingreso' => 'empresa',
+                    'id_tipo_contrato' => $tipoContratoCompraVenta->id_tipo_contrato,
                     'ruta_documento' => $rutaDocumento,
                     'mime_type' => $mimeType,
                     'datos_documento' => array_filter([
@@ -648,7 +675,7 @@ class VehiculoIngresoService
 
                 $rutasImagenesTemporales = [];
                 foreach ($imagenes as $imagen) {
-                    $rutaImagen = $imagen->store("validacion-documentos/{$validacion->id}/imagenes", config('filesystems.default'));
+                    $rutaImagen = $imagen->store("validacion-documentos/{$validacion->id}/imagenes", 'local');
 
                     if (! is_string($rutaImagen)) {
                         throw ValidationException::withMessages([
@@ -669,7 +696,7 @@ class VehiculoIngresoService
                 return $validacion;
             });
         } catch (Throwable $exception) {
-            if ($rutasArchivosTemporales !== [] && ! Storage::disk(config('filesystems.default'))->delete($rutasArchivosTemporales)) {
+            if ($rutasArchivosTemporales !== [] && ! Storage::disk('local')->delete($rutasArchivosTemporales)) {
                 Log::warning('Could not remove temporary files after a failed company vehicle submission.', [
                     'plate' => $placa,
                     'file_paths' => $rutasArchivosTemporales,
@@ -730,10 +757,10 @@ class VehiculoIngresoService
         $imagePaths = [];
 
         foreach ($images as $image) {
-            $imagePath = $image->store('vehiculos', config('filesystems.default'));
+            $imagePath = $image->store('vehiculos', 'public');
 
             if (! is_string($imagePath)) {
-                Storage::disk(config('filesystems.default'))->delete($imagePaths);
+                Storage::disk('public')->delete($imagePaths);
 
                 throw new RuntimeException('No se pudo guardar la imagen del vehículo.');
             }
@@ -801,6 +828,9 @@ class VehiculoIngresoService
                     'kilometraje' => 0,
                     'costo_adquisicion' => 0,
                     'fecha_caducidad_revision' => $validated['fecha_caducidad_revision'] ?? null,
+                    'cantidad_llaves_confirmadas' => 0,
+                    'llaves_en_posesion' => false,
+                    'cantidad_llaves_fisicas' => 0,
                 ]);
 
                 foreach ($imagePaths as $index => $imagePath) {
@@ -837,7 +867,7 @@ class VehiculoIngresoService
             });
         } catch (Throwable $exception) {
             if ($imagePaths !== []) {
-                Storage::disk(config('filesystems.default'))->delete($imagePaths);
+                Storage::disk('public')->delete($imagePaths);
             }
 
             throw $exception;

@@ -32,9 +32,20 @@ const puedeAprobarORechazar = computed(() => {
         || permissions.includes('aprobar o rechazar solicitudes de compra');
 });
 
+const esEmpresa = computed(() => props.validacion.categoria_ingreso === 'empresa');
+
+const tipoContratoCompraVenta = computed(() =>
+    (props.tiposContrato || []).find(
+        (t) => String(t.nombre || '').trim().toLowerCase() === 'contrato de compra y venta',
+    ) || null,
+);
+
 const form = useForm({
     decision: '',
-    id_tipo_contrato: props.validacion.id_tipo_contrato || '',
+    id_tipo_contrato:
+        props.validacion.categoria_ingreso === 'empresa'
+            ? (tipoContratoCompraVenta.value?.id_tipo_contrato || props.validacion.id_tipo_contrato || '')
+            : (props.validacion.id_tipo_contrato || ''),
     comentario_revision: '',
     comentario_reenvio: '',
     documento_cuv: null,
@@ -414,7 +425,19 @@ const reenviar = () => {
                     <label for="tipo-contrato-decision" class="block text-sm font-semibold text-gray-800">
                         Tipo de Contrato *
                     </label>
+                    <div
+                        v-if="esEmpresa"
+                        class="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-sm text-indigo-950 sm:max-w-md"
+                    >
+                        <span class="font-bold">
+                            {{ tipoContratoCompraVenta?.nombre || validacion.tipo_contrato_nombre || 'Contrato de compra y venta' }}
+                        </span>
+                        <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                            Asignado automáticamente (Empresa)
+                        </span>
+                    </div>
                     <select
+                        v-else
                         id="tipo-contrato-decision"
                         v-model="form.id_tipo_contrato"
                         required

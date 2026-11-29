@@ -199,6 +199,12 @@ class ValidacionDocumentosController extends Controller
             ];
         }
 
+        $tipoContratoCompraVenta = $validacion->categoria_ingreso === 'empresa'
+            ? $this->resolverTipoContratoCompraVenta()
+            : null;
+        $idTipoContratoEfectivo = $validacion->id_tipo_contrato ?? $tipoContratoCompraVenta?->id_tipo_contrato;
+        $nombreTipoContratoEfectivo = $validacion->tipoContrato?->nombre ?? $tipoContratoCompraVenta?->nombre;
+
         return Inertia::render('ValidacionDocumentos/Show', [
             'validacion' => [
                 'id' => $validacion->id,
@@ -227,8 +233,9 @@ class ValidacionDocumentosController extends Controller
                     ? null
                     : route('validacion-documentos.comprobante', $validacion),
                 'forma_pago' => $validacion->forma_pago,
-                'id_tipo_contrato' => $validacion->id_tipo_contrato,
-                'tipo_contrato' => $validacion->tipoContrato?->nombre,
+                'id_tipo_contrato' => $idTipoContratoEfectivo,
+                'tipo_contrato' => $nombreTipoContratoEfectivo,
+                'tipo_contrato_nombre' => $nombreTipoContratoEfectivo,
                 'costo_adquisicion' => (float) ($datosIngresoOriginal['costo_adquisicion'] ?? 0),
                 'credito' => $validacion->credito === null ? null : [
                     'id_credito' => $validacion->credito->id_credito,
@@ -274,7 +281,7 @@ class ValidacionDocumentosController extends Controller
         abort_unless($validacion->estado_revision !== 'borrador', 404);
         abort_unless($validacion->ruta_documento !== null, 404);
 
-        $disk = Storage::disk(config('filesystems.default'));
+        $disk = Storage::disk('local');
 
         abort_unless($disk->exists($validacion->ruta_documento), 404);
 
@@ -346,7 +353,7 @@ class ValidacionDocumentosController extends Controller
         abort_unless($validacion->estado_revision !== 'borrador', 404);
         abort_unless($validacion->ruta_cuv !== null, 404);
 
-        $disk = Storage::disk(config('filesystems.default'));
+        $disk = Storage::disk('local');
 
         abort_unless($disk->exists($validacion->ruta_cuv), 404);
 
@@ -920,7 +927,7 @@ class ValidacionDocumentosController extends Controller
             'propietarios' => $alertaPropietarios,
         ];
 
-        $rutaCuvNueva = $archivo->store("validacion-documentos/{$validacion->id}/cuv", config('filesystems.default'));
+        $rutaCuvNueva = $archivo->store("validacion-documentos/{$validacion->id}/cuv", 'local');
         if (! is_string($rutaCuvNueva)) {
             return response()->json([
                 'success' => false,
@@ -961,7 +968,7 @@ class ValidacionDocumentosController extends Controller
                 ]);
             });
         } catch (Throwable $exception) {
-            if (! Storage::disk(config('filesystems.default'))->delete($rutaCuvNueva)) {
+            if (! Storage::disk('local')->delete($rutaCuvNueva)) {
                 Log::warning('Uploaded CUV could not be removed after scan persistence failed.', [
                     'validacion_id' => $validacion->id,
                     'file_path' => $rutaCuvNueva,
@@ -973,7 +980,7 @@ class ValidacionDocumentosController extends Controller
 
         if ($rutaCuvAnterior !== null
             && $rutaCuvAnterior !== $rutaCuvNueva
-            && ! Storage::disk(config('filesystems.default'))->delete($rutaCuvAnterior)) {
+            && ! Storage::disk('local')->delete($rutaCuvAnterior)) {
             Log::warning('A replaced CUV could not be removed after scanning a new CUV.', [
                 'validacion_id' => $validacion->id,
                 'file_path' => $rutaCuvAnterior,
@@ -1001,18 +1008,23 @@ class ValidacionDocumentosController extends Controller
             'Solo el área de Administración puede aprobar o rechazar documentos.',
         );
 
+        $esEmpresa = $validacion->categoria_ingreso === 'empresa';
+
         $validated = $request->validate([
             'decision' => ['required', Rule::in(['aprobada', 'rechazada'])],
-            'id_tipo_contrato' => ['required', 'integer', 'exists:tipo_contrato,id_tipo_contrato'],
+            'id_tipo_contrato' => [$esEmpresa ? 'nullable' : 'required', 'integer', 'exists:tipo_contrato,id_tipo_contrato'],
             'comentario_revision' => ['nullable', 'string', 'max:2000'],
             'documento_cuv' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
         ]);
+        if ($esEmpresa) {
+            $validated['id_tipo_contrato'] = $this->resolverTipoContratoCompraVenta()->id_tipo_contrato;
+        }
         $documentoCuv = $validated['documento_cuv'] ?? null;
         unset($validated['documento_cuv']);
 
         $rutaCuvTemporal = $documentoCuv?->store(
             "validacion-documentos/{$validacion->id}/cuv",
-            config('filesystems.default'),
+            'local',
         );
 
         if ($documentoCuv !== null && ! is_string($rutaCuvTemporal)) {
@@ -1069,14 +1081,14 @@ class ValidacionDocumentosController extends Controller
             });
         } catch (Throwable $exception) {
             if ($rutasImagenesPublicas !== []
-                && ! Storage::disk(config('filesystems.default'))->delete($rutasImagenesPublicas)) {
+                && ! Storage::disk('public')->delete($rutasImagenesPublicas)) {
                 Log::error('Could not remove vehicle images after a failed review approval.', [
                     'validacion_id' => $validacion->id,
                     'image_paths' => $rutasImagenesPublicas,
                 ]);
             }
 
-            if ($rutaCuvTemporal !== null && ! Storage::disk(config('filesystems.default'))->delete($rutaCuvTemporal)) {
+            if ($rutaCuvTemporal !== null && ! Storage::disk('local')->delete($rutaCuvTemporal)) {
                 Log::warning('A newly uploaded CUV could not be removed after a failed review decision.', [
                     'validacion_id' => $validacion->id,
                     'file_path' => $rutaCuvTemporal,
@@ -1089,7 +1101,7 @@ class ValidacionDocumentosController extends Controller
         if ($rutaCuvTemporal !== null
             && $rutaCuvAnterior !== null
             && $rutaCuvAnterior !== $rutaCuvTemporal
-            && ! Storage::disk(config('filesystems.default'))->delete($rutaCuvAnterior)) {
+            && ! Storage::disk('local')->delete($rutaCuvAnterior)) {
             Log::warning('A replaced CUV could not be removed from temporary storage.', [
                 'validacion_id' => $validacion->id,
                 'file_path' => $rutaCuvAnterior,
@@ -1097,7 +1109,7 @@ class ValidacionDocumentosController extends Controller
         }
 
         if ($rutasImagenesTemporales !== []
-            && ! Storage::disk(config('filesystems.default'))->delete($rutasImagenesTemporales)) {
+            && ! Storage::disk('local')->delete($rutasImagenesTemporales)) {
             Log::warning('Approved vehicle images could not be removed from temporary storage.', [
                 'validacion_id' => $validacion->id,
                 'image_paths' => $rutasImagenesTemporales,
@@ -1115,7 +1127,7 @@ class ValidacionDocumentosController extends Controller
     {
         abort_unless(
             $validacion->ruta_comprobante_pago !== null
-                && Storage::disk(config('filesystems.default'))->exists($validacion->ruta_comprobante_pago),
+                && Storage::disk('local')->exists($validacion->ruta_comprobante_pago),
             404,
         );
 
@@ -1124,7 +1136,7 @@ class ValidacionDocumentosController extends Controller
             ? "comprobante-{$validacion->placa}.{$extension}"
             : "comprobante-{$validacion->placa}";
 
-        return Storage::disk(config('filesystems.default'))->download(
+        return Storage::disk('local')->download(
             $validacion->ruta_comprobante_pago,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -1139,7 +1151,7 @@ class ValidacionDocumentosController extends Controller
 
         $rutaComprobante = $request->file('documento_comprobante')->store(
             "validacion-documentos/{$validacion->id}/comprobante",
-            config('filesystems.default'),
+            'local',
         );
 
         if ($rutaComprobante === false) {
@@ -1186,14 +1198,14 @@ class ValidacionDocumentosController extends Controller
             });
         } catch (Throwable $exception) {
             if ($rutasImagenesPublicas !== []
-                && ! Storage::disk(config('filesystems.default'))->delete($rutasImagenesPublicas)) {
+                && ! Storage::disk('public')->delete($rutasImagenesPublicas)) {
                 Log::error('Could not remove vehicle images after a failed payment receipt upload.', [
                     'validacion_id' => $validacion->id,
                     'image_paths' => $rutasImagenesPublicas,
                 ]);
             }
 
-            if (! Storage::disk(config('filesystems.default'))->delete($rutaComprobante)) {
+            if (! Storage::disk('local')->delete($rutaComprobante)) {
                 Log::warning('A newly uploaded payment receipt could not be removed after a failed upload.', [
                     'validacion_id' => $validacion->id,
                     'file_path' => $rutaComprobante,
@@ -1205,7 +1217,7 @@ class ValidacionDocumentosController extends Controller
 
         if ($rutaComprobanteAnterior !== null
             && $rutaComprobanteAnterior !== $rutaComprobante
-            && ! Storage::disk(config('filesystems.default'))->delete($rutaComprobanteAnterior)) {
+            && ! Storage::disk('local')->delete($rutaComprobanteAnterior)) {
             Log::warning('A replaced payment receipt could not be removed from temporary storage.', [
                 'validacion_id' => $validacion->id,
                 'file_path' => $rutaComprobanteAnterior,
@@ -1213,7 +1225,7 @@ class ValidacionDocumentosController extends Controller
         }
 
         if ($rutasImagenesTemporales !== []
-            && ! Storage::disk(config('filesystems.default'))->delete($rutasImagenesTemporales)) {
+            && ! Storage::disk('local')->delete($rutasImagenesTemporales)) {
             Log::warning('Approved vehicle images could not be removed from temporary storage.', [
                 'validacion_id' => $validacion->id,
                 'image_paths' => $rutasImagenesTemporales,
@@ -1278,9 +1290,9 @@ class ValidacionDocumentosController extends Controller
 
             foreach ($validated['cuotas'] as $index => $cuota) {
                 $archivoCuota = $request->file("cuotas.{$index}.comprobante");
-                $ruta = $archivoCuota->store("validacion-documentos/{$validacion->id}/pagos", config('filesystems.default'));
+                $ruta = $archivoCuota->store("validacion-documentos/{$validacion->id}/pagos", 'local');
                 if ($ruta === false) {
-                    Storage::disk(config('filesystems.default'))->delete($rutasSubidas);
+                    Storage::disk('local')->delete($rutasSubidas);
                     throw new RuntimeException('No se pudo almacenar uno de los comprobantes de cuota.');
                 }
 
@@ -1294,7 +1306,7 @@ class ValidacionDocumentosController extends Controller
             }
         } elseif ($formaPago === 'contado') {
             $archivoContado = $request->file('documento_comprobante');
-            $ruta = $archivoContado->store("validacion-documentos/{$validacion->id}/pagos", config('filesystems.default'));
+            $ruta = $archivoContado->store("validacion-documentos/{$validacion->id}/pagos", 'local');
             if ($ruta === false) {
                 throw new RuntimeException('No se pudo almacenar el comprobante de pago de contado.');
             }
@@ -1381,7 +1393,7 @@ class ValidacionDocumentosController extends Controller
                 };
 
                 $vehiculoIngresado = Vehiculo::query()
-                    ->with('clienteVendedor')
+                    ->with(['clienteVendedor', 'proveedor'])
                     ->find($validacionBloqueada->placa);
                 $detalleVendedor = $vehiculoIngresado?->clienteVendedor !== null
                     ? sprintf(
@@ -1390,16 +1402,28 @@ class ValidacionDocumentosController extends Controller
                         $vehiculoIngresado->clienteVendedor->cedula,
                     )
                     : '';
+                $detalleProveedor = $vehiculoIngresado?->proveedor !== null
+                    ? sprintf(
+                        ' · Proveedor: %s (%s)',
+                        $vehiculoIngresado->proveedor->nombre,
+                        $vehiculoIngresado->proveedor->ruc_cedula ?? $vehiculoIngresado->proveedor->cedula ?? 'S/N',
+                    )
+                    : '';
+                $detalleRetiro = is_string($vehiculoIngresado?->lugar_retiro) && trim($vehiculoIngresado->lugar_retiro) !== ''
+                    ? sprintf(' · Lugar de retiro: %s', trim($vehiculoIngresado->lugar_retiro))
+                    : '';
 
                 Movimientos_vehiculo::create([
                     'id_vehiculo' => $validacionBloqueada->placa,
                     'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                     'id_usuario' => $request->user()->id,
                     'descripcion' => sprintf(
-                        'Ingreso efectivo al inventario · Forma de pago: %s · Costo de adquisición: $%s%s.',
+                        'Ingreso efectivo al inventario · Forma de pago: %s · Costo de adquisición: $%s%s%s%s.',
                         $etiquetaPago,
                         number_format($costoAdquisicion, 2, '.', ','),
                         $detalleVendedor,
+                        $detalleProveedor,
+                        $detalleRetiro,
                     ),
                     'fecha_movimiento' => now(),
                 ]);
@@ -1411,18 +1435,18 @@ class ValidacionDocumentosController extends Controller
             });
         } catch (Throwable $exception) {
             if ($rutasImagenesPublicas !== []) {
-                Storage::disk(config('filesystems.default'))->delete($rutasImagenesPublicas);
+                Storage::disk('public')->delete($rutasImagenesPublicas);
             }
 
             if ($rutasSubidas !== []) {
-                Storage::disk(config('filesystems.default'))->delete($rutasSubidas);
+                Storage::disk('local')->delete($rutasSubidas);
             }
 
             throw $exception;
         }
 
         if ($rutasImagenesTemporales !== []
-            && ! Storage::disk(config('filesystems.default'))->delete($rutasImagenesTemporales)) {
+            && ! Storage::disk('local')->delete($rutasImagenesTemporales)) {
             Log::warning('Approved vehicle images could not be removed from temporary storage.', [
                 'validacion_id' => $validacion->id,
                 'image_paths' => $rutasImagenesTemporales,
@@ -1439,7 +1463,7 @@ class ValidacionDocumentosController extends Controller
     {
         abort_unless(
             $pago->validacion_documento_id === $validacion->id
-                && Storage::disk(config('filesystems.default'))->exists($pago->ruta_comprobante),
+                && Storage::disk('local')->exists($pago->ruta_comprobante),
             404,
         );
 
@@ -1448,7 +1472,7 @@ class ValidacionDocumentosController extends Controller
             ? "comprobante-pago-{$validacion->placa}-{$pago->id_pago}.{$extension}"
             : "comprobante-pago-{$validacion->placa}-{$pago->id_pago}";
 
-        return Storage::disk(config('filesystems.default'))->download(
+        return Storage::disk('local')->download(
             $pago->ruta_comprobante,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -1473,7 +1497,7 @@ class ValidacionDocumentosController extends Controller
         $costoAdquisicion = round((float) ($datosIngreso['costo_adquisicion'] ?? 0), 2);
         $montoNuevo = round((float) $validated['monto'], 2);
 
-        $ruta = $request->file('comprobante')->store("validacion-documentos/{$validacion->id}/pagos", config('filesystems.default'));
+        $ruta = $request->file('comprobante')->store("validacion-documentos/{$validacion->id}/pagos", 'local');
         if ($ruta === false) {
             throw new RuntimeException('No se pudo almacenar el comprobante de la cuota.');
         }
@@ -1533,7 +1557,7 @@ class ValidacionDocumentosController extends Controller
                 }
             });
         } catch (Throwable $exception) {
-            Storage::disk(config('filesystems.default'))->delete($ruta);
+            Storage::disk('local')->delete($ruta);
             throw $exception;
         }
 
@@ -1542,6 +1566,12 @@ class ValidacionDocumentosController extends Controller
 
     public function escanearCedula(Request $request, ValidacionDocumento $validacion): JsonResponse
     {
+        if ($validacion->categoria_ingreso === 'empresa') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Datos respaldados por el Proveedor registrado. No aplica subida de cédula del vendedor para categoría Empresa.',
+            ], 422);
+        }
         set_time_limit(120);
 
         $request->validate([
@@ -1560,7 +1590,7 @@ class ValidacionDocumentosController extends Controller
         }
 
         $rutaAnterior = $validacion->ruta_cedula_cliente;
-        $rutaCedula = $archivo->store('documentos/cedulas', config('filesystems.default'));
+        $rutaCedula = $archivo->store('documentos/cedulas', 'local');
 
         if ($rutaCedula === false) {
             return response()->json([
@@ -1574,8 +1604,8 @@ class ValidacionDocumentosController extends Controller
             'ruta_cedula_cliente' => $rutaCedula,
         ]);
 
-        if ($rutaAnterior !== null && $rutaAnterior !== $rutaCedula && Storage::disk(config('filesystems.default'))->exists($rutaAnterior)) {
-            Storage::disk(config('filesystems.default'))->delete($rutaAnterior);
+        if ($rutaAnterior !== null && $rutaAnterior !== $rutaCedula && Storage::disk('local')->exists($rutaAnterior)) {
+            Storage::disk('local')->delete($rutaAnterior);
         }
 
         $cedulaUrl = route('validacion-documentos.cedula', $validacion);
@@ -1715,6 +1745,12 @@ class ValidacionDocumentosController extends Controller
 
     public function generarConstancia(Request $request, ValidacionDocumento $validacion): JsonResponse
     {
+        if ($validacion->categoria_ingreso === 'empresa') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Datos respaldados por el Proveedor registrado. No aplica generación de constancia para categoría Empresa.',
+            ], 422);
+        }
         abort_unless(
             $validacion->estado_revision === 'aprobada',
             409,
@@ -1777,7 +1813,15 @@ class ValidacionDocumentosController extends Controller
             preg_replace('/[^A-Z0-9]/i', '', $validacion->placa) ?: $validacion->id,
             $ahora->format('Ymd_His'),
         );
-        $salidaTemporal = storage_path('app/contrato_compra_out_'.bin2hex(random_bytes(8)).'.docx');
+        $rutaAbsoluta = Storage::disk('local')->path($rutaRelativa);
+        $directorio = dirname($rutaAbsoluta);
+
+        if (! is_dir($directorio) && ! mkdir($directorio, 0775, true) && ! is_dir($directorio)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No se pudo crear el directorio para guardar el contrato generado.',
+            ], 500);
+        }
 
         try {
             $template = new TemplateProcessor($plantilla);
@@ -1813,11 +1857,7 @@ class ValidacionDocumentosController extends Controller
             $template->setValue('costo_adquisicion', $costoFormateado);
             $template->setValue('costo_letras', $costoLetras);
 
-            $template->saveAs($salidaTemporal);
-            $contenidoDocx = file_get_contents($salidaTemporal);
-            if ($contenidoDocx === false || ! Storage::disk(config('filesystems.default'))->put($rutaRelativa, $contenidoDocx)) {
-                throw new RuntimeException('No se pudo subir el contrato Word al almacenamiento configurado.');
-            }
+            $template->saveAs($rutaAbsoluta);
         } catch (Throwable $exception) {
             Log::error('Error al generar contrato Word con PhpWord.', [
                 'validacion_id' => $validacion->id,
@@ -1828,8 +1868,6 @@ class ValidacionDocumentosController extends Controller
                 'success' => false,
                 'message' => 'No se pudo generar el documento Word del contrato: '.$exception->getMessage(),
             ], 500);
-        } finally {
-            @unlink($salidaTemporal);
         }
 
         $rutaAnterior = $validacion->ruta_contrato_generado;
@@ -1876,7 +1914,7 @@ class ValidacionDocumentosController extends Controller
             ]);
 
         if ($rutaAnterior !== null && $rutaAnterior !== $rutaRelativa) {
-            Storage::disk(config('filesystems.default'))->delete($rutaAnterior);
+            Storage::disk('local')->delete($rutaAnterior);
         }
 
         return response()->json([
@@ -1891,11 +1929,11 @@ class ValidacionDocumentosController extends Controller
     {
         abort_unless(
             $validacion->ruta_contrato_generado !== null
-                && Storage::disk(config('filesystems.default'))->exists($validacion->ruta_contrato_generado),
+                && Storage::disk('local')->exists($validacion->ruta_contrato_generado),
             404,
         );
 
-        return Storage::disk(config('filesystems.default'))->download(
+        return Storage::disk('local')->download(
             $validacion->ruta_contrato_generado,
             "contrato-compra-venta-{$validacion->placa}.docx",
             ['X-Content-Type-Options' => 'nosniff'],
@@ -1906,7 +1944,7 @@ class ValidacionDocumentosController extends Controller
     {
         abort_unless(
             $validacion->ruta_cedula_cliente !== null
-                && Storage::disk(config('filesystems.default'))->exists($validacion->ruta_cedula_cliente),
+                && Storage::disk('local')->exists($validacion->ruta_cedula_cliente),
             404,
         );
 
@@ -1915,7 +1953,7 @@ class ValidacionDocumentosController extends Controller
             ? "cedula-cliente-{$validacion->placa}.{$extension}"
             : "cedula-cliente-{$validacion->placa}";
 
-        return Storage::disk(config('filesystems.default'))->download(
+        return Storage::disk('local')->download(
             $validacion->ruta_cedula_cliente,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -2157,6 +2195,8 @@ class ValidacionDocumentosController extends Controller
             'id_transmision' => ['required', 'exists:transmisiones,id_transmision'],
             'id_patio' => ['nullable', 'exists:patios,id_patio'],
             'id_proveedor' => ['nullable', 'exists:proveedores,id_proveedor'],
+            'lugar_retiro' => ['nullable', 'string', 'max:255'],
+            'cantidad_llaves_confirmadas' => ['nullable', 'integer', 'min:0', 'max:10'],
             'modelo' => ['required', 'string', 'max:100'],
             'anio' => ['required', 'integer', 'min:1980', 'max:'.(date('Y') + 1)],
             'motor' => ['required', 'string', 'max:100', 'unique:vehiculos,motor'],
@@ -2190,7 +2230,7 @@ class ValidacionDocumentosController extends Controller
 
         foreach ($rutasImagenesTemporales as $rutaImagenTemporal) {
             if (! str_starts_with($rutaImagenTemporal, $prefijoImagenesTemporales)
-                || ! Storage::disk(config('filesystems.default'))->exists($rutaImagenTemporal)) {
+                || ! Storage::disk('local')->exists($rutaImagenTemporal)) {
                 throw ValidationException::withMessages([
                     'decision' => 'No se encontró una imagen temporal del vehículo. Reenvía el expediente.',
                 ]);
@@ -2252,8 +2292,13 @@ class ValidacionDocumentosController extends Controller
         $atributosVehiculo['id_servicio'] = $servicio === null
             ? null
             : Servicio::firstOrCreate(['nombre' => $servicio])->id_servicio;
-        $atributosVehiculo['id_tipo_contrato'] = $validacion->id_tipo_contrato;
-        $atributosVehiculo['metodo_ingreso'] = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) ?: 'particular';
+        $metodoIngreso = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) ?: 'particular';
+        $idTipoContratoFinal = $metodoIngreso === 'empresa'
+            ? $this->resolverTipoContratoCompraVenta()->id_tipo_contrato
+            : $validacion->id_tipo_contrato;
+
+        $atributosVehiculo['id_tipo_contrato'] = $idTipoContratoFinal;
+        $atributosVehiculo['metodo_ingreso'] = $metodoIngreso;
         $atributosVehiculo['fecha_revision'] = $fechaRevision === null
             ? null
             : Carbon::createFromFormat('d-m-Y H:i:s', $fechaRevision)->format('Y-m-d H:i:s');
@@ -2264,13 +2309,18 @@ class ValidacionDocumentosController extends Controller
                     ?? null,
             );
         $atributosVehiculo['lugar_revision'] = $datosValidados['lugar_revision'] ?? null;
+        $atributosVehiculo['cantidad_llaves_confirmadas'] = (int) ($datosValidados['cantidad_llaves_confirmadas'] ?? 0);
+        if (in_array($atributosVehiculo['metodo_ingreso'], ['empresa', 'nuevos'], true)) {
+            $atributosVehiculo['llaves_en_posesion'] = false;
+            $atributosVehiculo['cantidad_llaves_fisicas'] = 0;
+        }
 
         $vehiculo = Vehiculo::create($atributosVehiculo);
 
         $documentosVehiculo = ['id_vehiculo' => $vehiculo->id_vehiculo];
 
-        if ($validacion->id_tipo_contrato !== null) {
-            $documentosVehiculo['id_tipo_contrato'] = $validacion->id_tipo_contrato;
+        if ($idTipoContratoFinal !== null) {
+            $documentosVehiculo['id_tipo_contrato'] = $idTipoContratoFinal;
         }
 
         if ($validacion->ruta_documento !== null) {
@@ -2278,7 +2328,7 @@ class ValidacionDocumentosController extends Controller
         }
 
         if ($validacion->ruta_cuv !== null) {
-            if (! Storage::disk(config('filesystems.default'))->exists($validacion->ruta_cuv)) {
+            if (! Storage::disk('local')->exists($validacion->ruta_cuv)) {
                 throw ValidationException::withMessages([
                     'decision' => 'No se encontró el CUV adjunto al expediente. Verifica el archivo antes de aprobarlo.',
                 ]);
@@ -2288,7 +2338,7 @@ class ValidacionDocumentosController extends Controller
         }
 
         if ($validacion->ruta_comprobante_pago !== null) {
-            if (! Storage::disk(config('filesystems.default'))->exists($validacion->ruta_comprobante_pago)) {
+            if (! Storage::disk('local')->exists($validacion->ruta_comprobante_pago)) {
                 throw ValidationException::withMessages([
                     'documento_comprobante' => 'No se encontró el comprobante de pago adjunto al expediente.',
                 ]);
@@ -2303,10 +2353,10 @@ class ValidacionDocumentosController extends Controller
 
         foreach ($rutasImagenesTemporales as $index => $rutaImagenTemporal) {
             $rutaImagenPublica = "vehiculos/{$vehiculo->id_vehiculo}/".basename($rutaImagenTemporal);
-            $contenidoImagen = Storage::disk(config('filesystems.default'))->get($rutaImagenTemporal);
+            $contenidoImagen = Storage::disk('local')->get($rutaImagenTemporal);
             $rutasImagenesPublicas[] = $rutaImagenPublica;
 
-            if (! Storage::disk(config('filesystems.default'))->put($rutaImagenPublica, $contenidoImagen)) {
+            if (! Storage::disk('public')->put($rutaImagenPublica, $contenidoImagen)) {
                 throw new RuntimeException('No se pudo publicar una imagen del vehículo aprobado.');
             }
 
@@ -2321,5 +2371,13 @@ class ValidacionDocumentosController extends Controller
         $validacion->update(['datos_ingreso' => $datosIngreso]);
 
         return $rutasImagenesTemporales;
+    }
+
+    private function resolverTipoContratoCompraVenta(): TipoContrato
+    {
+        return TipoContrato::firstOrCreate(
+            ['nombre' => 'Contrato de compra y venta'],
+            ['requiere_documento' => true, 'cantidad_documentos' => 1],
+        );
     }
 }

@@ -3,6 +3,7 @@
 use App\Http\Controllers\InventarioVehiculoController;
 use App\Http\Controllers\MisVentasController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\ProveedorController;
 use App\Http\Controllers\UsuarioController;
 use App\Http\Controllers\ValidacionDocumentosController;
 use App\Http\Controllers\VehiculoIngresoController;
@@ -51,6 +52,10 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.documentos.nuevo.store');
     Route::patch('/vehiculos/{vehiculo}/precio-venta', [InventarioVehiculoController::class, 'actualizarPrecioVenta'])
         ->name('vehiculos.precio-venta.update');
+    Route::patch('/vehiculos/{vehiculo}/llaves/confirmadas', [InventarioVehiculoController::class, 'actualizarLlavesConfirmadas'])
+        ->name('vehiculos.llaves.confirmadas.update');
+    Route::patch('/vehiculos/{vehiculo}/llaves/recibir', [InventarioVehiculoController::class, 'confirmarRecepcionLlaves'])
+        ->name('vehiculos.llaves.recibir');
 
     // 2. MÓDULO DE COMPRAS / INGRESO (Para registrar adquisiciones)
     Route::get('/vehiculos/ingreso', [VehiculoIngresoController::class, 'create'])
@@ -102,7 +107,19 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/validacion-documentos/{validacion}/cedula', [ValidacionDocumentosController::class, 'descargarCedula'])
         ->name('validacion-documentos.cedula');
 
-    // 3. GESTIÓN DE USUARIOS Y ROLES (Solo Administrador)
+    // 3. GESTIÓN DE PROVEEDORES (Compras / Administración / Administrador)
+    Route::get('/proveedores', [ProveedorController::class, 'index'])
+        ->name('proveedores.index');
+    Route::post('/proveedores', [ProveedorController::class, 'store'])
+        ->name('proveedores.store');
+    Route::put('/proveedores/{proveedor}', [ProveedorController::class, 'update'])
+        ->name('proveedores.update');
+    Route::delete('/proveedores/{proveedor}', [ProveedorController::class, 'destroy'])
+        ->name('proveedores.destroy');
+    Route::get('/proveedores/{proveedor}/documentos/{tipo}', [ProveedorController::class, 'descargarDocumento'])
+        ->name('proveedores.documentos.descargar');
+
+    // 4. GESTIÓN DE USUARIOS Y ROLES (Solo Administrador)
     Route::get('/usuarios', [UsuarioController::class, 'index'])
         ->name('usuarios.index');
     Route::patch('/usuarios/{user}/rol', [UsuarioController::class, 'actualizarRol'])

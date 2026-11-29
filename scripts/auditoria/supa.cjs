@@ -175,6 +175,56 @@ function parsearHistorialPagosSUPA(htmlDetalle) {
     };
 }
 
+function describirErrorRed(err) {
+    const cause = err && typeof err === 'object' ? err.cause : null;
+    const code = (cause && cause.code) || (err && err.code) || '';
+    const msg = (cause && cause.message) || (err && err.message) || 'Error desconocido';
+
+    if (code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT' || err?.name === 'TimeoutError' || /timeout/i.test(msg)) {
+        return {
+            mensaje: 'El portal SUPA (supa.funcionjudicial.gob.ec) no responde o está temporalmente fuera de servicio (tiempo de conexión agotado).',
+            detalle: `${code || err?.name || 'TIMEOUT'}: ${msg}`
+        };
+    }
+
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+        return {
+            mensaje: 'No se pudo resolver el dominio supa.funcionjudicial.gob.ec (problema de DNS o sin conexión a internet).',
+            detalle: `${code}: ${msg}`
+        };
+    }
+
+    if (code === 'ECONNREFUSED' || code === 'ECONNRESET') {
+        return {
+            mensaje: 'El servidor del portal SUPA rechazó o cerró la conexión inesperadamente.',
+            detalle: `${code}: ${msg}`
+        };
+    }
+
+    return {
+        mensaje: msg,
+        detalle: code ? `${code}: ${msg}` : msg
+    };
+}
+
+async function fetchConReintento(url, opciones, intentos = 2) {
+    let ultimoError;
+    for (let i = 0; i < intentos; i++) {
+        try {
+            return await fetch(url, {
+                ...opciones,
+                signal: AbortSignal.timeout(15000)
+            });
+        } catch (err) {
+            ultimoError = err;
+            if (i + 1 < intentos) {
+                await new Promise(r => setTimeout(r, 1500));
+            }
+        }
+    }
+    throw ultimoError;
+}
+
 async function consultarPensionesSUPA(cedulaBuscada) {
     const limpia = String(cedulaBuscada || '')
         .replace(/[^0-9]/g, '')
@@ -198,13 +248,12 @@ async function consultarPensionesSUPA(cedulaBuscada) {
 
     try {
         // 1. GET inicial para obtener JSESSIONID, action exacto y javax.faces.ViewState
-        const resGet = await fetch(URL_SUPA, {
+        const resGet = await fetchConReintento(URL_SUPA, {
             method: 'GET',
             headers: {
                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'User-Agent': UA
-            },
-            signal: AbortSignal.timeout(15000)
+            }
         });
 
         if (!resGet.ok) {
@@ -256,7 +305,7 @@ async function consultarPensionesSUPA(cedulaBuscada) {
         let viewState = viewStateMatch[1];
 
         const postPrime = async (params) => {
-            const res = await fetch(urlPost, {
+            const res = await fetchConReintento(urlPost, {
                 method: 'POST',
                 headers: {
                     'Accept': 'application/xml, text/xml, */*; q=0.01',
@@ -276,8 +325,7 @@ async function consultarPensionesSUPA(cedulaBuscada) {
                     'form:t_texto': '',
                     'javax.faces.ViewState': viewState,
                     ...params
-                }).toString(),
-                signal: AbortSignal.timeout(15000)
+                }).toString()
             });
 
             if (!res.ok) {
@@ -370,10 +418,12 @@ async function consultarPensionesSUPA(cedulaBuscada) {
             listado
         };
     } catch (e) {
+        const infoError = describirErrorRed(e);
         return {
             ok: false,
             fuente: 'SUPA',
             consultado: true,
+            requiere_revision_manual: true,
             cedula: limpia,
             tiene_pensiones: false,
             tiene_alerta: false,
@@ -381,7 +431,8 @@ async function consultarPensionesSUPA(cedulaBuscada) {
             saldo_pendiente: 0,
             cantidad: 0,
             listado: [],
-            error: e.message
+            error: infoError.mensaje,
+            error_detalle: infoError.detalle
         };
     }
 }

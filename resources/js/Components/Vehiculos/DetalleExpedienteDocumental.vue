@@ -44,11 +44,18 @@ const inputsArchivo = reactive({
 });
 
 const tipoSubiendo = ref('');
+const mensajeExito = ref('');
 const errorPorTipo = reactive({
     matricula: '',
     revision: '',
     factura: '',
 });
+
+const etiquetasDocumento = {
+    matricula: 'Matrícula',
+    revision: 'Revisión (RTV / Inspección)',
+    factura: 'Factura',
+};
 
 const subirForm = useForm({
     tipo: '',
@@ -58,6 +65,7 @@ const subirForm = useForm({
 const seleccionarArchivo = (clave, event) => {
     archivosSeleccionados[clave] = event.target.files?.[0] || null;
     errorPorTipo[clave] = '';
+    mensajeExito.value = '';
 };
 
 const subirDocumentoNuevo = (clave) => {
@@ -67,6 +75,7 @@ const subirDocumentoNuevo = (clave) => {
     }
 
     errorPorTipo[clave] = '';
+    mensajeExito.value = '';
     tipoSubiendo.value = clave;
     subirForm.tipo = clave;
     subirForm.archivo = archivo;
@@ -80,6 +89,7 @@ const subirDocumentoNuevo = (clave) => {
                 inputsArchivo[clave].value = '';
             }
             subirForm.reset();
+            mensajeExito.value = `${etiquetasDocumento[clave] || 'Documento'} guardada correctamente en almacenamiento privado.`;
         },
         onError: (errors) => {
             errorPorTipo[clave] = errors.archivo || errors.tipo || 'No se pudo subir el archivo.';
@@ -93,6 +103,25 @@ const subirDocumentoNuevo = (clave) => {
 const totalCargadosNuevo = computed(
     () => documentosNuevo.value.filter((doc) => doc.disponible).length,
 );
+
+const documentosFaltantesSubibles = computed(() => {
+    if (esVehiculoNuevo.value) {
+        return [];
+    }
+
+    const clavesDisponibles = new Set(documentosExpediente.value.map((doc) => doc.clave));
+    const faltantes = [];
+
+    if (!clavesDisponibles.has('matricula')) {
+        faltantes.push({ clave: 'matricula', nombre: 'Matrícula' });
+    }
+
+    if (!clavesDisponibles.has('revision')) {
+        faltantes.push({ clave: 'revision', nombre: 'Revisión (RTV / Inspección)' });
+    }
+
+    return faltantes;
+});
 </script>
 
 <template>
@@ -127,6 +156,21 @@ const totalCargadosNuevo = computed(
             >
                 {{ documentosExpediente.length }} {{ documentosExpediente.length === 1 ? 'documento' : 'documentos' }}
             </span>
+        </div>
+
+        <div
+            v-if="mensajeExito"
+            role="status"
+            class="mx-4 mt-3 flex items-center justify-between gap-2 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-xs font-semibold text-green-800"
+        >
+            <span>✅ {{ mensajeExito }}</span>
+            <button
+                type="button"
+                class="shrink-0 text-green-700 hover:text-green-900"
+                @click="mensajeExito = ''"
+            >
+                ✕
+            </button>
         </div>
 
         <!-- MODO VEHÍCULO NUEVO: Subida y descarga de Matrícula, Revisión (RTV) y Factura -->
@@ -201,7 +245,7 @@ const totalCargadosNuevo = computed(
         </div>
 
         <!-- MODO VEHÍCULO APROBADO DESDE VALIDACIÓN: Visualización y descarga de respaldos existentes -->
-        <div v-else class="p-4">
+        <div v-else class="space-y-4 p-4">
             <div v-if="documentosExpediente.length > 0" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 <div
                     v-for="doc in documentosExpediente"
@@ -237,6 +281,60 @@ const totalCargadosNuevo = computed(
             <p v-else class="text-xs italic text-gray-500">
                 Este vehículo aún no registra documentos adjuntos en el almacenamiento privado.
             </p>
+
+            <!-- Carga directa de Matrícula y/o RTV cuando aún no están subidos -->
+            <div
+                v-if="documentosFaltantesSubibles.length > 0"
+                class="space-y-2.5 border-t border-gray-200 pt-3.5"
+            >
+                <p class="text-xs font-bold uppercase tracking-wide text-amber-800">
+                    Documentación pendiente por subir
+                </p>
+                <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div
+                        v-for="doc in documentosFaltantesSubibles"
+                        :key="doc.clave"
+                        class="flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3.5"
+                    >
+                        <div class="flex items-start justify-between gap-2">
+                            <p class="text-sm font-bold text-gray-900">
+                                {{ doc.nombre }}
+                            </p>
+                            <span class="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                📄 Pendiente
+                            </span>
+                        </div>
+
+                        <form class="space-y-2 border-t border-amber-200/80 pt-2.5" @submit.prevent="subirDocumentoNuevo(doc.clave)">
+                            <input
+                                :ref="(el) => { inputsArchivo[doc.clave] = el; }"
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp,.pdf"
+                                class="block w-full text-[11px] text-gray-700 file:mr-2 file:rounded file:border-0 file:bg-gray-900 file:px-2.5 file:py-1 file:text-[11px] file:font-semibold file:text-white hover:file:bg-gray-700"
+                                @change="seleccionarArchivo(doc.clave, $event)"
+                            />
+                            <button
+                                type="submit"
+                                :disabled="subirForm.processing || !archivosSeleccionados[doc.clave]"
+                                class="w-full rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {{
+                                    tipoSubiendo === doc.clave
+                                        ? 'Subiendo...'
+                                        : `Subir ${doc.nombre.split(' ')[0]}`
+                                }}
+                            </button>
+                            <p
+                                v-if="errorPorTipo[doc.clave]"
+                                role="alert"
+                                class="text-[11px] font-medium text-red-600"
+                            >
+                                {{ errorPorTipo[doc.clave] }}
+                            </p>
+                        </form>
+                    </div>
+                </div>
+            </div>
         </div>
     </section>
 </template>

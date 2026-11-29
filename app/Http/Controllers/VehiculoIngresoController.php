@@ -7,6 +7,7 @@ use App\Models\Cliente;
 use App\Models\color_vehiculo;
 use App\Models\marca_vehiculo;
 use App\Models\pais;
+use App\Models\Proveedor;
 use App\Models\tipo_combustible;
 use App\Models\transmision;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
@@ -35,6 +36,9 @@ class VehiculoIngresoController extends Controller
             'colores' => color_vehiculo::all(),
             'combustibles' => tipo_combustible::all(),
             'transmisiones' => transmision::all(),
+            'proveedores' => Proveedor::query()
+                ->orderBy('nombre')
+                ->get(['id_proveedor', 'nombre', 'ruc_cedula', 'cedula', 'tipo', 'ciudad']),
             'success' => session('success'),
         ]);
     }

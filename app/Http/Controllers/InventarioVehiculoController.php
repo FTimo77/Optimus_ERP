@@ -3,8 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\CustodiaDocumentoVehiculo;
+use App\Models\Movimientos_vehiculo;
 use App\Models\MultaVehiculo;
 use App\Models\PagoVehiculo;
+use App\Models\Tipo_movimiento;
+use App\Models\TipoContrato;
 use App\Models\Vehiculo;
 use App\Services\Inventario\CustodiaDocumentosService;
 use App\Services\Inventario\InventarioConsultaService;
@@ -172,6 +175,15 @@ class InventarioVehiculoController extends Controller
 
         $vehiculo->loadMissing('tipoContrato');
 
+        if (strtolower(trim((string) ($vehiculo->metodo_ingreso ?? ''))) === 'empresa' && $vehiculo->id_tipo_contrato === null) {
+            $tipoCompraVenta = TipoContrato::firstOrCreate(
+                ['nombre' => 'Contrato de compra y venta'],
+                ['requiere_documento' => true, 'cantidad_documentos' => 1],
+            );
+            $vehiculo->update(['id_tipo_contrato' => $tipoCompraVenta->id_tipo_contrato]);
+            $vehiculo->setRelation('tipoContrato', $tipoCompraVenta);
+        }
+
         if ($vehiculo->tipoContrato !== null && ! $vehiculo->tipoContrato->requiere_documento) {
             throw \Illuminate\Validation\ValidationException::withMessages([
                 'contrato' => "El tipo de contrato «{$vehiculo->tipoContrato->nombre}» no requiere ni habilita la carga de documentos.",
@@ -245,7 +257,7 @@ class InventarioVehiculoController extends Controller
         ];
         $etiqueta = $etiquetas[$validated['tipo']] ?? 'Documento';
 
-        return back()->with('success', "{$etiqueta} del vehículo nuevo guardada correctamente en almacenamiento privado.");
+        return back()->with('success', "{$etiqueta} guardada correctamente en almacenamiento privado.");
     }
 
     public function actualizarPrecioVenta(Request $request, Vehiculo $vehiculo): RedirectResponse
@@ -280,5 +292,91 @@ class InventarioVehiculoController extends Controller
         });
 
         return back()->with('success', 'Precios de venta actualizados correctamente.');
+    }
+
+    public function actualizarLlavesConfirmadas(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $validated = $request->validate([
+            'cantidad_llaves_confirmadas' => ['required', 'integer', 'min:0', 'max:10'],
+            'observacion_llaves' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        DB::transaction(function () use ($request, $vehiculo, $validated): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $observacion = isset($validated['observacion_llaves']) && trim((string) $validated['observacion_llaves']) !== ''
+                ? trim((string) $validated['observacion_llaves'])
+                : $vehiculoBloqueado->observacion_llaves;
+
+            $vehiculoBloqueado->update([
+                'cantidad_llaves_confirmadas' => (int) $validated['cantidad_llaves_confirmadas'],
+                'observacion_llaves' => $observacion,
+            ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Actualización de Llaves']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => sprintf(
+                    'Proveedor confirmó %d llave(s) para el vehículo (posesión física en empresa: %s).%s',
+                    (int) $validated['cantidad_llaves_confirmadas'],
+                    $vehiculoBloqueado->llaves_en_posesion ? 'Sí' : 'Pendiente',
+                    $observacion ? " Nota: {$observacion}" : '',
+                ),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', 'Cantidad de llaves confirmadas por el proveedor actualizada.');
+    }
+
+    public function confirmarRecepcionLlaves(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $validated = $request->validate([
+            'cantidad_llaves_fisicas' => ['required', 'integer', 'min:1', 'max:10'],
+            'observacion_llaves' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        DB::transaction(function () use ($request, $vehiculo, $validated): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $cantidadFisicas = (int) $validated['cantidad_llaves_fisicas'];
+            $cantidadConfirmadas = max((int) ($vehiculoBloqueado->cantidad_llaves_confirmadas ?? 0), $cantidadFisicas);
+            $observacion = isset($validated['observacion_llaves']) && trim((string) $validated['observacion_llaves']) !== ''
+                ? trim((string) $validated['observacion_llaves'])
+                : $vehiculoBloqueado->observacion_llaves;
+
+            $vehiculoBloqueado->update([
+                'llaves_en_posesion' => true,
+                'cantidad_llaves_fisicas' => $cantidadFisicas,
+                'cantidad_llaves_confirmadas' => $cantidadConfirmadas,
+                'fecha_recepcion_llaves' => now(),
+                'observacion_llaves' => $observacion,
+            ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción Física de Llaves']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => sprintf(
+                    'Recepción física confirmada por %s (ID: %d): %d llave(s) en posesión de la empresa.%s',
+                    $request->user()->name,
+                    $request->user()->id,
+                    $cantidadFisicas,
+                    $observacion ? " Observación: {$observacion}" : '',
+                ),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', 'Recepción física de llaves confirmada. La unidad ya figura con llaves en posesión de la empresa.');
     }
 }

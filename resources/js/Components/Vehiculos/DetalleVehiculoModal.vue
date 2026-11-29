@@ -1,6 +1,7 @@
 <script setup>
 import DetalleCustodiaDocumentos from '@/Components/Vehiculos/DetalleCustodiaDocumentos.vue';
 import DetalleExpedienteDocumental from '@/Components/Vehiculos/DetalleExpedienteDocumental.vue';
+import DetalleGestionLlaves from '@/Components/Vehiculos/DetalleGestionLlaves.vue';
 import DetalleInformacionGeneral from '@/Components/Vehiculos/DetalleInformacionGeneral.vue';
 import DetalleMultasVehiculo from '@/Components/Vehiculos/DetalleMultasVehiculo.vue';
 import DetallePagosVehiculo from '@/Components/Vehiculos/DetallePagosVehiculo.vue';
@@ -271,7 +272,7 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                             Cliente Vendedor (Origen de Adquisición)
                         </h4>
                         <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-800">
-                            Tipo: {{ vehiculo.cliente_vendedor.tipo_cliente || 'Vendedor' }}
+                            Tipo: {{ vehiculo.cliente_vendedor.tipo_cliente?.nombre || vehiculo.cliente_vendedor.tipo_cliente || 'Vendedor' }}
                         </span>
                     </div>
                     <div class="grid grid-cols-1 gap-4 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
@@ -295,6 +296,11 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                 </section>
 
                 <DetalleExpedienteDocumental
+                    :vehiculo="vehiculo"
+                />
+
+                <DetalleGestionLlaves
+                    v-if="['nuevos', 'empresa'].includes(String(vehiculo.metodo_ingreso || '').trim().toLowerCase()) || !vehiculo.llaves_en_posesion"
                     :vehiculo="vehiculo"
                 />
 

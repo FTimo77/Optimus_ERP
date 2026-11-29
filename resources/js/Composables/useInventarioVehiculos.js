@@ -178,8 +178,13 @@ export const tieneAlertaPagosMultas = (auto) => {
     return tieneMultas || Boolean(auto.credito_vencido) || tieneSaldoPendiente;
 };
 
+export const tieneAlertaLlaves = (auto) => {
+    const metodo = String(auto?.metodo_ingreso || '').trim().toLowerCase();
+    return (metodo === 'empresa' || metodo === 'nuevos') && !Boolean(auto?.llaves_en_posesion);
+};
+
 export const tieneAlertaVehiculo = (auto) =>
-    tieneAlertaPagosMultas(auto) || documentosFaltantes(auto).length > 0;
+    tieneAlertaPagosMultas(auto) || documentosFaltantes(auto).length > 0 || tieneAlertaLlaves(auto);
 
 export const useInventarioFiltros = (obtenerVehiculos) => {
     const busqueda = ref('');
