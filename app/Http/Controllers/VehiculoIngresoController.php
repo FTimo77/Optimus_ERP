@@ -10,6 +10,7 @@ use App\Models\Pais;
 use App\Models\Proveedor;
 use App\Models\Tipo_combustible;
 use App\Models\Transmision;
+use App\Services\VehiculoIngreso\AuditoriaBridgeClient;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
 use App\Services\VehiculoIngreso\AxisCloudService;
 use App\Services\VehiculoIngreso\VehiculoIngresoService;
@@ -116,6 +117,11 @@ class VehiculoIngresoController extends Controller
 
     protected function ejecutarAuditoriaCompleta(string $placa, string $archivoTemp, string $cedula): int
     {
+        $bridge = app(AuditoriaBridgeClient::class);
+        if ($bridge->estaConfigurado()) {
+            return $bridge->ejecutarAuditoriaCompleta($placa, $archivoTemp, $cedula);
+        }
+
         $nodeBin = file_exists('C:\laragon\bin\nodejs\node-v22\node.exe')
             ? '"C:\laragon\bin\nodejs\node-v22\node.exe"'
             : 'node';
@@ -136,6 +142,11 @@ class VehiculoIngresoController extends Controller
 
     protected function ejecutarConsultaAxis(string $placa, string $archivoTemp): int
     {
+        $bridge = app(AuditoriaBridgeClient::class);
+        if ($bridge->estaConfigurado()) {
+            return $bridge->ejecutarConsultaAxis($placa, $archivoTemp);
+        }
+
         $nodeBin = file_exists('C:\laragon\bin\nodejs\node-v22\node.exe')
             ? '"C:\laragon\bin\nodejs\node-v22\node.exe"'
             : 'node';

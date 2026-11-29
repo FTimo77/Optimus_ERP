@@ -40,4 +40,10 @@ return [
         'model' => env('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     ],
 
+    'auditoria' => [
+        'remote_url' => env('AUDITORIA_REMOTE_URL'),
+        'remote_token' => env('AUDITORIA_REMOTE_TOKEN'),
+        'timeout' => (int) env('AUDITORIA_REMOTE_TIMEOUT', 165),
+    ],
+
 ];

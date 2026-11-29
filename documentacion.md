@@ -209,6 +209,20 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-29 — Puente remoto de auditoría vehicular en PC de oficina (`puente_auditoria.cjs` + `AuditoriaBridgeClient`)
+- **Resumen funcional:** Para resolver el geobloqueo de portales estatales ecuatorianos desde servidores extranjeros (Render) sin contratar un proxy pago, se implementó un microservicio HTTP liviano en Node.js (`puente_auditoria.cjs`, sin dependencias npm adicionales) diseñado para ejecutarse en una PC de oficina en Ecuador y exponerse mediante Cloudflare Tunnel (`cloudflared`) autenticado con `Authorization: Bearer <AUDITORIA_REMOTE_TOKEN>`. Incluye validación estricta de placa/cédula, comparación en tiempo constante del token (`crypto.timingSafeEqual`), cola FIFO con límite de concurrencia (`AUDITORIA_BRIDGE_MAX_CONCURRENT`, por defecto 2) y endpoint de salud `GET /health`. En Laravel, `AuditoriaBridgeClient` redirige automáticamente `ejecutarAuditoriaCompleta` y `ejecutarConsultaAxis` al puente remoto cuando `AUDITORIA_REMOTE_URL` y `AUDITORIA_REMOTE_TOKEN` están configurados, manteniendo la ejecución local por defecto cuando están vacíos.
+- **Archivos creados o modificados:**
+  - `puente_auditoria.cjs` (nuevo)
+  - `iniciar_puente_auditoria.bat` (nuevo)
+  - `app/Services/VehiculoIngreso/AuditoriaBridgeClient.php` (nuevo)
+  - `app/Http/Controllers/VehiculoIngresoController.php` (`ejecutarAuditoriaCompleta`, `ejecutarConsultaAxis`)
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`ejecutarAuditoriaCompleta`)
+  - `config/services.php` (`services.auditoria.*`)
+  - `.env.example` (`AUDITORIA_REMOTE_URL`, `AUDITORIA_REMOTE_TOKEN`, `AUDITORIA_BRIDGE_PORT`)
+  - `tests/Feature/AuditoriaBridgeClientTest.php` (nuevo)
+  - `documentacion.md`
+- **Variables de entorno en Render y PC de oficina:** Definir el mismo `AUDITORIA_REMOTE_TOKEN` en ambos lados y `AUDITORIA_REMOTE_URL=https://<tu-tunel>.trycloudflare.com` (o subdominio de Cloudflare Tunnel) en Render.
+
 ### 2026-11-29 — Migración completa y estandarización del almacenamiento permanente a Cloudflare R2 (`r2`)
 - **Resumen funcional:** Se configuró `'default' => env('FILESYSTEM_DISK', 'r2')` y el disco `'r2'` (driver `s3`, `use_path_style_endpoint`, `throw => true`, `url`, `root`) en `config/filesystems.php`, y se migraron absolutamente todas las operaciones de subida, existencia, lectura, descarga y eliminación de archivos permanentes en controladores y servicios a `Storage::disk(config('filesystems.default', 'r2'))` (incluyendo Validación Documental, Ingreso, Inventario, Proveedores, Mis Ventas, Créditos, Pagarés y Constancias). Los documentos Word generados por `PhpWord` (`TemplateProcessor`) se escriben en `sys_get_temp_dir()`, se suben mediante `Storage::disk(...)->put()` y se eliminan con `@unlink` en `finally`. Las imágenes de inventario/ventas en driver `s3`/`r2` se entregan mediante `temporaryUrl(..., now()->addMinutes(30))`. Los archivos temporales de scripts Node (`storage_path('app/...')`) y las plantillas `.docx` base permanecen en disco local temporal.
 - **Archivos modificados:**

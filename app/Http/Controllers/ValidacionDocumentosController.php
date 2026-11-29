@@ -331,6 +331,11 @@ class ValidacionDocumentosController extends Controller
 
     protected function ejecutarAuditoriaCompleta(string $placa, string $archivoTemp, string $cedula): int
     {
+        $bridge = app(\App\Services\VehiculoIngreso\AuditoriaBridgeClient::class);
+        if ($bridge->estaConfigurado()) {
+            return $bridge->ejecutarAuditoriaCompleta($placa, $archivoTemp, $cedula);
+        }
+
         $nodeBin = file_exists('C:\laragon\bin\nodejs\node-v22\node.exe')
             ? '"C:\laragon\bin\nodejs\node-v22\node.exe"'
             : 'node';
