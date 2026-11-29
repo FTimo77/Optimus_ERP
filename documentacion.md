@@ -209,6 +209,86 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-26 — Reglas de categoría Empresa en Validación Documental e Inventario (`Contrato de compra y venta`)
+- **Resumen funcional:** Para expedientes y vehículos de categoría **Empresa**:
+  1. En `ValidacionDocumentos/Show.vue` (`TablaDocumentacionCard.vue`) y `ValidacionDocumentosController` (`escanearCedula`, `generarConstancia`), se deshabilitó/ocultó la subida de cédula del vendedor y la generación de constancia con el aviso *«Datos respaldados por el Proveedor registrado»*, eliminando el bloqueo de `pendiente_constancia`.
+  2. En `DecisionHumanaCard.vue`, `VehiculoIngresoService::enviarEmpresaARevision` y `ValidacionDocumentosController` (`show`, `decidir`, `crearVehiculoDesdeExpediente`), se asigna y bloquea automáticamente el tipo de contrato **«Contrato de compra y venta»** (`requiere_documento = true`), propagándolo a `vehiculos` y `documentos_vehiculos`.
+  3. En Inventario (`InventarioConsultaService::adjuntarIndicadoresContrato`, `InventarioVehiculoController::subirContrato` y `DetalleInformacionGeneral.vue`), todo vehículo `empresa` refleja **«Contrato de compra y venta»**, mantiene la alerta de documento pendiente hasta cargar el archivo en almacenamiento privado `local` y habilita directamente el formulario de subida del contrato.
+- **Archivos modificados:**
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `resources/js/Components/ValidacionDocumentos/TablaDocumentacionCard.vue`
+  - `resources/js/Components/ValidacionDocumentos/DecisionHumanaCard.vue`
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-11-26 — Gestión y Custodia Física de Llaves (Declaración del Proveedor vs. Posesión Física)
+- **Resumen funcional:** Se separó en base de datos e interfaz la declaración comercial de llaves confirmadas por el proveedor (`cantidad_llaves_confirmadas`) de la custodia física real en posesión de la empresa (`llaves_en_posesion`, `cantidad_llaves_fisicas`, `fecha_recepcion_llaves`, `observacion_llaves`). En la columna **Llaves** de `Vehiculos/Inventario.vue`, los vehículos de categoría `empresa` y `nuevos` sin posesión física muestran alertas llamativas (`⚠️ Pendiente retirar llaves` / `⚠️ X conf. (Sin posesión)`), pasando a badge verde `🔑 En posesión (X)` una vez confirmada la recepción física. En `DetalleVehiculoModal.vue` (`DetalleGestionLlaves.vue`), se habilitó la sección **Gestión y Custodia de Llaves** con dos acciones directas: actualizar la cantidad de llaves confirmadas por el proveedor y confirmar la recepción física en la empresa con asiento automático en Kardex (`movimientos_vehiculos`).
+- **Base de datos:**
+  - Migración: `database/migrations/2026_11_26_183000_add_llaves_custody_fields_to_vehiculos_table.php` (agrega `cantidad_llaves_confirmadas`, `llaves_en_posesion`, `cantidad_llaves_fisicas`, `fecha_recepcion_llaves`, `observacion_llaves` a `vehiculos`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_11_26_183000_add_llaves_custody_fields_to_vehiculos_table.php` (nuevo)
+  - `app/Models/vehiculo.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php` (`actualizarLlavesConfirmadas`, `confirmarRecepcionLlaves`)
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `routes/web.php` (`vehiculos.llaves.confirmadas.update`, `vehiculos.llaves.recibir`)
+  - `resources/js/Pages/Vehiculos/Ingreso.vue` (campo `cantidad_llaves_confirmadas` en categoría Empresa)
+  - `resources/js/Pages/Vehiculos/Inventario.vue` (alertas en columna Llaves)
+  - `resources/js/Composables/useInventarioVehiculos.js` (`tieneAlertaLlaves`)
+  - `resources/js/Components/Vehiculos/DetalleGestionLlaves.vue` (nuevo)
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `documentacion.md`
+- **Rutas y seguridad:** Nuevas rutas `PATCH /vehiculos/{vehiculo}/llaves/confirmadas` y `PATCH /vehiculos/{vehiculo}/llaves/recibir` protegidas bajo `middleware(['auth'])`, ejecutadas con `DB::transaction()` + `lockForUpdate()`.
+- **Comandos requeridos en local:** `php artisan migrate`, `npm run build`.
+
+### 2026-11-26 — Módulo de Gestión de Proveedores y ampliación de Ingreso categoría Empresa (`id_proveedor` y `lugar_retiro`)
+- **Resumen funcional:** Se implementó el módulo completo de **Proveedores** accesible desde el navbar principal (`Proveedores/Index.vue`, CRUD con buscador por nombre/RUC/ciudad, filtro por tipo y carga de documentación legal privada: Cédula/RUC, Nombramiento/Contrato y Certificado Bancario). En el flujo de ingreso de vehículos categoría **Empresa** (`Vehiculos/Ingreso.vue`), se añadieron los campos obligatorios **Proveedor** (`id_proveedor`, con acceso directo a crear/gestionar proveedores) y **Lugar a retirar el vehículo** (`lugar_retiro`), persistiendo ambos en `vehiculos` y registrándolos en el Kardex (`movimientos_vehiculos`) tanto en ingreso directo como al aprobar expedientes en Validación Documental.
+- **Base de datos:**
+  - Migración: `database/migrations/2026_11_26_180000_expand_proveedores_and_add_lugar_retiro_to_vehiculos.php` (amplía `proveedores` con `tipo`, `ruc_cedula` único, `representante_legal`, `telefono`, `email`, `ciudad`, `ruta_cedula_ruc`, `ruta_nombramiento_contrato`, `ruta_certificado_bancario`, haciendo compatibles/opcionales columnas heredadas, y agrega `lugar_retiro` a `vehiculos`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_11_26_180000_expand_proveedores_and_add_lugar_retiro_to_vehiculos.php` (nuevo)
+  - `app/Models/proveedor.php` (`TIPOS`, `$fillable`, relación `vehiculos()`)
+  - `app/Models/vehiculo.php` (`lugar_retiro` en `$fillable`)
+  - `app/Http/Controllers/ProveedorController.php` (nuevo)
+  - `app/Http/Controllers/VehiculoIngresoController.php` (prop `proveedores`)
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php` (validación y Kardex para `id_proveedor` y `lugar_retiro`)
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (validación de `lugar_retiro` y registro en Kardex con proveedor y lugar de retiro)
+  - `routes/web.php` (`proveedores.index`, `proveedores.store`, `proveedores.update`, `proveedores.destroy`, `proveedores.documentos.descargar`)
+  - `resources/js/Layouts/AuthenticatedLayout.vue` (enlace **Proveedores** en navbar escritorio y móvil)
+  - `resources/js/Pages/Proveedores/Index.vue` (nuevo)
+  - `resources/js/Pages/Vehiculos/Ingreso.vue` (selector de proveedor y campo `lugar_retiro` en categoría `empresa`)
+  - `lang/es/validation.php` (mensajes de validación en español para duplicados y nuevos campos)
+  - `documentacion.md`
+- **Rutas, permisos y seguridad:** Todas las rutas `/proveedores` requieren `middleware(['auth'])` y roles `Administrador`, `Compras` o `Administracion`. Todos los documentos legales de proveedores se almacenan exclusivamente en el disco privado `local` (`storage/app/private/proveedores/...`) y se sirven únicamente vía `GET /proveedores/{proveedor}/documentos/{tipo}` con cabecera `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `php artisan migrate`, `npm run build`.
+
+### 2026-11-26 — Carga de Matrícula y RTV faltantes desde Inventario (`DetalleExpedienteDocumental.vue`)
+- **Resumen funcional:** Se habilitó en el expediente documental del Inventario (`Vehiculos/Inventario.vue` → `DetalleExpedienteDocumental.vue`) la carga directa de **Matrícula** y **Revisión (RTV / Inspección)** para cualquier vehículo del inventario cuando alguno de estos documentos aún no esté subido. La carga de **Factura** se mantiene exclusiva para vehículos `Nuevos`.
+- **Archivos modificados:**
+  - `app/Services/Inventario/CustodiaDocumentosService.php` (`subirDocumentoVehiculoNuevo`)
+  - `app/Http/Controllers/InventarioVehiculoController.php` (`subirDocumentoVehiculoNuevo`)
+  - `resources/js/Components/Vehiculos/DetalleExpedienteDocumental.vue`
+  - `documentacion.md`
+- **Seguridad:** Los archivos se almacenan exclusivamente en el disco privado `local` (`documentos/vehiculos/{placa}/{tipo}`) y se sirven únicamente mediante la ruta protegida `vehiculos.documentos.descargar` bajo `middleware(['auth'])`.
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-11-26 — Reversión de migración de almacenamiento a `config('filesystems.default')` / `r2`
+- **Resumen funcional:** Se revirtieron los cambios de almacenamiento en los controladores y servicios PHP para restaurar el uso directo de los discos `'local'` (documentos confidenciales privados) y `'public'` (fotografías comerciales de vehículos), manteniendo intactos `Dockerfile`, `.dockerignore`, `config/filesystems.php` y `composer.json`.
+- **Archivos revertidos:**
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Services/ConstanciaVentaGeneratorService.php`
+  - `app/Services/PagareGeneratorService.php`
+  - `app/Services/Inventario/CustodiaDocumentosService.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Services/Inventario/MultasPagosVehiculoService.php`
+  - `app/Services/VehiculoIngreso/AuditoriaVehicularService.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+
 ### 2026-11-26 — Contenedorización para despliegue (`Dockerfile` y `.dockerignore`)
 - **Resumen funcional:** Se creó un `Dockerfile` unificado basado en `php:8.3-apache` para que el servidor de despliegue instale en una sola imagen PHP 8.3 (con extensiones `pdo_mysql`, `zip`, `gd`, `intl`, `mbstring`, `xml`, `exif`, `pcntl`, `bcmath`, `opcache`), Composer 2, Node.js 22 LTS, Chromium del sistema con sus librerías gráficas (`PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true`, `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium`), compile el frontend con Vite (`npm run build`) y soporte puerto dinámico `${PORT:-80}` en Apache. Se acompañó con `.dockerignore` excluyendo `.env`, `vendor/`, `node_modules/` y logs sin excluir `storage/app/plantillas/`.
 - **Archivos creados o modificados:**

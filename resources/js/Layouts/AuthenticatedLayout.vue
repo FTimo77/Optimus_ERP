@@ -68,6 +68,13 @@ const showingNavigationDropdown = ref(false);
                                     Validación de documentos
                                 </NavLink>
                                 <NavLink
+                                    v-if="$page.props.auth.roles?.includes('Compras') || $page.props.auth.roles?.includes('Administrador') || $page.props.auth.roles?.includes('Administracion')"
+                                    :href="route('proveedores.index')"
+                                    :active="route().current('proveedores.*')"
+                                >
+                                    Proveedores
+                                </NavLink>
+                                <NavLink
                                     v-if="$page.props.auth.roles?.includes('Administrador')"
                                     :href="route('usuarios.index')"
                                     :active="route().current('usuarios.*')"
@@ -205,6 +212,13 @@ const showingNavigationDropdown = ref(false);
                             :active="route().current('validacion-documentos.*')"
                         >
                             Validación de documentos
+                        </ResponsiveNavLink>
+                        <ResponsiveNavLink
+                            v-if="$page.props.auth.roles?.includes('Compras') || $page.props.auth.roles?.includes('Administrador') || $page.props.auth.roles?.includes('Administracion')"
+                            :href="route('proveedores.index')"
+                            :active="route().current('proveedores.*')"
+                        >
+                            Proveedores
                         </ResponsiveNavLink>
                         <ResponsiveNavLink
                             v-if="$page.props.auth.roles?.includes('Administrador')"

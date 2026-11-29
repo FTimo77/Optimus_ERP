@@ -35,8 +35,10 @@ const mostrarModalConstancia = ref(false);
 const mensajeConstancia = ref('');
 const mensajeAuditoriaEmpresa = ref('');
 
+const esEmpresa = computed(() => props.validacion.categoria_ingreso === 'empresa');
+
 const estadoVisual = computed(() => {
-    if (props.validacion.estado_revision === 'aprobada' && !contratoUrlActual.value) {
+    if (!esEmpresa.value && props.validacion.estado_revision === 'aprobada' && !contratoUrlActual.value) {
         return 'pendiente_constancia';
     }
 
@@ -176,8 +178,9 @@ const onConstanciaGenerada = (contratoUrl) => {
             </div>
         </div>
 
-        <!-- MODAL DE GENERACIÓN DE CONSTANCIA / CONTRATO -->
+        <!-- MODAL DE GENERACIÓN DE CONSTANCIA / CONTRATO (NO APLICA PARA EMPRESA) -->
         <GenerarConstanciaModal
+            v-if="!esEmpresa"
             :show="mostrarModalConstancia"
             :validacion="validacion"
             :cedula-url-actual="cedulaUrlActual"

@@ -310,18 +310,49 @@ const cerrarDetalles = () => {
                                         </div>
                                     </td>
                                     <td class="whitespace-nowrap px-1.5 py-1.5 text-center">
-                                        <span
-                                            v-if="auto.entrega_llaves_solicitada"
-                                            class="inline-flex items-center rounded-full border border-green-300 bg-green-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-green-800"
-                                        >
-                                            Sí
-                                        </span>
-                                        <span
-                                            v-else
-                                            class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold leading-tight text-amber-800"
-                                        >
-                                            No
-                                        </span>
+                                        <template v-if="['empresa', 'nuevos'].includes(String(auto.metodo_ingreso || '').trim().toLowerCase())">
+                                            <span
+                                                v-if="auto.llaves_en_posesion"
+                                                class="inline-flex items-center gap-0.5 rounded-full border border-green-300 bg-green-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-green-800"
+                                                :title="`Llaves en posesión física de la empresa (${auto.cantidad_llaves_fisicas || auto.cantidad_llaves_confirmadas || 1})`"
+                                            >
+                                                🔑 En posesión ({{ auto.cantidad_llaves_fisicas || auto.cantidad_llaves_confirmadas || 1 }})
+                                            </span>
+                                            <span
+                                                v-else-if="Number(auto.cantidad_llaves_confirmadas || 0) > 0"
+                                                class="inline-flex items-center gap-0.5 rounded-full border border-red-300 bg-red-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-red-800"
+                                                :title="`${auto.cantidad_llaves_confirmadas} llave(s) confirmada(s) por el proveedor, pero aún sin posesión física en la empresa.`"
+                                            >
+                                                ⚠️ {{ auto.cantidad_llaves_confirmadas }} conf. (Sin posesión)
+                                            </span>
+                                            <span
+                                                v-else
+                                                class="inline-flex items-center gap-0.5 rounded-full border border-red-300 bg-red-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-red-800"
+                                                title="La empresa aún no tiene las llaves físicas en su poder."
+                                            >
+                                                ⚠️ Pendiente retirar llaves
+                                            </span>
+                                        </template>
+                                        <template v-else>
+                                            <span
+                                                v-if="auto.llaves_en_posesion"
+                                                class="inline-flex items-center gap-0.5 rounded-full border border-green-300 bg-green-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-green-800"
+                                            >
+                                                🔑 En posesión ({{ auto.cantidad_llaves_fisicas || 1 }})
+                                            </span>
+                                            <span
+                                                v-else-if="auto.entrega_llaves_solicitada"
+                                                class="inline-flex items-center rounded-full border border-green-300 bg-green-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-green-800"
+                                            >
+                                                Sí
+                                            </span>
+                                            <span
+                                                v-else
+                                                class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold leading-tight text-amber-800"
+                                            >
+                                                No
+                                            </span>
+                                        </template>
                                     </td>
                                     <td class="max-w-[210px] px-2 py-1.5">
                                         <div v-if="documentosFaltantes(auto).length === 0">

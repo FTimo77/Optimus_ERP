@@ -44,6 +44,12 @@ class Vehiculo extends Model
         'fecha_revision',
         'fecha_caducidad_revision',
         'lugar_revision',
+        'lugar_retiro',
+        'cantidad_llaves_confirmadas',
+        'llaves_en_posesion',
+        'cantidad_llaves_fisicas',
+        'fecha_recepcion_llaves',
+        'observacion_llaves',
     ];
 
     /**
@@ -54,6 +60,10 @@ class Vehiculo extends Model
         return [
             'fecha_revision' => 'datetime',
             'fecha_caducidad_revision' => 'date:Y-m-d',
+            'cantidad_llaves_confirmadas' => 'integer',
+            'llaves_en_posesion' => 'boolean',
+            'cantidad_llaves_fisicas' => 'integer',
+            'fecha_recepcion_llaves' => 'datetime',
         ];
     }
 

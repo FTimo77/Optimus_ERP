@@ -98,6 +98,7 @@ const emit = defineEmits(['abrir-constancia']);
                             <span v-else class="text-xs text-gray-500">Sin archivo</span>
                         </td>
                     </tr>
+                    <template v-if="validacion.categoria_ingreso !== 'empresa'">
                     <tr>
                         <td class="px-5 py-3 font-medium text-gray-900">Cédula del cliente (vendedor)</td>
                         <td class="px-5 py-3">
@@ -183,6 +184,7 @@ const emit = defineEmits(['abrir-constancia']);
                             <span v-else class="text-xs text-gray-500">Se habilitará al registrar el pago</span>
                         </td>
                     </tr>
+                    </template>
                 </tbody>
             </table>
         </div>
