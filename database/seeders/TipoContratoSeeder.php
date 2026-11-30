@@ -19,7 +19,7 @@ class TipoContratoSeeder extends Seeder
         ];
 
         foreach ($tipos as $tipo) {
-            TipoContrato::updateOrCreate(
+            TipoContrato::firstOrCreate(
                 ['nombre' => $tipo['nombre']],
                 [
                     'requiere_documento' => $tipo['requiere_documento'],

@@ -107,7 +107,7 @@ class RolesAndPermissionsSeeder extends Seeder
         // ==========================================
         // 4. USUARIO ADMINISTRADOR POR DEFECTO
         // ==========================================
-        $adminUser = User::updateOrCreate(
+        $adminUser = User::firstOrCreate(
             ['email' => '2005maldonado@gmail.com'],
             [
                 'name' => 'Administrador',
@@ -117,6 +117,8 @@ class RolesAndPermissionsSeeder extends Seeder
             ],
         );
 
-        $adminUser->syncRoles([$admin->name]);
+        if (! $adminUser->hasRole($admin->name)) {
+            $adminUser->assignRole($admin->name);
+        }
     }
 }

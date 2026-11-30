@@ -25,7 +25,7 @@ class TipoClienteSeeder extends Seeder
         ];
 
         foreach ($tipos as $tipo) {
-            TipoCliente::updateOrCreate(
+            TipoCliente::firstOrCreate(
                 ['nombre' => $tipo['nombre']],
                 ['descripcion' => $tipo['descripcion']],
             );

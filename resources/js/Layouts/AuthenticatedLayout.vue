@@ -75,6 +75,13 @@ const showingNavigationDropdown = ref(false);
                                     Proveedores
                                 </NavLink>
                                 <NavLink
+                                    v-if="$page.props.auth.roles?.includes('Administrador') || $page.props.auth.roles?.includes('Administracion') || $page.props.auth.roles?.includes('Contabilidad') || $page.props.auth.roles?.includes('Jefe de Patio') || $page.props.auth.permissions?.includes('ver reportes financieros')"
+                                    :href="route('estadisticas.index')"
+                                    :active="route().current('estadisticas.*')"
+                                >
+                                    Estadísticas
+                                </NavLink>
+                                <NavLink
                                     v-if="$page.props.auth.roles?.includes('Administrador')"
                                     :href="route('usuarios.index')"
                                     :active="route().current('usuarios.*')"
@@ -226,6 +233,13 @@ const showingNavigationDropdown = ref(false);
                             :active="route().current('proveedores.*')"
                         >
                             Proveedores
+                        </ResponsiveNavLink>
+                        <ResponsiveNavLink
+                            v-if="$page.props.auth.roles?.includes('Administrador') || $page.props.auth.roles?.includes('Administracion') || $page.props.auth.roles?.includes('Contabilidad') || $page.props.auth.roles?.includes('Jefe de Patio') || $page.props.auth.permissions?.includes('ver reportes financieros')"
+                            :href="route('estadisticas.index')"
+                            :active="route().current('estadisticas.*')"
+                        >
+                            Estadísticas
                         </ResponsiveNavLink>
                         <ResponsiveNavLink
                             v-if="$page.props.auth.roles?.includes('Administrador')"

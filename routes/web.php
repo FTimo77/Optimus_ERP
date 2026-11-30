@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AdminCatalogosController;
+use App\Http\Controllers\EstadisticasController;
 use App\Http\Controllers\InventarioVehiculoController;
 use App\Http\Controllers\MisVentasController;
 use App\Http\Controllers\ProfileController;
@@ -133,6 +134,10 @@ Route::middleware(['auth'])->group(function () {
         Route::put('/{catalogo}/{id}', [AdminCatalogosController::class, 'update'])->name('update');
         Route::patch('/{catalogo}/{id}/toggle-activo', [AdminCatalogosController::class, 'toggleActivo'])->name('toggle-activo');
     });
+
+    // 4.2 ANÁLISIS Y ESTADÍSTICAS COMERCIALES Y FINANCIERAS
+    Route::get('/estadisticas', [EstadisticasController::class, 'index'])
+        ->name('estadisticas.index');
 
     // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Administrador)
     Route::get('/mis-ventas', [MisVentasController::class, 'index'])

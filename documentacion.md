@@ -209,6 +209,28 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-11-30 — Idempotencia segura en seeders (`firstOrCreate` sin sobrescritura en producción)
+- **Resumen funcional:** Se auditaron todos los seeders en `database/seeders/` y se reemplazaron las operaciones `updateOrCreate` / `DB::table()->insert()/update()` por `firstOrCreate` para garantizar que ejecutar `php artisan db:seed --force` por accidente en producción nunca duplique registros, nunca restablezca la contraseña del administrador ni sobrescriba/desactive catálogos editados desde `/admin/catalogos`.
+- **Archivos modificados:**
+  - `database/seeders/RolesAndPermissionsSeeder.php` (`User::firstOrCreate` + `assignRole` condicional)
+  - `database/seeders/TipoClienteSeeder.php` (`TipoCliente::firstOrCreate`)
+  - `database/seeders/TipoContratoSeeder.php` (`TipoContrato::firstOrCreate`)
+  - `database/seeders/TasaInteresSeeder.php` (`TasaInteres::firstOrCreate` sin desactivar otras tasas existentes)
+  - `documentacion.md`
+
+### 2026-11-29 — Módulo de Análisis y Estadísticas Comerciales y Financieras (`EstadisticasController` + `Estadisticas/Index.vue`)
+- **Resumen funcional:** Se implementó el módulo `/estadisticas` (`estadisticas.index`) accesible desde la barra de navegación principal (`AuthenticatedLayout.vue`, escritorio y móvil) con filtros reactivos por rango de fechas (con presets *Este mes*, *Últimos 3 meses*, *Este año*, *Todo*), vendedor (`id_user`), fuente de venta (`id_fuente_venta`, incluyendo *Sin especificar*) y estado de venta (*Cerradas / Pagadas*, *En proceso / Reservas*, *Todas* excluyendo canceladas). Calcula en backend el costo total real (`costo_adquisicion + multas_pagadas`), facturación total, utilidad neta (`ingreso_venta - costo_total`) y margen porcentual, con gráficos interactivos en `chart.js` + `vue-chartjs` (rendimiento por vendedor, distribución por `fuente_venta` y evolución financiera mensual) y tabla de auditoría vehículo por vehículo con buscador rápido y badges de margen.
+- **Seguridad y permisos:** Acceso permitido a roles `Administrador`, `Administracion`, `Contabilidad`, `Jefe de Patio` o permiso `ver reportes financieros`. Los campos confidenciales (`costo_adquisicion`, `gastos_acumulados`, `costo_total`, `ganancia_neta`, `margen_porcentaje`) se ocultan desde el backend (`null`) si el usuario no cuenta con permisos financieros (`Administrador`, `Administracion`, `Contabilidad` o `ver reportes financieros`).
+- **Archivos creados o modificados:**
+  - `app/Http/Controllers/EstadisticasController.php` (nuevo)
+  - `routes/web.php` (`estadisticas.index`)
+  - `resources/js/Layouts/AuthenticatedLayout.vue` (enlace **Estadísticas** en menú escritorio y responsive)
+  - `resources/js/Pages/Estadisticas/Index.vue` (nuevo)
+  - `package.json` / `package-lock.json` (`chart.js`, `vue-chartjs`)
+  - `tests/Feature/EstadisticasTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm install` y `npm run build`.
+
 ### 2026-11-29 — Puente remoto de auditoría vehicular en PC de oficina (`puente_auditoria.cjs` + `AuditoriaBridgeClient`)
 - **Resumen funcional:** Para resolver el geobloqueo de portales estatales ecuatorianos desde servidores extranjeros (Render) sin contratar un proxy pago, se implementó un microservicio HTTP liviano en Node.js (`puente_auditoria.cjs`, sin dependencias npm adicionales) diseñado para ejecutarse en una PC de oficina en Ecuador y exponerse mediante Cloudflare Tunnel (`cloudflared`) autenticado con `Authorization: Bearer <AUDITORIA_REMOTE_TOKEN>`. Incluye validación estricta de placa/cédula, comparación en tiempo constante del token (`crypto.timingSafeEqual`), cola FIFO con límite de concurrencia (`AUDITORIA_BRIDGE_MAX_CONCURRENT`, por defecto 2) y endpoint de salud `GET /health`. En Laravel, `AuditoriaBridgeClient` redirige automáticamente `ejecutarAuditoriaCompleta` y `ejecutarConsultaAxis` al puente remoto cuando `AUDITORIA_REMOTE_URL` y `AUDITORIA_REMOTE_TOKEN` están configurados, manteniendo la ejecución local por defecto cuando están vacíos.
 - **Archivos creados o modificados:**
