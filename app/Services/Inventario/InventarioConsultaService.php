@@ -10,6 +10,7 @@ use App\Models\TipoContrato;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
+use App\Models\Venta;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use ZipArchive;
@@ -38,44 +39,111 @@ class InventarioConsultaService
         return $usuario->hasAnyRole(['Vendedor', 'Jefe de Patio', 'Administrador']);
     }
 
+    public function puedeDescargarContratoEnInventario(User $usuario): bool
+    {
+        return $usuario->hasAnyRole([
+            'Administrador',
+            'Administracion',
+            'Administración',
+            'Administrativo',
+            'Compras',
+            'Documentacion',
+            'Documentación',
+            'Contabilidad',
+        ])
+            || $usuario->can('ver reportes financieros')
+            || $usuario->can('aprobar o rechazar solicitudes de compra');
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function obtenerDatosDashboard(User $usuario): array
     {
         $puedeVerFinancieros = $this->puedeVerDatosFinancieros($usuario);
+        $puedeDescargarContrato = $this->puedeDescargarContratoEnInventario($usuario);
 
         $vehiculos = Vehiculo::with([
-            'marca',
-            'clase',
-            'pais',
-            'color',
-            'tipo_combustible',
-            'transmision',
-            'tipoVehiculo',
-            'servicio',
-            'tipoContrato',
+            'marca:id_marca,nombre',
+            'clase:id_clase,nombre',
+            'pais:id_pais,nombre',
+            'color:id_color,nombre',
+            'tipo_combustible:id_tipo_combustible,nombre',
+            'transmision:id_transmision,nombre',
+            'tipoVehiculo:id_tipo_vehiculo,nombre',
+            'servicio:id_servicio,nombre',
+            'tipoContrato:id_tipo_contrato,nombre,requiere_documento,cantidad_documentos',
             'documentos',
-            'patio',
-            'estado',
-            'proveedor',
-            'clienteVendedor.tipoCliente',
-            'imagenPrincipal',
+            'patio:id_patio,nombre',
+            'estado:id_estado,nombre',
+            'proveedor:id_proveedor,nombre,ruc_cedula,cedula',
+            'clienteVendedor:id_cliente,id_tipo_cliente,nombre,apellido,cedula,telefono,direccion,correo',
+            'clienteVendedor.tipoCliente:id_tipo_cliente,nombre',
+            'imagenPrincipal:id_imagen_vehiculo,id_vehiculo,ruta_imagen,es_principal',
         ])->orderByDesc('created_at')->get();
 
         $placas = $vehiculos->pluck('id_vehiculo')->all();
 
-        $validacionesPorPlaca = ValidacionDocumento::query()
-            ->with(['subidor:id,name', 'tipoContrato'])
-            ->whereIn('placa', $placas)
-            ->orderByDesc('id')
-            ->get()
-            ->unique('placa')
-            ->keyBy('placa');
+        // Selección estricta de columnas livianas: evita cargar/descifrar los JSON pesados de auditoría en cada carga
+        $validacionesPorPlaca = $placas === []
+            ? collect()
+            : ValidacionDocumento::query()
+                ->select([
+                    'id',
+                    'placa',
+                    'categoria_ingreso',
+                    'id_tipo_contrato',
+                    'subido_por',
+                    'forma_pago',
+                    'ruta_documento',
+                    'ruta_cuv',
+                    'ruta_revision',
+                    'ruta_comprobante_pago',
+                    'ruta_cedula_cliente',
+                    'ruta_contrato_generado',
+                ])
+                ->with([
+                    'subidor:id,name',
+                    'tipoContrato:id_tipo_contrato,nombre,requiere_documento,cantidad_documentos',
+                ])
+                ->whereIn('placa', $placas)
+                ->orderByDesc('id')
+                ->get()
+                ->unique('placa')
+                ->keyBy('placa');
 
-        if ($puedeVerFinancieros) {
-            $this->sincronizarMultasDesdeAuditoria($vehiculos, $validacionesPorPlaca);
+        if ($puedeVerFinancieros && $placas !== []) {
+            $this->sincronizarMultasDesdeAuditoria($vehiculos);
         }
+
+        $esAdministrativo = $this->puedeSubirContrato($usuario);
+        $ventasPorPlaca = ($esAdministrativo && $placas !== [])
+            ? Venta::query()
+                ->select([
+                    'id_venta',
+                    'id_vehiculo',
+                    'id_user',
+                    'id_cliente',
+                    'estado',
+                    'tipo_operacion',
+                    'forma_pago',
+                    'precio_venta',
+                    'precio_acordado',
+                    'entrega_documentacion_fisica',
+                    'created_at',
+                ])
+                ->with([
+                    'user:id,name',
+                    'cliente:id_cliente,nombre,apellido,cedula',
+                    'credito:id_credito,id_venta,estado',
+                ])
+                ->whereIn('id_vehiculo', $placas)
+                ->where('estado', '!=', 'cancelada')
+                ->orderByDesc('id_venta')
+                ->get()
+                ->unique('id_vehiculo')
+                ->keyBy('id_vehiculo')
+            : collect();
 
         $relacionesDinamicas = [
             'custodias' => fn ($query) => $query
@@ -101,8 +169,8 @@ class InventarioConsultaService
 
         $vehiculos->load($relacionesDinamicas);
 
-        $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use ($validacionesPorPlaca, $puedeVerFinancieros): array {
-            $this->enriquecerVehiculo($vehiculo, $validacionesPorPlaca->get($vehiculo->id_vehiculo), $puedeVerFinancieros);
+        $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use ($validacionesPorPlaca, $ventasPorPlaca, $puedeVerFinancieros, $puedeDescargarContrato): array {
+            $this->enriquecerVehiculo($vehiculo, $validacionesPorPlaca->get($vehiculo->id_vehiculo), $puedeVerFinancieros, $puedeDescargarContrato, $ventasPorPlaca->get($vehiculo->id_vehiculo));
 
             $data = $vehiculo->toArray();
             $data['anio'] = $vehiculo->anio;
@@ -133,7 +201,16 @@ class InventarioConsultaService
             }
 
             return $data;
-        })->values();
+        })
+            ->sort(static function (array $a, array $b): int {
+                $prioDiff = ((int) ($b['prioridad_alerta'] ?? 0)) <=> ((int) ($a['prioridad_alerta'] ?? 0));
+                if ($prioDiff !== 0) {
+                    return $prioDiff;
+                }
+
+                return strcmp((string) ($b['created_at'] ?? ''), (string) ($a['created_at'] ?? ''));
+            })
+            ->values();
 
         $usuario->load('patio:id_patio,nombre');
 
@@ -150,6 +227,7 @@ class InventarioConsultaService
                 'id_patio' => $usuario->id_patio,
                 'patio_nombre' => $usuario->patio?->nombre,
                 'es_admin' => $usuario->hasRole('Administrador'),
+                'es_administrativo' => $this->puedeSubirContrato($usuario),
                 'puede_ver_datos_financieros' => $puedeVerFinancieros,
                 'puede_subir_contrato' => $this->puedeSubirContrato($usuario),
                 'puede_transferir_patio' => $this->puedeTransferirPatio($usuario),
@@ -161,6 +239,8 @@ class InventarioConsultaService
         Vehiculo $vehiculo,
         ?ValidacionDocumento $validacion,
         bool $puedeVerFinancieros,
+        bool $puedeDescargarContrato = true,
+        ?Venta $venta = null,
     ): void {
         $vehiculo->setAttribute(
             'imagen_url',
@@ -208,8 +288,206 @@ class InventarioConsultaService
         }
 
         $this->adjuntarIndicadoresCustodia($vehiculo, $validacion);
-        $this->adjuntarIndicadoresContrato($vehiculo, $validacion);
-        $this->adjuntarExpedienteDocumental($vehiculo, $validacion, $puedeVerFinancieros);
+        $this->adjuntarIndicadoresContrato($vehiculo, $validacion, $puedeDescargarContrato);
+        $this->adjuntarExpedienteDocumental($vehiculo, $validacion, $puedeVerFinancieros, $puedeDescargarContrato);
+        $this->adjuntarDocumentacionFisicaVenta($vehiculo, $venta);
+        $this->evaluarNivelAlerta($vehiculo, $puedeVerFinancieros);
+    }
+
+    private function adjuntarDocumentacionFisicaVenta(Vehiculo $vehiculo, ?Venta $venta): void
+    {
+        if ($venta === null) {
+            $vehiculo->setAttribute('venta_documentacion_fisica', null);
+
+            return;
+        }
+
+        $estadoVehiculo = mb_strtolower(trim((string) ($vehiculo->estado?->nombre ?? '')), 'UTF-8');
+        $aplicaRecepcion = in_array($venta->estado, ['pendiente_documentacion_fisica', 'aprobada', 'pagada'], true)
+            || in_array($estadoVehiculo, ['pendiente entrega documentación física', 'vendido', 'entregado'], true);
+
+        if (! $aplicaRecepcion) {
+            $vehiculo->setAttribute('venta_documentacion_fisica', null);
+
+            return;
+        }
+
+        $esCredito = $venta->esVentaCredito();
+        $requeridos = $venta->documentosRequeridosEntrega($esCredito);
+        $entregaGuardada = is_array($venta->entrega_documentacion_fisica)
+            ? $venta->entrega_documentacion_fisica
+            : [];
+        $docsGuardados = is_array($entregaGuardada['documentos'] ?? null)
+            ? $entregaGuardada['documentos']
+            : [];
+
+        $documentosLista = [];
+        $recibidosCount = 0;
+        $entregadosCount = 0;
+
+        foreach ($requeridos as $clave => $etiqueta) {
+            $doc = is_array($docsGuardados[$clave] ?? null) ? $docsGuardados[$clave] : [];
+            $entregado = (bool) ($doc['entregado_vendedor'] ?? false);
+            $recibido = (bool) ($doc['recibido_administrativo'] ?? false);
+            if ($entregado) {
+                $entregadosCount++;
+            }
+            if ($recibido) {
+                $recibidosCount++;
+            }
+
+            $documentosLista[] = [
+                'clave' => $clave,
+                'etiqueta' => $etiqueta,
+                'entregado_vendedor' => $entregado,
+                'recibido_administrativo' => $recibido,
+                'fecha_entrega' => $doc['fecha_entrega'] ?? null,
+                'fecha_recepcion' => $doc['fecha_recepcion'] ?? null,
+            ];
+        }
+
+        $vehiculo->setAttribute('venta_documentacion_fisica', [
+            'id_venta' => $venta->id_venta,
+            'estado_venta' => $venta->estado,
+            'es_credito' => $esCredito,
+            'modalidad' => $esCredito ? 'credito' : 'contado',
+            'vendedor_nombre' => $venta->user?->name ?? 'Vendedor',
+            'comprador_nombre' => $venta->cliente?->nombre_completo ?? 'Sin registrar',
+            'comprador_cedula' => $venta->cliente?->cedula ?? null,
+            'precio_venta' => (float) ($venta->precio_venta ?: ($venta->precio_acordado ?: 0)),
+            'estado_entrega' => $entregaGuardada['estado'] ?? 'pendiente_envio',
+            'entregado_por_nombre' => $entregaGuardada['entregado_por_nombre'] ?? $venta->user?->name,
+            'fecha_entrega' => $entregaGuardada['fecha_entrega'] ?? null,
+            'observaciones_vendedor' => $entregaGuardada['observaciones_vendedor'] ?? null,
+            'receptor_nombre' => $entregaGuardada['receptor_nombre'] ?? null,
+            'fecha_recepcion' => $entregaGuardada['fecha_recepcion'] ?? null,
+            'codigo_carpeta' => $entregaGuardada['codigo_carpeta'] ?? null,
+            'observaciones_administrativo' => $entregaGuardada['observaciones_administrativo'] ?? null,
+            'documentos' => $documentosLista,
+            'total_documentos' => count($documentosLista),
+            'entregados_count' => $entregadosCount,
+            'recibidos_count' => $recibidosCount,
+            'recepcion_completa' => count($documentosLista) > 0 && $recibidosCount === count($documentosLista),
+        ]);
+    }
+
+    private function evaluarNivelAlerta(Vehiculo $vehiculo, bool $puedeVerFinancieros): void
+    {
+        $cfg = config('alertas_inventario', []);
+        $prioridades = $cfg['prioridades'] ?? ['alto' => 3, 'medio' => 2, 'bajo' => 1, 'ninguno' => 0];
+        $reglasAlto = $cfg['reglas']['alto'] ?? [];
+        $reglasMedio = $cfg['reglas']['medio'] ?? [];
+        $reglasBajo = $cfg['reglas']['bajo'] ?? [];
+        $umbrales = $cfg['umbrales'] ?? [];
+
+        $normalizarLista = static fn (array $items): array => array_map(
+            static fn (string $s): string => mb_strtolower(trim($s), 'UTF-8'),
+            $items,
+        );
+
+        $estadosProcesoVenta = $normalizarLista($cfg['estados_proceso_venta'] ?? ['En proceso de venta', 'Reservado']);
+        $estadosVendido = $normalizarLista($cfg['estados_vendido'] ?? ['Vendido', 'Entregado']);
+        $tiposSinArchivo = $normalizarLista($cfg['tipos_contrato_sin_archivo'] ?? ['Firma directa', 'Propietario Optimus']);
+
+        $estadoNombre = mb_strtolower(trim((string) ($vehiculo->estado?->nombre ?? '')), 'UTF-8');
+        $enProcesoVenta = in_array($estadoNombre, $estadosProcesoVenta, true);
+        $esVendido = in_array($estadoNombre, $estadosVendido, true);
+
+        $tipoContratoNombre = mb_strtolower(trim((string) ($vehiculo->getAttribute('tipo_contrato_nombre') ?? '')), 'UTF-8');
+        $exentoContrato = in_array($tipoContratoNombre, $tiposSinArchivo, true)
+            || $vehiculo->getAttribute('requiere_documento_contrato') === false;
+        $contratoPendiente = ! $exentoContrato && (bool) $vehiculo->getAttribute('contrato_pendiente');
+
+        $motivosAlto = [];
+        $motivosMedio = [];
+        $motivosBajo = [];
+
+        // === NIVEL ALTO ===
+        if (($reglasAlto['proceso_venta_sin_contrato'] ?? true) && $enProcesoVenta && $contratoPendiente) {
+            $motivosAlto[] = 'En proceso de venta sin contrato subido';
+        }
+        if (($reglasAlto['vendido_sin_contrato'] ?? true) && $esVendido && $contratoPendiente) {
+            $motivosAlto[] = 'Vendido sin contrato subido';
+        }
+
+        // === NIVEL MEDIO ===
+        if ($puedeVerFinancieros) {
+            $umbralMultas = (float) ($umbrales['multas_media'] ?? 0.0);
+            $multasCount = (int) ($vehiculo->getAttribute('multas_pendientes_count') ?? 0);
+            $multasTotal = (float) ($vehiculo->getAttribute('multas_pendientes_total') ?? 0.0);
+
+            if (($reglasMedio['multas_pendientes'] ?? true) && ($multasCount > 0 || $multasTotal > $umbralMultas)) {
+                $motivosMedio[] = $multasTotal > 0
+                    ? sprintf('Multas pendientes: $%s (%d)', number_format($multasTotal, 2, '.', ','), $multasCount)
+                    : sprintf('%d multa(s) pendiente(s) por revisar', $multasCount);
+            }
+
+            if (($reglasMedio['credito_vencido'] ?? true) && (bool) $vehiculo->getAttribute('credito_vencido')) {
+                $motivosMedio[] = 'Crédito de adquisición vencido';
+            }
+
+            $umbralSaldo = (float) ($umbrales['saldo_credito_media'] ?? 0.0);
+            $saldoPendiente = (float) ($vehiculo->getAttribute('saldo_pendiente_pago') ?? 0.0);
+            if (($reglasMedio['saldo_pendiente_compra'] ?? true) && $saldoPendiente > max($umbralSaldo, 0.009)) {
+                $motivosMedio[] = sprintf('Saldo pendiente de compra: $%s', number_format($saldoPendiente, 2, '.', ','));
+            }
+        }
+
+        // === NIVEL BAJO ===
+        $metodoIngreso = strtolower(trim((string) ($vehiculo->getAttribute('metodo_ingreso') ?? '')));
+        if (
+            ($reglasBajo['llaves_pendientes_recepcion'] ?? true)
+            && in_array($metodoIngreso, ['empresa', 'nuevos'], true)
+            && ! (bool) $vehiculo->llaves_en_posesion
+        ) {
+            $motivosBajo[] = 'Llaves pendientes de recepción física';
+        }
+
+        if (($reglasBajo['rtv_vencida_o_proxima'] ?? true) && $vehiculo->fecha_caducidad_revision !== null) {
+            $diasLimite = (int) ($umbrales['dias_rtv_por_vencer_baja'] ?? 30);
+            $diffDias = (int) now()->startOfDay()->diffInDays($vehiculo->fecha_caducidad_revision->copy()->startOfDay(), false);
+            if ($diffDias < 0) {
+                $motivosBajo[] = 'RTV vencida';
+            } elseif ($diffDias <= $diasLimite) {
+                $motivosBajo[] = "RTV próxima a vencer ({$diffDias} días)";
+            }
+        }
+
+        if (($reglasBajo['documentos_menores_pendientes'] ?? true)) {
+            if ($contratoPendiente && ! $enProcesoVenta && ! $esVendido) {
+                $motivosBajo[] = 'Contrato pendiente de subir';
+            }
+
+            $custodiaActual = $vehiculo->getAttribute('custodia_actual');
+            if (is_array($custodiaActual)) {
+                $estadoPorItem = [];
+                foreach ($custodiaActual as $c) {
+                    if (isset($c['item'])) {
+                        $estadoPorItem[$c['item']] = $c['estado'] ?? 'sin_asignar';
+                    }
+                }
+                if (($estadoPorItem['matricula'] ?? 'sin_asignar') !== 'recibido') {
+                    $motivosBajo[] = 'Matrícula pendiente en custodia';
+                }
+                if (($estadoPorItem['rtv'] ?? 'sin_asignar') !== 'recibido') {
+                    $motivosBajo[] = 'RTV pendiente en custodia';
+                }
+            }
+        }
+
+        $nivel = 'ninguno';
+        if ($motivosAlto !== []) {
+            $nivel = 'alto';
+        } elseif ($motivosMedio !== []) {
+            $nivel = 'medio';
+        } elseif ($motivosBajo !== []) {
+            $nivel = 'bajo';
+        }
+
+        $vehiculo->setAttribute('nivel_alerta', $nivel);
+        $vehiculo->setAttribute('prioridad_alerta', (int) ($prioridades[$nivel] ?? 0));
+        $vehiculo->setAttribute('motivos_alerta', [...$motivosAlto, ...$motivosMedio, ...$motivosBajo]);
+        $vehiculo->setAttribute('es_vendido', $esVendido);
     }
 
     private function adjuntarIndicadoresMultas(Vehiculo $vehiculo): void
@@ -267,9 +545,7 @@ class InventarioConsultaService
         $custodiaRtv = $vehiculo->custodias->firstWhere('item', 'rtv');
 
         $rutaMatricula = $vehiculo->documentos?->ruta_matricula ?? $validacion?->ruta_documento;
-        $tieneMatriculaCargada = (is_string($rutaMatricula)
-            && trim($rutaMatricula) !== ''
-            && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaMatricula))
+        $tieneMatriculaCargada = $this->tieneRuta($rutaMatricula)
             || $custodiaMatricula?->estado === 'recibido';
 
         $vehiculo->setAttribute('custodia_actual', $custodiaActual);
@@ -318,8 +594,11 @@ class InventarioConsultaService
         ]);
     }
 
-    private function adjuntarIndicadoresContrato(Vehiculo $vehiculo, ?ValidacionDocumento $validacion): void
-    {
+    private function adjuntarIndicadoresContrato(
+        Vehiculo $vehiculo,
+        ?ValidacionDocumento $validacion,
+        bool $puedeDescargarContrato = true,
+    ): void {
         $esEmpresa = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? ''))) === 'empresa';
         $tipoContrato = $vehiculo->tipoContrato ?? $validacion?->tipoContrato;
         if ($esEmpresa && $tipoContrato === null) {
@@ -334,14 +613,10 @@ class InventarioConsultaService
         $esDobleContrato = $cantidadContratosRequeridos >= 2;
 
         $rutaContratoDoc = $vehiculo->documentos?->ruta_contrato;
-        $tieneContratoCargado = is_string($rutaContratoDoc)
-            && trim($rutaContratoDoc) !== ''
-            && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaContratoDoc);
+        $tieneContratoCargado = $this->tieneRuta($rutaContratoDoc);
 
         $rutaContratoDoc2 = $vehiculo->documentos?->ruta_contrato_2;
-        $tieneContrato2Cargado = is_string($rutaContratoDoc2)
-            && trim($rutaContratoDoc2) !== ''
-            && Storage::disk(config('filesystems.default', 'r2'))->exists($rutaContratoDoc2);
+        $tieneContrato2Cargado = $this->tieneRuta($rutaContratoDoc2);
 
         $contratosCompletos = ! $requiereDocContrato
             || ($esDobleContrato ? ($tieneContratoCargado && $tieneContrato2Cargado) : $tieneContratoCargado);
@@ -352,23 +627,21 @@ class InventarioConsultaService
         $vehiculo->setAttribute('es_doble_contrato', $esDobleContrato);
         $vehiculo->setAttribute('tiene_contrato_cargado', $tieneContratoCargado);
         $vehiculo->setAttribute('tiene_contrato_2_cargado', $tieneContrato2Cargado);
-        $vehiculo->setAttribute(
-            'contrato_cantidad_hojas',
-            $tieneContratoCargado ? $this->contarHojasDocumento($rutaContratoDoc) : null,
-        );
-        $vehiculo->setAttribute(
-            'contrato_2_cantidad_hojas',
-            $tieneContrato2Cargado ? $this->contarHojasDocumento($rutaContratoDoc2) : null,
-        );
+        $vehiculo->setAttribute('contrato_cantidad_hojas', null);
+        $vehiculo->setAttribute('contrato_2_cantidad_hojas', null);
         $vehiculo->setAttribute('contratos_completos', $contratosCompletos);
         $vehiculo->setAttribute('contrato_pendiente', $requiereDocContrato && ! $contratosCompletos);
         $vehiculo->setAttribute(
             'contrato_archivo_url',
-            $tieneContratoCargado ? route('vehiculos.contrato.descargar', [$vehiculo->id_vehiculo, 'numero' => 1]) : null,
+            $puedeDescargarContrato && $tieneContratoCargado
+                ? route('vehiculos.contrato.descargar', [$vehiculo->id_vehiculo, 'numero' => 1])
+                : null,
         );
         $vehiculo->setAttribute(
             'contrato_2_archivo_url',
-            $tieneContrato2Cargado ? route('vehiculos.contrato.descargar', [$vehiculo->id_vehiculo, 'numero' => 2]) : null,
+            $puedeDescargarContrato && $tieneContrato2Cargado
+                ? route('vehiculos.contrato.descargar', [$vehiculo->id_vehiculo, 'numero' => 2])
+                : null,
         );
     }
 
@@ -376,6 +649,7 @@ class InventarioConsultaService
         Vehiculo $vehiculo,
         ?ValidacionDocumento $validacion,
         bool $puedeVerFinancieros,
+        bool $puedeDescargarContrato = true,
     ): void {
         $doc = $vehiculo->documentos;
         $esNuevo = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? ''))) === 'nuevos';
@@ -385,13 +659,16 @@ class InventarioConsultaService
             'cuv' => ['CUV', $doc?->ruta_cuv ?? $validacion?->ruta_cuv],
             'revision' => ['Revisión (RTV / Inspección)', $doc?->ruta_revision],
             'factura' => ['Factura', $doc?->ruta_factura],
-            'contrato' => ['Contrato', $doc?->ruta_contrato ?? $validacion?->ruta_contrato_generado],
-            'contrato_2' => ['Contrato 2 (Doble Contrato)', $doc?->ruta_contrato_2],
             'cedula' => ['Cédula del Titular', $validacion?->ruta_cedula_cliente],
             'constancia' => ['Constancia', $doc?->ruta_constancia],
             'acta_entrega' => ['Acta de Entrega', $doc?->ruta_acta_entrega],
             'impronta' => ['Impronta', $doc?->ruta_impronta],
         ];
+
+        if ($puedeDescargarContrato) {
+            $rutas['contrato'] = ['Contrato', $doc?->ruta_contrato ?? $validacion?->ruta_contrato_generado];
+            $rutas['contrato_2'] = ['Contrato 2 (Doble Contrato)', $doc?->ruta_contrato_2];
+        }
 
         if ($puedeVerFinancieros) {
             $rutas['comprobante_pago'] = [
@@ -402,11 +679,7 @@ class InventarioConsultaService
 
         $expediente = [];
         foreach ($rutas as $clave => [$nombre, $ruta]) {
-            $disponible = is_string($ruta)
-                && trim($ruta) !== ''
-                && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta);
-
-            if ($disponible) {
+            if ($this->tieneRuta($ruta)) {
                 $expediente[] = [
                     'clave' => $clave,
                     'nombre' => $nombre,
@@ -421,9 +694,7 @@ class InventarioConsultaService
         if ($esNuevo) {
             foreach (['matricula' => 'Matrícula', 'revision' => 'Revisión (RTV / Inspección)', 'factura' => 'Factura'] as $clave => $nombre) {
                 $ruta = $rutas[$clave][1] ?? null;
-                $disponible = is_string($ruta)
-                    && trim($ruta) !== ''
-                    && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta);
+                $disponible = $this->tieneRuta($ruta);
 
                 $documentosNuevo[] = [
                     'clave' => $clave,
@@ -441,6 +712,11 @@ class InventarioConsultaService
 
         $vehiculo->setAttribute('documentos_expediente', $expediente);
         $vehiculo->setAttribute('documentos_nuevo', $documentosNuevo);
+    }
+
+    private function tieneRuta(mixed $ruta): bool
+    {
+        return is_string($ruta) && trim($ruta) !== '';
     }
 
     private function contarHojasDocumento(string $ruta): ?int
@@ -510,29 +786,48 @@ class InventarioConsultaService
 
     /**
      * @param  Collection<int, Vehiculo>  $vehiculos
-     * @param  Collection<string, ValidacionDocumento>  $validacionesPorPlaca
      */
-    private function sincronizarMultasDesdeAuditoria(Collection $vehiculos, Collection $validacionesPorPlaca): void
+    private function sincronizarMultasDesdeAuditoria(Collection $vehiculos): void
     {
+        $placas = $vehiculos->pluck('id_vehiculo')->all();
+        if ($placas === []) {
+            return;
+        }
+
         $placasConMultas = MultaVehiculo::query()
-            ->whereIn('id_vehiculo', $vehiculos->pluck('id_vehiculo'))
+            ->whereIn('id_vehiculo', $placas)
             ->distinct()
             ->pluck('id_vehiculo')
             ->flip();
 
-        foreach ($vehiculos as $vehiculo) {
-            if ($placasConMultas->has($vehiculo->id_vehiculo)) {
-                continue;
-            }
+        $placasPendientesSync = array_values(array_filter(
+            $placas,
+            static fn (string $placa): bool => ! $placasConMultas->has($placa),
+        ));
 
+        if ($placasPendientesSync === []) {
+            return;
+        }
+
+        $validacionesConResumen = ValidacionDocumento::query()
+            ->select(['id', 'placa', 'resumen_auditoria'])
+            ->whereIn('placa', $placasPendientesSync)
+            ->whereNotNull('resumen_auditoria')
+            ->orderByDesc('id')
+            ->get()
+            ->unique('placa')
+            ->keyBy('placa');
+
+        foreach ($placasPendientesSync as $placa) {
             /** @var ValidacionDocumento|null $validacion */
-            $validacion = $validacionesPorPlaca->get($vehiculo->id_vehiculo);
+            $validacion = $validacionesConResumen->get($placa);
             $resumen = $validacion?->resumen_auditoria;
             if (! is_array($resumen)) {
                 continue;
             }
 
             $registros = [];
+            $vehiculo = (object) ['id_vehiculo' => $placa];
 
             $multas = is_array($resumen['multas'] ?? null) ? $resumen['multas'] : [];
             if (! empty($multas['tiene_multas'])) {

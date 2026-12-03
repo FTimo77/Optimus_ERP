@@ -507,9 +507,178 @@ class MisVentasController extends Controller
                 'constancia_url' => $venta->ruta_constancia_generada === null
                     ? null
                     : route('mis-ventas.constancia', $venta->id_venta),
+                'contrato_compra_url' => $this->existeArchivoPrivado($vehiculo?->documentos?->ruta_contrato)
+                    ? route('mis-ventas.contrato-compra', [$venta->id_venta, 'numero' => 1])
+                    : null,
+                'contrato_compra_2_url' => $this->existeArchivoPrivado($vehiculo?->documentos?->ruta_contrato_2)
+                    ? route('mis-ventas.contrato-compra', [$venta->id_venta, 'numero' => 2])
+                    : null,
+                'entrega_documentacion_fisica' => $venta->entrega_documentacion_fisica,
+                'cliente_nombre' => $venta->cliente?->nombre_completo ?? ($venta->datos_cedula_comprador['nombre_completo'] ?? 'Sin registrar'),
+                'cliente_cedula' => $venta->cliente?->cedula ?? ($venta->datos_cedula_comprador['cedula'] ?? 'No registrada'),
             ],
+            'usuarios' => User::query()
+                ->orderBy('name')
+                ->get(['id', 'name']),
             'success' => session('success'),
         ]);
+    }
+
+    public function registrarEntregaDocumentacionFisica(Request $request, Venta $venta): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($this->puedeAccederVenta($usuario, $venta), 403);
+
+        $venta->loadMissing('credito');
+        $esCredito = $venta->esVentaCredito();
+        $documentosRequeridos = $venta->documentosRequeridosEntrega($esCredito);
+
+        $validated = $request->validate([
+            'items' => ['required', 'array', 'min:1'],
+            'items.*' => ['required', 'string', Rule::in(array_keys($documentosRequeridos))],
+            'receptor_id' => ['nullable', 'integer', 'exists:users,id'],
+            'observaciones' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $itemsUnicos = array_values(array_unique($validated['items']));
+        $receptor = isset($validated['receptor_id'])
+            ? User::query()->find((int) $validated['receptor_id'])
+            : null;
+        $observaciones = trim((string) ($validated['observaciones'] ?? ''));
+
+        DB::transaction(function () use (
+            $venta,
+            $usuario,
+            $esCredito,
+            $documentosRequeridos,
+            $itemsUnicos,
+            $receptor,
+            $observaciones,
+        ): void {
+            $ventaBloqueada = Venta::query()
+                ->whereKey($venta->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $previo = is_array($ventaBloqueada->entrega_documentacion_fisica)
+                ? $ventaBloqueada->entrega_documentacion_fisica
+                : [];
+            $docsPrevios = is_array($previo['documentos'] ?? null) ? $previo['documentos'] : [];
+            $ahora = now()->toIso8601String();
+
+            $documentosEstructura = [];
+            $etiquetasEntregadas = [];
+
+            foreach ($documentosRequeridos as $clave => $etiqueta) {
+                $marcadoVendedor = in_array($clave, $itemsUnicos, true);
+                $docPrevio = is_array($docsPrevios[$clave] ?? null) ? $docsPrevios[$clave] : [];
+                $recibidoAdmin = (bool) ($docPrevio['recibido_administrativo'] ?? false);
+
+                if ($marcadoVendedor) {
+                    $etiquetasEntregadas[] = $etiqueta;
+                }
+
+                $documentosEstructura[$clave] = [
+                    'clave' => $clave,
+                    'etiqueta' => $etiqueta,
+                    'entregado_vendedor' => $marcadoVendedor || (bool) ($docPrevio['entregado_vendedor'] ?? false),
+                    'recibido_administrativo' => $recibidoAdmin,
+                    'fecha_entrega' => $marcadoVendedor
+                        ? ($docPrevio['fecha_entrega'] ?? $ahora)
+                        : ($docPrevio['fecha_entrega'] ?? null),
+                    'fecha_recepcion' => $docPrevio['fecha_recepcion'] ?? null,
+                ];
+            }
+
+            $registroEntrega = [
+                'modalidad' => $esCredito ? 'credito' : 'contado',
+                'estado' => ($previo['estado'] ?? '') === 'recibido_administracion'
+                    ? 'recibido_administracion'
+                    : 'enviado_vendedor',
+                'documentos' => $documentosEstructura,
+                'items' => array_keys(array_filter(
+                    $documentosEstructura,
+                    static fn (array $d): bool => (bool) $d['entregado_vendedor'],
+                )),
+                'etiquetas' => $etiquetasEntregadas,
+                'entregado_por' => $usuario->id,
+                'entregado_por_nombre' => $usuario->name,
+                'fecha_entrega' => $ahora,
+                'observaciones_vendedor' => $observaciones !== '' ? $observaciones : ($previo['observaciones_vendedor'] ?? null),
+                'receptor_id' => $receptor?->id ?? ($previo['receptor_id'] ?? null),
+                'receptor_nombre' => $receptor?->name ?? ($previo['receptor_nombre'] ?? 'Archivo / Administración'),
+                'fecha_recepcion' => $previo['fecha_recepcion'] ?? null,
+                'codigo_carpeta' => $previo['codigo_carpeta'] ?? null,
+                'observaciones_administrativo' => $previo['observaciones_administrativo'] ?? null,
+            ];
+
+            $ventaBloqueada->update([
+                'entrega_documentacion_fisica' => $registroEntrega,
+            ]);
+
+            $estadoPendienteDoc = EstadoVehiculo::firstOrCreate([
+                'nombre' => 'Pendiente entrega documentación física',
+            ]);
+            if ($ventaBloqueada->estado !== 'aprobada') {
+                Vehiculo::query()
+                    ->where('id_vehiculo', $ventaBloqueada->id_vehiculo)
+                    ->update(['id_estado' => $estadoPendienteDoc->id_estado]);
+            }
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Envío de Documentación Física de Venta']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $ventaBloqueada->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => sprintf(
+                    'Documentación física de venta (%s) enviada por %s hacia %s · Checklist: %s.%s',
+                    $esCredito ? 'Crédito' : 'Contado',
+                    $usuario->name,
+                    $registroEntrega['receptor_nombre'],
+                    implode(', ', $etiquetasEntregadas),
+                    $observaciones !== '' ? " Observaciones: {$observaciones}." : '',
+                ),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with(
+            'success',
+            'Entrega física registrada por el vendedor. Pendiente confirmación de recepción en Inventario por Administración.',
+        );
+    }
+
+    public function descargarContratoCompra(Request $request, Venta $venta): StreamedResponse
+    {
+        $usuario = $request->user();
+        abort_unless($this->puedeAccederVenta($usuario, $venta), 403);
+
+        $venta->loadMissing('vehiculo.documentos');
+        $numero = (int) $request->query('numero', 1) === 2 ? 2 : 1;
+        $ruta = $numero === 2
+            ? $venta->vehiculo?->documentos?->ruta_contrato_2
+            : $venta->vehiculo?->documentos?->ruta_contrato;
+
+        abort_unless(is_string($ruta) && trim($ruta) !== '', 404, 'Este vehículo no tiene contrato de compra cargado.');
+
+        $disk = Storage::disk(config('filesystems.default', 'r2'));
+        abort_unless($disk->exists($ruta), 404, 'No se encontró el archivo del contrato de compra.');
+
+        $extension = pathinfo($ruta, PATHINFO_EXTENSION) ?: 'pdf';
+        $sufijo = $numero === 2 ? '-2' : '';
+
+        return $disk->download(
+            $ruta,
+            "contrato-compra-{$venta->id_vehiculo}{$sufijo}.{$extension}",
+            ['X-Content-Type-Options' => 'nosniff'],
+        );
+    }
+
+    private function existeArchivoPrivado(?string $ruta): bool
+    {
+        return is_string($ruta)
+            && trim($ruta) !== ''
+            && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta);
     }
 
     public function actualizarFuenteVenta(Request $request, Venta $venta): RedirectResponse
@@ -1064,7 +1233,9 @@ class MisVentasController extends Controller
                 $esReserva = ($ventaBloqueada->tipo_operacion ?? 'venta') === 'reserva';
 
                 if (! $requiereAprobacionCredito) {
-                    $nombreEstadoFinalVehiculo = $esReserva ? 'Reservado' : 'Vendido';
+                    $nombreEstadoFinalVehiculo = $esReserva
+                        ? 'Reservado'
+                        : 'Pendiente entrega documentación física';
                     $estadoFinalVehiculo = EstadoVehiculo::firstOrCreate(['nombre' => $nombreEstadoFinalVehiculo]);
 
                     Vehiculo::query()
@@ -1074,7 +1245,9 @@ class MisVentasController extends Controller
 
                 $nuevoEstadoVenta = $requiereAprobacionCredito
                     ? 'pendiente_aprobacion_credito'
-                    : ($ventaBloqueada->ruta_constancia_generada !== null ? 'aprobada' : 'pagada');
+                    : ($ventaBloqueada->ruta_constancia_generada !== null
+                        ? ($esReserva ? 'aprobada' : 'pendiente_documentacion_fisica')
+                        : 'pagada');
 
                 $ventaBloqueada->update([
                     'id_metodo_pago' => $metodoPago->id_metodo_pago,
@@ -1202,12 +1375,16 @@ class MisVentasController extends Controller
                 'aprobado_credito_por' => $request->user()->id,
                 'aprobado_credito_en' => now(),
                 'estado' => $esAprobado
-                    ? ($ventaBloqueada->ruta_constancia_generada !== null ? 'aprobada' : 'pagada')
+                    ? ($ventaBloqueada->ruta_constancia_generada !== null
+                        ? ($esReserva ? 'aprobada' : 'pendiente_documentacion_fisica')
+                        : 'pagada')
                     : 'credito_rechazado',
             ]);
 
             if ($esAprobado) {
-                $nombreEstadoFinalVehiculo = $esReserva ? 'Reservado' : 'Vendido';
+                $nombreEstadoFinalVehiculo = $esReserva
+                    ? 'Reservado'
+                    : 'Pendiente entrega documentación física';
                 $estadoFinalVehiculo = EstadoVehiculo::firstOrCreate(['nombre' => $nombreEstadoFinalVehiculo]);
                 Vehiculo::query()
                     ->where('id_vehiculo', $ventaBloqueada->id_vehiculo)
@@ -1738,12 +1915,35 @@ class MisVentasController extends Controller
         }
 
         $rutaAnterior = $venta->ruta_constancia_generada;
+        $esReserva = ($venta->tipo_operacion ?? 'venta') === 'reserva';
+        $nuevoEstadoVenta = $venta->estado === 'aprobada'
+            ? 'aprobada'
+            : ($esReserva ? 'aprobada' : 'pendiente_documentacion_fisica');
+
         $venta->update([
             'id_cliente' => $cliente?->id_cliente ?? $venta->id_cliente,
             'datos_cedula_comprador' => $datosCedulaActualizados,
             'ruta_constancia_generada' => $rutaRelativa,
-            'estado' => 'aprobada',
+            'estado' => $nuevoEstadoVenta,
         ]);
+
+        if ($nuevoEstadoVenta === 'pendiente_documentacion_fisica') {
+            $estadoPendienteDoc = EstadoVehiculo::firstOrCreate([
+                'nombre' => 'Pendiente entrega documentación física',
+            ]);
+            Vehiculo::query()
+                ->where('id_vehiculo', $venta->id_vehiculo)
+                ->update(['id_estado' => $estadoPendienteDoc->id_estado]);
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Pendiente Documentación Física']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $venta->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => "Constancia generada por {$request->user()->name}. Venta pasó a estado «Pendiente entrega documentación física».",
+                'fecha_movimiento' => now(),
+            ]);
+        }
 
         if ($cliente !== null && Schema::hasColumn('creditos', 'id_venta')) {
             $creditoAsociado = Credito::query()
@@ -1776,6 +1976,7 @@ class MisVentasController extends Controller
 
         return response()->json([
             'success' => true,
+            'estado' => $nuevoEstadoVenta,
             'ruta_constancia_generada' => $rutaRelativa,
             'constancia_url' => route('mis-ventas.constancia', $venta->id_venta),
             'datos_cedula_comprador' => $datosCedulaActualizados,

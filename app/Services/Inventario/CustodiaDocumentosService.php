@@ -30,18 +30,24 @@ class CustodiaDocumentosService
         ?int $usuarioRecepcionId,
         ?string $observacion,
         User $usuarioEntrega,
+        bool $esAutosolicitud = false,
     ): void {
         $itemsUnicos = array_values(array_unique($items));
         $observacionLimpia = trim((string) ($observacion ?? ''));
+        $receptorFinalId = $esAutosolicitud ? $usuarioEntrega->id : $usuarioRecepcionId;
 
         DB::transaction(function () use (
             $vehiculo,
             $itemsUnicos,
             $patioDestinoId,
-            $usuarioRecepcionId,
+            $receptorFinalId,
             $observacionLimpia,
             $usuarioEntrega,
+            $esAutosolicitud,
         ): void {
+            $patioDestinoNombre = Patio::query()->find($patioDestinoId)?->nombre ?? 'Patio destino';
+            $ahora = now();
+
             foreach ($itemsUnicos as $item) {
                 $pendiente = CustodiaDocumentoVehiculo::query()
                     ->where('id_vehiculo', $vehiculo->id_vehiculo)
@@ -66,13 +72,54 @@ class CustodiaDocumentosService
                 CustodiaDocumentoVehiculo::create([
                     'id_vehiculo' => $vehiculo->id_vehiculo,
                     'item' => $item,
-                    'estado' => 'pendiente_recepcion',
+                    'estado' => $esAutosolicitud ? 'recibido' : 'pendiente_recepcion',
                     'usuario_entrega_id' => $usuarioEntrega->id,
-                    'usuario_recepcion_id' => $usuarioRecepcionId,
+                    'usuario_recepcion_id' => $receptorFinalId,
                     'patio_destino_id' => $patioDestinoId,
-                    'patio_actual_id' => $patioActualPrevio,
-                    'observacion' => $observacionLimpia === '' ? null : $observacionLimpia,
-                    'solicitado_en' => now(),
+                    'patio_actual_id' => $esAutosolicitud ? $patioDestinoId : $patioActualPrevio,
+                    'observacion' => $observacionLimpia === ''
+                        ? ($esAutosolicitud ? 'Autosolicitud recibida directamente por el mismo usuario' : null)
+                        : $observacionLimpia,
+                    'solicitado_en' => $ahora,
+                    'recibido_en' => $esAutosolicitud ? $ahora : null,
+                ]);
+            }
+
+            if ($esAutosolicitud) {
+                $pendientesRestantes = CustodiaDocumentoVehiculo::query()
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->where('estado', 'pendiente_recepcion')
+                    ->exists();
+
+                if (! $pendientesRestantes || in_array('llaves', $itemsUnicos, true)) {
+                    $vehiculoActual = Vehiculo::query()
+                        ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($vehiculoActual !== null && (int) $vehiculoActual->id_patio !== $patioDestinoId) {
+                        $vehiculoActual->update(['id_patio' => $patioDestinoId]);
+                    }
+                }
+
+                $etiquetasItems = array_map(
+                    static fn (string $clave): string => CustodiaDocumentoVehiculo::ITEMS[$clave] ?? $clave,
+                    $itemsUnicos,
+                );
+
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Autosolicitud de Custodia']);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $usuarioEntrega->id,
+                    'descripcion' => sprintf(
+                        'Autosolicitud de custodia recibida por el mismo usuario (%s) en %s · Ítems: %s.%s',
+                        $usuarioEntrega->name,
+                        $patioDestinoNombre,
+                        implode(', ', $etiquetasItems),
+                        $observacionLimpia !== '' ? " Observación: {$observacionLimpia}" : '',
+                    ),
+                    'fecha_movimiento' => $ahora,
                 ]);
             }
         });
@@ -85,10 +132,17 @@ class CustodiaDocumentosService
     ): void {
         abort_unless($custodia->id_vehiculo === $vehiculo->id_vehiculo, 404);
 
+        $esAdminOAdministrativo = $usuarioReceptor->hasAnyRole([
+            'Administrador',
+            'Administracion',
+            'Administración',
+            'Administrativo',
+        ]);
+
         if ($custodia->usuario_recepcion_id !== null
-            && $custodia->usuario_recepcion_id !== $usuarioReceptor->id
-            && ! $usuarioReceptor->hasRole('Administrador')) {
-            abort(403, 'Solo el usuario destinatario o un Administrador puede confirmar esta recepción.');
+            && (int) $custodia->usuario_recepcion_id !== (int) $usuarioReceptor->id
+            && ! $esAdminOAdministrativo) {
+            abort(403, 'Solo el usuario destinatario o Administración puede confirmar esta recepción.');
         }
 
         DB::transaction(function () use ($custodia, $usuarioReceptor): void {
@@ -97,11 +151,16 @@ class CustodiaDocumentosService
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            abort_unless(
-                $custodiaBloqueada->estado === 'pendiente_recepcion',
-                409,
-                'Esta solicitud ya fue recibida anteriormente.',
-            );
+            // Protección idempotente contra doble clic: si ya fue recibida, no lanzar 409 falso
+            if ($custodiaBloqueada->estado === 'recibido') {
+                return;
+            }
+
+            if ($custodiaBloqueada->estado !== 'pendiente_recepcion') {
+                throw ValidationException::withMessages([
+                    'custodia' => 'Esta solicitud ya no se encuentra pendiente de recepción.',
+                ]);
+            }
 
             if ($custodiaBloqueada->patio_destino_id === null) {
                 throw ValidationException::withMessages([
@@ -116,6 +175,25 @@ class CustodiaDocumentosService
                 'recibido_en' => now(),
             ]);
 
+            $patioDestino = Patio::query()->find($custodiaBloqueada->patio_destino_id)?->nombre ?? 'Patio destino';
+            $nombreItem = CustodiaDocumentoVehiculo::ITEMS[$custodiaBloqueada->item] ?? $custodiaBloqueada->item;
+            $esMismoUsuario = (int) $custodiaBloqueada->usuario_entrega_id === (int) $usuarioReceptor->id;
+
+            $tipoCustodia = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción de Custodia']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $custodiaBloqueada->id_vehiculo,
+                'id_tipo_movimiento' => $tipoCustodia->id_tipo_movimiento,
+                'id_usuario' => $usuarioReceptor->id,
+                'descripcion' => sprintf(
+                    'Custodia de "%s" confirmada como recibida por %s%s en %s.',
+                    $nombreItem,
+                    $usuarioReceptor->name,
+                    $esMismoUsuario ? ' (autosolicitud)' : '',
+                    $patioDestino,
+                ),
+                'fecha_movimiento' => now(),
+            ]);
+
             $pendientesRestantes = CustodiaDocumentoVehiculo::query()
                 ->where('id_vehiculo', $custodiaBloqueada->id_vehiculo)
                 ->where('estado', 'pendiente_recepcion')
@@ -127,9 +205,8 @@ class CustodiaDocumentosService
                     ->lockForUpdate()
                     ->first();
 
-                if ($vehiculoActual !== null && $vehiculoActual->id_patio !== $custodiaBloqueada->patio_destino_id) {
+                if ($vehiculoActual !== null && (int) $vehiculoActual->id_patio !== (int) $custodiaBloqueada->patio_destino_id) {
                     $patioOrigen = Patio::query()->find($vehiculoActual->id_patio)?->nombre ?? 'Sin asignar';
-                    $patioDestino = Patio::query()->find($custodiaBloqueada->patio_destino_id)?->nombre ?? 'Patio destino';
 
                     $vehiculoActual->update([
                         'id_patio' => $custodiaBloqueada->patio_destino_id,

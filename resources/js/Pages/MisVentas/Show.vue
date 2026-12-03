@@ -1,7 +1,7 @@
 <script setup>
 import Modal from '@/Components/Modal.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, Link, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import axios from 'axios';
 import { computed, reactive, ref, watch } from 'vue';
 
@@ -15,6 +15,10 @@ const props = defineProps({
         default: () => [],
     },
     fuentesVenta: {
+        type: Array,
+        default: () => [],
+    },
+    usuarios: {
         type: Array,
         default: () => [],
     },
@@ -818,9 +822,14 @@ const generarYDescargarConstancia = async () => {
 
         if (res.data?.success && res.data.constancia_url) {
             constanciaUrlActual.value = res.data.constancia_url;
-            mensajeConstancia.value = 'Constancia de venta generada correctamente en almacenamiento privado.';
+            mensajeConstancia.value = res.data.estado === 'pendiente_documentacion_fisica'
+                ? 'Constancia generada correctamente. Completa ahora la entrega de documentación física para marcar el vehículo como Vendido.'
+                : 'Constancia de venta generada correctamente en almacenamiento privado.';
             mostrarModalFaltantes.value = false;
             descargarArchivo(res.data.constancia_url);
+            if (res.data.estado === 'pendiente_documentacion_fisica') {
+                router.reload({ only: ['venta'], preserveScroll: true });
+            }
         } else {
             const msg = res.data?.message || 'No se pudo generar la constancia.';
             errorConstancia.value = msg;
@@ -849,7 +858,60 @@ const puedeGenerarConstancia = computed(() =>
     precioAutorizadoParaPago.value && !creditoPendienteAprobacion.value,
 );
 
+const estaPendienteDocumentacionFisica = computed(
+    () => props.venta.estado === 'pendiente_documentacion_fisica'
+        || props.venta.vehiculo?.estado === 'Pendiente entrega documentación física',
+);
+
+const esVentaCredito = computed(
+    () => String(props.venta.forma_pago || '').trim().toLowerCase() === 'credito' || Boolean(props.venta.credito),
+);
+
+const itemsEntregaFisica = computed(() => {
+    const base = [
+        { key: 'constancia_venta', label: 'Constancia de venta' },
+        { key: 'uafe', label: 'UAFE' },
+        { key: 'acta_entrega', label: 'Acta de entrega' },
+        { key: 'contrato_compra_venta', label: 'Contrato de compra y venta' },
+    ];
+    if (esVentaCredito.value) {
+        base.push(
+            { key: 'pagare', label: 'Pagaré' },
+            { key: 'letra_cambio', label: 'Letra de cambio' },
+        );
+    }
+    return base;
+});
+
+const entregaDocForm = useForm({
+    items: Array.isArray(props.venta.entrega_documentacion_fisica?.items)
+        ? [...props.venta.entrega_documentacion_fisica.items]
+        : [],
+    receptor_id: props.venta.entrega_documentacion_fisica?.receptor_id || '',
+    observaciones: props.venta.entrega_documentacion_fisica?.observaciones_vendedor || '',
+});
+
+const seleccionarPaqueteEntregaCompleto = () => {
+    entregaDocForm.items = itemsEntregaFisica.value.map((i) => i.key);
+};
+
+const confirmarEntregaDocumentacionFisica = () => {
+    if (entregaDocForm.processing || entregaDocForm.items.length === 0) {
+        return;
+    }
+
+    entregaDocForm.post(route('mis-ventas.entrega-documentacion-fisica', props.venta.id_venta), {
+        preserveScroll: true,
+        onSuccess: () => {
+            entregaDocForm.reset();
+        },
+    });
+};
+
 const estadoVisual = computed(() => {
+    if (estaPendienteDocumentacionFisica.value) {
+        return 'pendiente_documentacion_fisica';
+    }
     if (props.venta.estado_aprobacion_descuento === 'pendiente') {
         return 'pendiente_aprobacion';
     }
@@ -865,7 +927,7 @@ const estadoVisual = computed(() => {
     if ((props.venta.estado === 'pagada' || props.venta.forma_pago) && !constanciaUrlActual.value) {
         return 'pendiente_constancia';
     }
-    if (constanciaUrlActual.value) {
+    if (constanciaUrlActual.value && props.venta.estado === 'aprobada') {
         return 'aprobada';
     }
     return props.venta.estado || 'en_proceso';
@@ -879,7 +941,8 @@ const estadoTexto = (estado) => ({
     credito_rechazado: 'Crédito rechazado',
     pagada: 'Pago registrado',
     pendiente_constancia: 'Pendiente generar constancia',
-    aprobada: 'Completada · Constancia emitida',
+    pendiente_documentacion_fisica: 'Pendiente entrega documentación física',
+    aprobada: 'Vendido · Cierre completo',
 }[estado] || estado);
 
 const estadoClases = (estado) => ({
@@ -890,6 +953,7 @@ const estadoClases = (estado) => ({
     credito_rechazado: 'bg-red-100 text-red-900',
     pagada: 'bg-blue-100 text-blue-900',
     pendiente_constancia: 'bg-indigo-100 text-indigo-900',
+    pendiente_documentacion_fisica: 'bg-amber-200 text-amber-950',
     aprobada: 'bg-green-100 text-green-900',
 }[estado] || 'bg-gray-100 text-gray-800');
 </script>
@@ -937,6 +1001,188 @@ const estadoClases = (estado) => ({
                     {{ mensajeConstancia }}
                 </div>
 
+                <!-- ================================================================== -->
+                <!-- VISTA SIMPLIFICADA: PENDIENTE ENTREGA DOCUMENTACIÓN FÍSICA         -->
+                <!-- ================================================================== -->
+                <template v-if="estaPendienteDocumentacionFisica">
+                    <!-- BLOQUE 1: RESUMEN CORTO DE LOS DATOS DE VENTA -->
+                    <section class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                        <div class="flex flex-wrap items-center justify-between gap-2 bg-gray-900 px-5 py-3 text-white">
+                            <div class="flex items-center gap-2">
+                                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-yellow-500 text-xs font-extrabold text-gray-900">1</span>
+                                <h3 class="text-sm font-bold tracking-wide">Resumen de la Venta</h3>
+                            </div>
+                            <span class="rounded-full bg-amber-400/20 px-3 py-0.5 text-xs font-bold text-amber-300">
+                                Pendiente entrega documentación física
+                            </span>
+                        </div>
+
+                        <div class="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
+                            <div>
+                                <p class="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Vehículo</p>
+                                <p class="mt-1 text-sm font-bold text-gray-900">
+                                    {{ venta.vehiculo?.marca }} {{ venta.vehiculo?.modelo }}
+                                    <span v-if="venta.vehiculo?.anio">({{ venta.vehiculo.anio }})</span>
+                                </p>
+                                <p class="text-xs text-gray-500">
+                                    Placa: <strong class="font-mono text-gray-800">{{ venta.placa }}</strong>
+                                </p>
+                                <p v-if="venta.vehiculo?.chasis" class="text-[11px] text-gray-400">
+                                    VIN: {{ venta.vehiculo.chasis }}
+                                </p>
+                            </div>
+
+                            <div>
+                                <p class="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Comprador</p>
+                                <p class="mt-1 text-sm font-bold text-gray-900">{{ venta.cliente_nombre || 'Sin registrar' }}</p>
+                                <p class="font-mono text-xs text-gray-500">CI/RUC: {{ venta.cliente_cedula || 'No registrada' }}</p>
+                            </div>
+
+                            <div>
+                                <p class="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Vendedor y Origen</p>
+                                <p class="mt-1 text-sm font-semibold text-gray-900">{{ venta.vendedor }}</p>
+                                <p class="text-xs text-gray-500">
+                                    Fuente: <strong class="text-gray-700">{{ venta.fuente_venta_nombre || 'Sin especificar' }}</strong>
+                                </p>
+                            </div>
+
+                            <div>
+                                <p class="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Pago y Monto Final</p>
+                                <p class="mt-1 font-mono text-base font-extrabold text-emerald-700">
+                                    {{ formatearMoneda(venta.precio_venta || venta.precio_acordado || venta.precio_base) }}
+                                </p>
+                                <p class="text-xs font-semibold uppercase text-gray-600">
+                                    Modalidad: {{ venta.forma_pago === 'credito' ? 'Crédito' : 'Contado' }}
+                                </p>
+                            </div>
+                        </div>
+
+                        <!-- Accesos rápidos a los documentos generados -->
+                        <div class="flex flex-wrap items-center gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3">
+                            <a
+                                v-if="constanciaUrlActual"
+                                :href="constanciaUrlActual"
+                                class="inline-flex rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-600"
+                            >
+                                Descargar constancia (.docx)
+                            </a>
+                            <a
+                                v-if="venta.contrato_compra_url"
+                                :href="venta.contrato_compra_url"
+                                class="inline-flex rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                            >
+                                Descargar contrato de compra
+                            </a>
+                            <a
+                                v-if="pagareUrlActual"
+                                :href="pagareUrlActual"
+                                class="inline-flex rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600"
+                            >
+                                Descargar pagaré (.docx)
+                            </a>
+                            <a
+                                v-if="cedulaUrlActual"
+                                :href="cedulaUrlActual"
+                                class="inline-flex rounded-md bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-600"
+                            >
+                                Descargar cédula
+                            </a>
+                        </div>
+                    </section>
+
+                    <!-- BLOQUE 2: CHECKLIST DE ENTREGA-RECEPCIÓN DE DOCUMENTACIÓN FÍSICA -->
+                    <section class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-5 py-3.5">
+                            <div class="flex items-center gap-2">
+                                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-900 text-xs font-extrabold text-yellow-400">2</span>
+                                <div>
+                                    <h3 class="text-sm font-bold uppercase tracking-wide text-gray-900">
+                                        Checklist de Entrega-Recepción de Documentación Física
+                                    </h3>
+                                    <p class="text-xs text-gray-500">
+                                        Marca los documentos físicos entregados a Archivo / Administración para cerrar la venta y marcar el vehículo como <strong>Vendido</strong>.
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                class="text-xs font-semibold text-indigo-700 hover:text-indigo-900"
+                                @click="seleccionarPaqueteEntregaCompleto"
+                            >
+                                Seleccionar paquete completo
+                            </button>
+                        </div>
+
+                        <form class="space-y-4 p-5" @submit.prevent="confirmarEntregaDocumentacionFisica">
+                            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                <label
+                                    v-for="item in itemsEntregaFisica"
+                                    :key="item.key"
+                                    class="flex cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs font-medium transition"
+                                    :class="entregaDocForm.items.includes(item.key)
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                                        : 'border-gray-200 bg-white text-gray-800 hover:bg-yellow-50'"
+                                >
+                                    <input
+                                        v-model="entregaDocForm.items"
+                                        type="checkbox"
+                                        :value="item.key"
+                                        class="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                                    />
+                                    <span>{{ item.label }}</span>
+                                </label>
+                            </div>
+
+                            <p v-if="entregaDocForm.errors.items" role="alert" class="text-xs font-semibold text-red-600">
+                                {{ entregaDocForm.errors.items }}
+                            </p>
+
+                            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                <div>
+                                    <label class="block text-xs font-semibold text-gray-700">
+                                        Receptor en Archivo / Administración (opcional)
+                                    </label>
+                                    <select
+                                        v-model="entregaDocForm.receptor_id"
+                                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                    >
+                                        <option value="">Archivo / Administración general</option>
+                                        <option v-for="u in usuarios" :key="u.id" :value="u.id">
+                                            {{ u.name }}
+                                        </option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-gray-700">
+                                        Observaciones de entrega (opcional)
+                                    </label>
+                                    <input
+                                        v-model="entregaDocForm.observaciones"
+                                        type="text"
+                                        maxlength="1000"
+                                        placeholder="Ej. Carpeta completa firmada y entregada en oficina matriz..."
+                                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                    />
+                                </div>
+                            </div>
+
+                            <div class="flex justify-end border-t border-gray-100 pt-4">
+                                <button
+                                    type="submit"
+                                    :disabled="entregaDocForm.processing || entregaDocForm.items.length === 0"
+                                    class="rounded-md bg-emerald-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    {{ entregaDocForm.processing ? 'Enviando entrega...' : '📦 Enviar documentación física a Administración' }}
+                                </button>
+                            </div>
+                        </form>
+                    </section>
+                </template>
+
+                <!-- ================================================================== -->
+                <!-- FLUJO OPERATIVO ESTÁNDAR DE LA VENTA                               -->
+                <!-- ================================================================== -->
+                <template v-else>
                 <!-- BANNER PENDIENTE GENERAR CONSTANCIA -->
                 <section
                     v-if="estadoVisual === 'pendiente_constancia'"
@@ -991,6 +1237,20 @@ const estadoClases = (estado) => ({
                         </div>
                     </div>
                     <div class="flex flex-wrap items-end gap-2">
+                        <a
+                            v-if="venta.contrato_compra_url"
+                            :href="venta.contrato_compra_url"
+                            class="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-600"
+                        >
+                            Descargar contrato de compra
+                        </a>
+                        <a
+                            v-if="venta.contrato_compra_2_url"
+                            :href="venta.contrato_compra_2_url"
+                            class="inline-flex items-center gap-1 rounded-md bg-emerald-800 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                            Contrato de compra #2
+                        </a>
                         <a
                             v-if="cedulaUrlActual"
                             :href="cedulaUrlActual"
@@ -2701,6 +2961,7 @@ const estadoClases = (estado) => ({
                         </div>
                     </div>
                 </section>
+                </template>
             </div>
         </div>
 

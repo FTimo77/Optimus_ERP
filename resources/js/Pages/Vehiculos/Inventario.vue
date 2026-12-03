@@ -1,14 +1,16 @@
 <script setup>
-import DetalleVehiculoModal from '@/Components/Vehiculos/DetalleVehiculoModal.vue';
 import {
     documentosFaltantes,
     formatearMoneda,
-    tieneAlertaPagosMultas,
     useInventarioFiltros,
 } from '@/Composables/useInventarioVehiculos';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link } from '@inertiajs/vue3';
-import { computed, ref } from 'vue';
+import { computed, defineAsyncComponent, ref } from 'vue';
+
+const DetalleVehiculoModal = defineAsyncComponent(
+    () => import('@/Components/Vehiculos/DetalleVehiculoModal.vue'),
+);
 
 const props = defineProps({
     vehiculos: {
@@ -33,6 +35,48 @@ const props = defineProps({
     },
 });
 
+const puedeVerDatosFinancieros = computed(() =>
+    Boolean(props.usuarioActual?.puede_ver_datos_financieros),
+);
+const esVistaAdministrativa = computed(() =>
+    Boolean(
+        props.usuarioActual?.es_admin
+        || props.usuarioActual?.es_administrativo
+        || props.usuarioActual?.puede_ver_datos_financieros,
+    ),
+);
+
+const seccionActiva = ref('activos'); // 'activos' | 'vendidos_limpios'
+
+// Partición en una sola pasada O(n) para evitar múltiples recorridos del arreglo
+const seccionesAdministrativas = computed(() => {
+    const activos = [];
+    const vendidosLimpios = [];
+
+    for (const v of props.vehiculos || []) {
+        if (Boolean(v.es_vendido) && (!v.nivel_alerta || v.nivel_alerta === 'ninguno')) {
+            vendidosLimpios.push(v);
+        } else {
+            activos.push(v);
+        }
+    }
+
+    return { activos, vendidosLimpios };
+});
+
+const vehiculosActivosYConPendientes = computed(() => seccionesAdministrativas.value.activos);
+const vehiculosVendidosSinAlertas = computed(() => seccionesAdministrativas.value.vendidosLimpios);
+
+const vehiculosFuenteTabla = computed(() => {
+    if (!esVistaAdministrativa.value) {
+        return props.vehiculos || [];
+    }
+
+    return seccionActiva.value === 'vendidos_limpios'
+        ? vehiculosVendidosSinAlertas.value
+        : vehiculosActivosYConPendientes.value;
+});
+
 const {
     busqueda,
     filtroMarca,
@@ -46,15 +90,25 @@ const {
     hayFiltrosActivos,
     limpiarFiltros,
     vehiculosFiltrados,
-} = useInventarioFiltros(() => props.vehiculos);
+} = useInventarioFiltros(() => vehiculosFuenteTabla.value);
 
 const vehiculoSeleccionadoId = ref(null);
 const vehiculoSeleccionado = computed(() =>
     props.vehiculos.find((v) => v.id_vehiculo === vehiculoSeleccionadoId.value) || null,
 );
-const puedeVerDatosFinancieros = computed(() =>
-    Boolean(props.usuarioActual?.puede_ver_datos_financieros),
-);
+
+const badgeNivelAlerta = (nivel) => {
+    if (nivel === 'alto') {
+        return { texto: '🔴 Alto', clases: 'border-red-400 bg-red-100 text-red-900' };
+    }
+    if (nivel === 'medio') {
+        return { texto: '🟠 Medio', clases: 'border-orange-300 bg-orange-100 text-orange-900' };
+    }
+    if (nivel === 'bajo') {
+        return { texto: '🟡 Bajo', clases: 'border-amber-300 bg-amber-50 text-amber-800' };
+    }
+    return { texto: '🟢 Limpio', clases: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+};
 
 const formatearKilometraje = (km) =>
     km !== null && km !== undefined && km !== ''
@@ -101,6 +155,50 @@ const cerrarDetalles = () => {
                     class="rounded-md border border-green-200 bg-green-50 px-3 py-1.5 text-xs font-medium text-green-800"
                 >
                     {{ success }}
+                </div>
+
+                <!-- PESTAÑAS DE SECCIÓN (SOLO ADMINISTRACIÓN Y ADMINISTRADOR) -->
+                <div
+                    v-if="esVistaAdministrativa"
+                    class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-2"
+                >
+                    <button
+                        type="button"
+                        @click="seccionActiva = 'activos'"
+                        class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition"
+                        :class="seccionActiva === 'activos'
+                            ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                            : 'border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900'"
+                    >
+                        <span>Inventario Activo / Con Pendientes</span>
+                        <span
+                            class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+                            :class="seccionActiva === 'activos'
+                                ? 'bg-yellow-500 text-gray-900'
+                                : 'bg-gray-100 text-gray-700'"
+                        >
+                            {{ vehiculosActivosYConPendientes.length }}
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        @click="seccionActiva = 'vendidos_limpios'"
+                        class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition"
+                        :class="seccionActiva === 'vendidos_limpios'
+                            ? 'bg-emerald-700 text-white shadow-sm'
+                            : 'border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900'"
+                    >
+                        <span>Vendidos (Sin Alertas / Cerrados)</span>
+                        <span
+                            class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+                            :class="seccionActiva === 'vendidos_limpios'
+                                ? 'bg-emerald-500 text-white'
+                                : 'bg-emerald-50 text-emerald-700'"
+                        >
+                            {{ vehiculosVendidosSinAlertas.length }}
+                        </span>
+                    </button>
                 </div>
 
                 <!-- BARRA DE FILTROS MULTICRITERIO Y BÚSQUEDA (ALTA DENSIDAD) -->
@@ -184,13 +282,16 @@ const cerrarDetalles = () => {
                             >
                                 <option value="">Todas</option>
                                 <option value="en_alerta">En alerta</option>
+                                <option v-if="esVistaAdministrativa" value="alto">🔴 Alerta Alta</option>
+                                <option v-if="esVistaAdministrativa" value="medio">🟠 Alerta Media</option>
+                                <option v-if="esVistaAdministrativa" value="bajo">🟡 Alerta Baja</option>
                                 <option value="sin_alerta">Sin alerta</option>
                             </select>
                         </div>
 
                         <div class="col-span-2 flex items-center justify-between gap-2 sm:col-span-3 lg:col-span-2 lg:justify-end">
                             <span class="whitespace-nowrap text-[11px] text-gray-600">
-                                <strong class="text-gray-900">{{ vehiculosFiltrados.length }}</strong>/{{ vehiculos.length }}
+                                <strong class="text-gray-900">{{ vehiculosFiltrados.length }}</strong>/{{ vehiculosFuenteTabla.length }}
                             </span>
                             <button
                                 type="button"
@@ -198,7 +299,7 @@ const cerrarDetalles = () => {
                                 class="whitespace-nowrap rounded border border-gray-300 bg-gray-50 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
                                 @click="limpiarFiltros"
                             >
-                                Limpiarr
+                                Limpiar
                             </button>
                         </div>
                     </div>
@@ -211,6 +312,7 @@ const cerrarDetalles = () => {
                             <thead class="bg-gray-900 text-white">
                                 <tr>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Placa</th>
+                                    <th v-if="esVistaAdministrativa" class="whitespace-nowrap px-2 py-1.5 text-center text-[10px] font-bold uppercase tracking-wider">Prioridad</th>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Marca</th>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Modelo</th>
                                     <th v-if="!puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Año</th>
@@ -218,7 +320,8 @@ const cerrarDetalles = () => {
                                     <th v-if="!puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Precio Venta</th>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Ubicación</th>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Contrato</th>
-                                    <th v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Pagos / Multas</th>
+                                    <th v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Multas / Tránsito</th>
+                                    <th v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Cuotas / Crédito</th>
                                     <th class="whitespace-nowrap px-1.5 py-1.5 text-center text-[10px] font-bold uppercase tracking-wider">Llaves</th>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Documentación</th>
                                     <th class="whitespace-nowrap px-2 py-1.5 text-left text-[10px] font-bold uppercase tracking-wider">Estado</th>
@@ -234,6 +337,15 @@ const cerrarDetalles = () => {
                                 >
                                     <td class="whitespace-nowrap px-2 py-1.5 font-mono text-xs font-bold text-gray-900">
                                         {{ auto.id_vehiculo || auto.placa }}
+                                    </td>
+                                    <td v-if="esVistaAdministrativa" class="whitespace-nowrap px-2 py-1.5 text-center">
+                                        <span
+                                            class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-tight"
+                                            :class="badgeNivelAlerta(auto.nivel_alerta).clases"
+                                            :title="(auto.motivos_alerta || []).length > 0 ? auto.motivos_alerta.join(' · ') : 'Sin alertas pendientes'"
+                                        >
+                                            {{ badgeNivelAlerta(auto.nivel_alerta).texto }}
+                                        </span>
                                     </td>
                                     <td class="whitespace-nowrap px-2 py-1.5 text-xs font-bold text-gray-900">
                                         {{ auto.marca?.nombre || 'No registrada' }}
@@ -273,39 +385,51 @@ const cerrarDetalles = () => {
                                         </span>
                                         <span v-else class="text-[10px] text-gray-400">Sin asignar</span>
                                     </td>
-                                    <td v-if="puedeVerDatosFinancieros" class="px-2 py-1.5">
+                                    <!-- Columna 1: Multas / Tránsito -->
+                                    <td v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5">
+                                        <span
+                                            v-if="auto.multas_pendientes_count > 0 && auto.multas_requieren_revision_manual && Number(auto.multas_pendientes_total || 0) <= 0"
+                                            class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-amber-900"
+                                        >
+                                            ⚠️ {{ auto.multas_pendientes_count }} multa(s) · Rev.
+                                        </span>
+                                        <span
+                                            v-else-if="auto.multas_pendientes_count > 0"
+                                            class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-red-800"
+                                            :title="`${auto.multas_pendientes_count} multa(s) pendiente(s) por ${formatearMoneda(auto.multas_pendientes_total)}`"
+                                        >
+                                            ⚠️ {{ auto.multas_pendientes_count }} · {{ formatearMoneda(auto.multas_pendientes_total) }}
+                                        </span>
+                                        <span
+                                            v-else
+                                            class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-[10px] font-semibold leading-tight text-green-700"
+                                        >
+                                            ✅ Sin multas
+                                        </span>
+                                    </td>
+
+                                    <!-- Columna 2: Cuotas / Crédito Pendiente -->
+                                    <td v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-2 py-1.5">
                                         <div class="flex flex-wrap items-center gap-1">
-                                            <template v-if="tieneAlertaPagosMultas(auto)">
-                                                <span
-                                                    v-if="auto.multas_pendientes_count > 0 && auto.multas_requieren_revision_manual && Number(auto.multas_pendientes_total || 0) <= 0"
-                                                    class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-amber-900"
-                                                >
-                                                    ⚠️ {{ auto.multas_pendientes_count }} multa(s) · Rev.
-                                                </span>
-                                                <span
-                                                    v-else-if="auto.multas_pendientes_count > 0"
-                                                    class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-red-800"
-                                                >
-                                                    ⚠️ {{ auto.multas_pendientes_count }} · {{ formatearMoneda(auto.multas_pendientes_total) }}
-                                                </span>
-                                                <span
-                                                    v-if="auto.credito_vencido"
-                                                    class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-red-800"
-                                                >
-                                                    🚨 Créd. vencido
-                                                </span>
-                                                <span
-                                                    v-if="Number(auto.saldo_pendiente_pago || 0) > 0.009"
-                                                    class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-amber-900"
-                                                >
-                                                    ⏳ {{ formatearMoneda(auto.saldo_pendiente_pago) }}
-                                                </span>
-                                            </template>
                                             <span
-                                                v-else
+                                                v-if="auto.credito_vencido"
+                                                class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-red-800"
+                                                :title="auto.credito_resumen?.fecha_vencimiento ? `Crédito vencido el ${auto.credito_resumen.fecha_vencimiento}` : 'Crédito de adquisición vencido'"
+                                            >
+                                                🚨 Vencido
+                                            </span>
+                                            <span
+                                                v-if="Number(auto.saldo_pendiente_pago || 0) > 0.009"
+                                                class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-amber-900"
+                                                :title="auto.credito_resumen?.fecha_vencimiento ? `Saldo pendiente · Vence: ${auto.credito_resumen.fecha_vencimiento}` : 'Saldo pendiente por pagar en adquisición'"
+                                            >
+                                                ⏳ {{ formatearMoneda(auto.saldo_pendiente_pago) }}
+                                            </span>
+                                            <span
+                                                v-if="!auto.credito_vencido && Number(auto.saldo_pendiente_pago || 0) <= 0.009"
                                                 class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-[10px] font-semibold leading-tight text-green-700"
                                             >
-                                                ✅ Al día
+                                                ✅ Pagado
                                             </span>
                                         </div>
                                     </td>
@@ -334,23 +458,8 @@ const cerrarDetalles = () => {
                                             </span>
                                         </template>
                                         <template v-else>
-                                            <span
-                                                v-if="auto.llaves_en_posesion"
-                                                class="inline-flex items-center gap-0.5 rounded-full border border-green-300 bg-green-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-green-800"
-                                            >
-                                                🔑 En posesión ({{ auto.cantidad_llaves_fisicas || 1 }})
-                                            </span>
-                                            <span
-                                                v-else-if="auto.entrega_llaves_solicitada"
-                                                class="inline-flex items-center rounded-full border border-green-300 bg-green-100 px-2 py-0.5 text-[10px] font-bold leading-tight text-green-800"
-                                            >
-                                                Sí
-                                            </span>
-                                            <span
-                                                v-else
-                                                class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold leading-tight text-amber-800"
-                                            >
-                                                No
+                                            <span class="text-xs text-gray-400" title="No aplica control de retiro de llaves para categoría Particular">
+                                                —
                                             </span>
                                         </template>
                                     </td>
@@ -386,7 +495,7 @@ const cerrarDetalles = () => {
                                 </tr>
 
                                 <tr v-if="!vehiculosFiltrados.length">
-                                    <td :colspan="puedeVerDatosFinancieros ? 10 : 12" class="px-4 py-8 text-center text-xs text-gray-500">
+                                    <td :colspan="12" class="px-4 py-8 text-center text-xs text-gray-500">
                                         {{ vehiculos.length === 0
                                             ? 'No hay vehículos registrados en el inventario todavía.'
                                             : 'Ningún vehículo coincide con los filtros seleccionados.' }}

@@ -1,7 +1,7 @@
 <script setup>
 import { formatearFecha, ITEMS_CUSTODIA } from '@/Composables/useInventarioVehiculos';
 import { useForm } from '@inertiajs/vue3';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
     vehiculo: {
@@ -27,10 +27,26 @@ const entregaForm = useForm({
     usuario_recepcion_id: '',
     patio_destino_id: '',
     observacion: '',
+    es_autosolicitud: false,
 });
 
 const recepcionForm = useForm({});
 const custodiaProcesandoId = ref(null);
+const mensajeExito = ref('');
+
+watch(
+    () => entregaForm.es_autosolicitud,
+    (esAuto) => {
+        if (esAuto) {
+            entregaForm.usuario_recepcion_id = props.usuarioActual?.id ?? '';
+            if (!entregaForm.patio_destino_id && props.usuarioActual?.id_patio) {
+                entregaForm.patio_destino_id = props.usuarioActual.id_patio;
+            }
+        } else if (String(entregaForm.usuario_recepcion_id) === String(props.usuarioActual?.id ?? '')) {
+            entregaForm.usuario_recepcion_id = '';
+        }
+    },
+);
 
 const todosDocumentosRecibidos = computed(() => {
     const lista = props.vehiculo?.custodia_actual || [];
@@ -45,14 +61,21 @@ const seleccionarPaqueteCompleto = () => {
 };
 
 const enviarSolicitudEntrega = () => {
-    if (entregaForm.items.length === 0 || !entregaForm.patio_destino_id) {
+    if (entregaForm.processing || entregaForm.items.length === 0 || !entregaForm.patio_destino_id) {
         return;
     }
+
+    mensajeExito.value = '';
+    const fueAuto = entregaForm.es_autosolicitud;
 
     entregaForm.post(route('vehiculos.custodia.solicitar', props.vehiculo.id_vehiculo), {
         preserveScroll: true,
         onSuccess: () => {
             entregaForm.reset();
+            entregaForm.clearErrors();
+            mensajeExito.value = fueAuto
+                ? 'Autosolicitud registrada y recibida directamente por ti.'
+                : 'Solicitud de entrega-recepción enviada correctamente.';
         },
     });
 };
@@ -67,13 +90,24 @@ const puedeConfirmarRecepcion = (registro) => {
     return (
         Number(registro.usuario_recepcion_id) === Number(props.usuarioActual?.id)
         || Boolean(props.usuarioActual?.es_admin)
+        || Boolean(props.usuarioActual?.es_administrativo)
     );
 };
 
 const marcarComoRecibido = (idCustodia) => {
+    if (recepcionForm.processing || custodiaProcesandoId.value !== null) {
+        return;
+    }
+
+    mensajeExito.value = '';
     custodiaProcesandoId.value = idCustodia;
+    recepcionForm.clearErrors();
+
     recepcionForm.patch(route('vehiculos.custodia.recibir', [props.vehiculo.id_vehiculo, idCustodia]), {
         preserveScroll: true,
+        onSuccess: () => {
+            mensajeExito.value = 'Recepción confirmada correctamente.';
+        },
         onFinish: () => {
             custodiaProcesandoId.value = null;
         },
@@ -101,9 +135,18 @@ const estadoCustodiaClases = (estado) => ({
                     C. Entrega - Recepción de Documentos y Llaves por Patio
                 </h4>
                 <p class="text-xs text-gray-500">
-                    Al confirmar como <strong>Recibido</strong>, la custodia queda ligada automáticamente al <strong>patio destino</strong> seleccionado en la solicitud de entrega.
+                    Al confirmar como <strong>Recibido</strong> (o registrar una <strong>Autosolicitud</strong>), la custodia queda ligada automáticamente al <strong>patio destino</strong> seleccionado.
                 </p>
             </div>
+        </div>
+
+        <div
+            v-if="mensajeExito"
+            role="status"
+            class="flex items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800"
+        >
+            <span>✅ {{ mensajeExito }}</span>
+            <button type="button" class="text-emerald-700 hover:text-emerald-900" @click="mensajeExito = ''">✕</button>
         </div>
 
         <div
@@ -165,8 +208,8 @@ const estadoCustodiaClases = (estado) => ({
                             <button
                                 v-if="puedeConfirmarRecepcion(registro)"
                                 type="button"
-                                :disabled="custodiaProcesandoId === registro.id_custodia"
-                                class="rounded bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                :disabled="recepcionForm.processing || custodiaProcesandoId !== null"
+                                class="rounded bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                                 @click="marcarComoRecibido(registro.id_custodia)"
                             >
                                 {{ custodiaProcesandoId === registro.id_custodia ? 'Confirmando...' : 'Recibido' }}
@@ -192,7 +235,7 @@ const estadoCustodiaClases = (estado) => ({
         >
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <p class="text-xs font-bold uppercase tracking-wide text-gray-800">
-                    Enviar solicitud de entrega
+                    Enviar solicitud de entrega o registrar autosolicitud
                 </p>
                 <button
                     type="button"
@@ -202,6 +245,26 @@ const estadoCustodiaClases = (estado) => ({
                     Seleccionar paquete completo disponible
                 </button>
             </div>
+
+            <!-- Opción Autosolicitud (Yo solicito / Yo recibo) -->
+            <label
+                class="flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs transition"
+                :class="entregaForm.es_autosolicitud
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                    : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
+            >
+                <input
+                    v-model="entregaForm.es_autosolicitud"
+                    type="checkbox"
+                    class="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                    <strong class="block">Autosolicitud (Yo mismo recibo la custodia)</strong>
+                    <span class="text-[11px] text-gray-500">
+                        Te asigna como solicitante y receptor ({{ usuarioActual?.name || 'Usuario actual' }}) y marca los ítems seleccionados como <strong>Recibido</strong> de inmediato con trazabilidad en el Kardex.
+                    </span>
+                </span>
+            </label>
 
             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 <label
@@ -241,14 +304,17 @@ const estadoCustodiaClases = (estado) => ({
                     </p>
                 </div>
                 <div>
-                    <label class="block text-xs font-medium text-gray-700">Usuario receptor (opcional)</label>
+                    <label class="block text-xs font-medium text-gray-700">
+                        {{ entregaForm.es_autosolicitud ? 'Receptor (Autosolicitud)' : 'Usuario receptor (opcional)' }}
+                    </label>
                     <select
                         v-model="entregaForm.usuario_recepcion_id"
-                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm"
+                        :disabled="entregaForm.es_autosolicitud"
+                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm disabled:bg-gray-100 disabled:text-gray-600"
                     >
-                        <option value="">Cualquier usuario receptor</option>
+                        <option value="">Cualquier receptor</option>
                         <option v-for="u in usuarios" :key="u.id" :value="u.id">
-                            {{ u.name }}
+                            {{ u.name }}{{ Number(u.id) === Number(usuarioActual?.id) ? ' (Yo)' : '' }}
                         </option>
                     </select>
                 </div>
@@ -268,9 +334,17 @@ const estadoCustodiaClases = (estado) => ({
                 <button
                     type="submit"
                     :disabled="entregaForm.processing || entregaForm.items.length === 0 || !entregaForm.patio_destino_id"
-                    class="rounded-md bg-gray-900 px-4 py-2 text-xs font-bold text-yellow-400 hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    class="rounded-md px-4 py-2 text-xs font-bold shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="entregaForm.es_autosolicitud
+                        ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                        : 'bg-gray-900 text-yellow-400 hover:bg-gray-800'"
                 >
-                    {{ entregaForm.processing ? 'Enviando solicitud...' : 'Enviar solicitud de entrega' }}
+                    <template v-if="entregaForm.processing">
+                        {{ entregaForm.es_autosolicitud ? 'Registrando autosolicitud...' : 'Enviando solicitud...' }}
+                    </template>
+                    <template v-else>
+                        {{ entregaForm.es_autosolicitud ? 'Registrar autosolicitud y recibir' : 'Enviar solicitud de entrega' }}
+                    </template>
                 </button>
             </div>
         </form>

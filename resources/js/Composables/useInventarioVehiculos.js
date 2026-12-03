@@ -183,8 +183,12 @@ export const tieneAlertaLlaves = (auto) => {
     return (metodo === 'empresa' || metodo === 'nuevos') && !Boolean(auto?.llaves_en_posesion);
 };
 
-export const tieneAlertaVehiculo = (auto) =>
-    tieneAlertaPagosMultas(auto) || documentosFaltantes(auto).length > 0 || tieneAlertaLlaves(auto);
+export const tieneAlertaVehiculo = (auto) => {
+    if (typeof auto?.nivel_alerta === 'string') {
+        return auto.nivel_alerta !== 'ninguno';
+    }
+    return tieneAlertaPagosMultas(auto) || documentosFaltantes(auto).length > 0 || tieneAlertaLlaves(auto);
+};
 
 export const useInventarioFiltros = (obtenerVehiculos) => {
     const busqueda = ref('');
@@ -271,11 +275,21 @@ export const useInventarioFiltros = (obtenerVehiculos) => {
                 return false;
             }
 
+            if (['alto', 'medio', 'bajo'].includes(filtroAlerta.value) && (auto.nivel_alerta || 'ninguno') !== filtroAlerta.value) {
+                return false;
+            }
+
             if (filtroAlerta.value === 'sin_alerta' && tieneAlertaVehiculo(auto)) {
                 return false;
             }
 
             return true;
+        }).sort((a, b) => {
+            const prioDiff = Number(b.prioridad_alerta || 0) - Number(a.prioridad_alerta || 0);
+            if (prioDiff !== 0) {
+                return prioDiff;
+            }
+            return String(b.created_at || '').localeCompare(String(a.created_at || ''));
         });
     });
 

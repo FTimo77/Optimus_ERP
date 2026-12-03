@@ -49,6 +49,9 @@ const estadoVisual = (venta) => {
     if (venta.estado_aprobacion_descuento === 'rechazado') {
         return 'descuento_rechazado';
     }
+    if (venta.estado === 'pendiente_documentacion_fisica') {
+        return 'pendiente_documentacion_fisica';
+    }
     if (venta.estado === 'aprobada' && venta.tiene_constancia) {
         return 'aprobada';
     }
@@ -70,6 +73,7 @@ const estadoTexto = (estado) => ({
     descuento_rechazado: 'Descuento rechazado',
     pagada: 'Pago registrado',
     pendiente_constancia: 'Pendiente constancia',
+    pendiente_documentacion_fisica: 'Pendiente entrega documentación física',
     aprobada: 'Completada / Vendido',
 }[estado] || estado);
 
@@ -81,6 +85,7 @@ const estadoClases = (estado) => ({
     descuento_rechazado: 'border-red-300 bg-red-100 text-red-800',
     pagada: 'border-blue-300 bg-blue-100 text-blue-900',
     pendiente_constancia: 'border-purple-300 bg-purple-100 text-purple-900',
+    pendiente_documentacion_fisica: 'border-amber-400 bg-amber-100 text-amber-950',
     aprobada: 'border-emerald-300 bg-emerald-100 text-emerald-900',
 }[estado] || 'border-gray-300 bg-gray-100 text-gray-800');
 

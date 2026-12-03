@@ -14,6 +14,9 @@ class ValidacionDocumento extends Model
         'categoria_ingreso',
         'ruta_documento',
         'ruta_cuv',
+        'ruta_revision',
+        'fecha_ultima_revision_manual',
+        'cantidad_llaves_confirmadas',
         'ruta_comprobante_pago',
         'ruta_cedula_cliente',
         'ruta_contrato_generado',
@@ -49,6 +52,8 @@ class ValidacionDocumento extends Model
             'datos_ingreso' => 'encrypted:array',
             'datos_cedula_cliente' => 'encrypted:array',
             'alertas_criticas' => 'integer',
+            'cantidad_llaves_confirmadas' => 'integer',
+            'fecha_ultima_revision_manual' => 'date:Y-m-d',
             'revisado_en' => 'datetime',
         ];
     }

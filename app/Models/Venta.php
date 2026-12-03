@@ -9,6 +9,28 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Venta extends Model
 {
+    /**
+     * Documentos físicos base requeridos en toda venta (Contado y Crédito).
+     *
+     * @var array<string, string>
+     */
+    public const DOCUMENTOS_ENTREGA_BASE = [
+        'constancia_venta' => 'Constancia de venta',
+        'uafe' => 'UAFE',
+        'acta_entrega' => 'Acta de entrega',
+        'contrato_compra_venta' => 'Contrato de compra y venta',
+    ];
+
+    /**
+     * Documentos físicos adicionales exclusivos para ventas a Crédito.
+     *
+     * @var array<string, string>
+     */
+    public const DOCUMENTOS_ENTREGA_CREDITO = [
+        'pagare' => 'Pagaré',
+        'letra_cambio' => 'Letra de cambio',
+    ];
+
     protected $table = 'ventas';
 
     protected $primaryKey = 'id_venta';
@@ -47,6 +69,7 @@ class Venta extends Model
         'ruta_cedula_comprador',
         'datos_cedula_comprador',
         'ruta_constancia_generada',
+        'entrega_documentacion_fisica',
         'utilidad_neta',
     ];
 
@@ -69,6 +92,7 @@ class Venta extends Model
             'cuota_mensual_credito' => 'decimal:2',
             'meses_credito' => 'integer',
             'plan_cuotas_credito' => 'array',
+            'entrega_documentacion_fisica' => 'array',
             'datos_cedula_comprador' => 'encrypted:array',
         ];
     }
@@ -123,5 +147,30 @@ class Venta extends Model
     {
         return $this->hasMany(CuotaCredito::class, 'id_venta', 'id_venta')
             ->orderBy('numero_cuota');
+    }
+
+    public function esVentaCredito(): bool
+    {
+        if (strtolower(trim((string) ($this->forma_pago ?? ''))) === 'credito') {
+            return true;
+        }
+
+        if ($this->relationLoaded('credito')) {
+            return $this->credito !== null;
+        }
+
+        return $this->credito()->exists();
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function documentosRequeridosEntrega(?bool $esCredito = null): array
+    {
+        $credito = $esCredito ?? $this->esVentaCredito();
+
+        return $credito
+            ? [...self::DOCUMENTOS_ENTREGA_BASE, ...self::DOCUMENTOS_ENTREGA_CREDITO]
+            : self::DOCUMENTOS_ENTREGA_BASE;
     }
 }

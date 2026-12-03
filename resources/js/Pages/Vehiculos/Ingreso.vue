@@ -1,4 +1,5 @@
 <script setup>
+import CatalogoCombobox from '@/Components/CatalogoCombobox.vue';
 import EscanerAuditoriaMatricula from '@/Components/EscanerAuditoriaMatricula.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, useForm } from '@inertiajs/vue3';
@@ -11,6 +12,14 @@ const props = defineProps({
     clases: Array,
     paises: Array,
     colores: Array,
+    tiposVehiculo: {
+        type: Array,
+        default: () => [],
+    },
+    servicios: {
+        type: Array,
+        default: () => [],
+    },
     combustibles: Array,
     transmisiones: Array,
     proveedores: {
@@ -25,6 +34,8 @@ const listaMarcas = ref([...props.marcas]);
 const listaClases = ref([...props.clases]);
 const listaPaises = ref([...props.paises]);
 const listaColores = ref([...props.colores]);
+const listaTiposVehiculo = ref([...props.tiposVehiculo]);
+const listaServicios = ref([...props.servicios]);
 const imagenesInput = ref(null);
 
 // 3. Estado del buscador por placa
@@ -44,10 +55,14 @@ const form = useForm({
     lugar_revision: '',
     documento_matricula: null,
     id_marca: '',
+    nombre_marca_nuevo: '',
     marca_nombre: '',
     id_clase: '',
+    nombre_clase_nuevo: '',
     id_pais: '',
+    nombre_pais_nuevo: '',
     id_color: '',
+    nombre_color_nuevo: '',
     color_nombre: '',
     id_tipo_combustible: '',
     id_transmision: '',
@@ -136,6 +151,12 @@ const buscarPorPlaca = async () => {
             listaPaises.value = res.data.catalogos.paises;
             listaColores.value = res.data.catalogos.colores;
             listaClases.value = res.data.catalogos.clases;
+            if (Array.isArray(res.data.catalogos.tipos_vehiculo)) {
+                listaTiposVehiculo.value = res.data.catalogos.tipos_vehiculo;
+            }
+            if (Array.isArray(res.data.catalogos.servicios)) {
+                listaServicios.value = res.data.catalogos.servicios;
+            }
 
             // Rellenamos automáticamente los campos del formulario
             if (v.chasis) form.chasis = v.chasis;
@@ -1134,46 +1155,80 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                             {{ campo.label }} (no recibido)
                                         </label>
 
-                                        <select
+                                        <CatalogoCombobox
                                             v-if="campo.key === 'id_marca'"
-                                            :id="`axis-${campo.key}`"
-                                            v-model="form[campo.key]"
-                                            required
-                                            class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm"
-                                        >
-                                            <option value="" disabled>Seleccione...</option>
-                                            <option v-for="item in listaMarcas" :key="item.id_marca" :value="item.id_marca">{{ item.nombre }}</option>
-                                        </select>
-                                        <select
+                                            :input-id="`axis-${campo.key}`"
+                                            v-model="form.id_marca"
+                                            :options="listaMarcas"
+                                            value-key="id_marca"
+                                            tipo="marca"
+                                            placeholder="Buscar o crear marca..."
+                                            :required="true"
+                                            :dark="true"
+                                            @created="({ lista }) => (listaMarcas = lista)"
+                                            @update:texto-nuevo="(val) => (form.nombre_marca_nuevo = val)"
+                                        />
+                                        <CatalogoCombobox
+                                            v-else-if="campo.key === 'tipo_vehiculo'"
+                                            :input-id="`axis-${campo.key}`"
+                                            v-model="form.tipo_vehiculo"
+                                            :options="listaTiposVehiculo"
+                                            value-key="nombre"
+                                            tipo="tipo_vehiculo"
+                                            placeholder="Ej: SEDAN / SUV / CAMIONETA"
+                                            :dark="true"
+                                            @created="({ lista }) => (listaTiposVehiculo = lista)"
+                                        />
+                                        <CatalogoCombobox
+                                            v-else-if="campo.key === 'servicio'"
+                                            :input-id="`axis-${campo.key}`"
+                                            v-model="form.servicio"
+                                            :options="listaServicios"
+                                            value-key="nombre"
+                                            tipo="tipo_servicio"
+                                            placeholder="Ej: USO PARTICULAR"
+                                            :dark="true"
+                                            @created="({ lista }) => (listaServicios = lista)"
+                                        />
+                                        <CatalogoCombobox
                                             v-else-if="campo.key === 'id_clase'"
-                                            :id="`axis-${campo.key}`"
-                                            v-model="form[campo.key]"
-                                            required
-                                            class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm"
-                                        >
-                                            <option value="" disabled>Seleccione...</option>
-                                            <option v-for="item in listaClases" :key="item.id_clase" :value="item.id_clase">{{ item.nombre }}</option>
-                                        </select>
-                                        <select
+                                            :input-id="`axis-${campo.key}`"
+                                            v-model="form.id_clase"
+                                            :options="listaClases"
+                                            value-key="id_clase"
+                                            tipo="clase"
+                                            placeholder="Buscar o crear clase..."
+                                            :required="true"
+                                            :dark="true"
+                                            @created="({ lista }) => (listaClases = lista)"
+                                            @update:texto-nuevo="(val) => (form.nombre_clase_nuevo = val)"
+                                        />
+                                        <CatalogoCombobox
                                             v-else-if="campo.key === 'id_pais'"
-                                            :id="`axis-${campo.key}`"
-                                            v-model="form[campo.key]"
-                                            required
-                                            class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm"
-                                        >
-                                            <option value="" disabled>Seleccione...</option>
-                                            <option v-for="item in listaPaises" :key="item.id_pais" :value="item.id_pais">{{ item.nombre }}</option>
-                                        </select>
-                                        <select
+                                            :input-id="`axis-${campo.key}`"
+                                            v-model="form.id_pais"
+                                            :options="listaPaises"
+                                            value-key="id_pais"
+                                            tipo="pais"
+                                            placeholder="Buscar o crear país..."
+                                            :required="true"
+                                            :dark="true"
+                                            @created="({ lista }) => (listaPaises = lista)"
+                                            @update:texto-nuevo="(val) => (form.nombre_pais_nuevo = val)"
+                                        />
+                                        <CatalogoCombobox
                                             v-else-if="campo.key === 'id_color'"
-                                            :id="`axis-${campo.key}`"
-                                            v-model="form[campo.key]"
-                                            required
-                                            class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm"
-                                        >
-                                            <option value="" disabled>Seleccione...</option>
-                                            <option v-for="item in listaColores" :key="item.id_color" :value="item.id_color">{{ item.nombre }}</option>
-                                        </select>
+                                            :input-id="`axis-${campo.key}`"
+                                            v-model="form.id_color"
+                                            :options="listaColores"
+                                            value-key="id_color"
+                                            tipo="color"
+                                            placeholder="Buscar o crear color..."
+                                            :required="true"
+                                            :dark="true"
+                                            @created="({ lista }) => (listaColores = lista)"
+                                            @update:texto-nuevo="(val) => (form.nombre_color_nuevo = val)"
+                                        />
                                         <input
                                             v-else
                                             :id="`axis-${campo.key}`"
@@ -1795,12 +1850,16 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                         <div class="grid grid-cols-1 gap-4 md:grid-cols-4">
                             <div>
                                 <label class="block text-sm font-medium text-gray-700">Marca</label>
-                                <select v-model="form.id_marca" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required>
-                                    <option value="" disabled>Seleccione...</option>
-                                    <option v-for="item in listaMarcas" :key="item.id_marca" :value="item.id_marca">
-                                        {{ item.nombre }}
-                                    </option>
-                                </select>
+                                <CatalogoCombobox
+                                    v-model="form.id_marca"
+                                    :options="listaMarcas"
+                                    value-key="id_marca"
+                                    tipo="marca"
+                                    placeholder="Buscar o crear marca..."
+                                    :required="true"
+                                    @created="({ lista }) => (listaMarcas = lista)"
+                                    @update:texto-nuevo="(val) => (form.nombre_marca_nuevo = val)"
+                                />
                             </div>
 
                             <div>
@@ -1810,22 +1869,40 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
 
                             <div>
                                 <label class="block text-sm font-medium text-gray-700">Tipo de Vehículo</label>
-                                <input v-model="form.tipo_vehiculo" type="text" placeholder="Ej: SEDAN / COUPE" class="mt-1 block w-full rounded-md border-gray-300 uppercase shadow-sm" />
+                                <CatalogoCombobox
+                                    v-model="form.tipo_vehiculo"
+                                    :options="listaTiposVehiculo"
+                                    value-key="nombre"
+                                    tipo="tipo_vehiculo"
+                                    placeholder="Ej: SEDAN / SUV / CAMIONETA"
+                                    @created="({ lista }) => (listaTiposVehiculo = lista)"
+                                />
                             </div>
 
                             <div>
                                 <label class="block text-sm font-medium text-gray-700">Tipo de Servicio</label>
-                                <input v-model="form.servicio" type="text" placeholder="Ej: USO PARTICULAR" class="mt-1 block w-full rounded-md border-gray-300 uppercase shadow-sm" />
+                                <CatalogoCombobox
+                                    v-model="form.servicio"
+                                    :options="listaServicios"
+                                    value-key="nombre"
+                                    tipo="tipo_servicio"
+                                    placeholder="Ej: USO PARTICULAR"
+                                    @created="({ lista }) => (listaServicios = lista)"
+                                />
                             </div>
 
                             <div>
                                 <label class="block text-sm font-medium text-gray-700">Clase</label>
-                                <select v-model="form.id_clase" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required>
-                                    <option value="" disabled>Seleccione...</option>
-                                    <option v-for="item in listaClases" :key="item.id_clase" :value="item.id_clase">
-                                        {{ item.nombre }}
-                                    </option>
-                                </select>
+                                <CatalogoCombobox
+                                    v-model="form.id_clase"
+                                    :options="listaClases"
+                                    value-key="id_clase"
+                                    tipo="clase"
+                                    placeholder="Buscar o crear clase..."
+                                    :required="true"
+                                    @created="({ lista }) => (listaClases = lista)"
+                                    @update:texto-nuevo="(val) => (form.nombre_clase_nuevo = val)"
+                                />
                             </div>
 
                             <div>
@@ -1835,22 +1912,30 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
 
                             <div>
                                 <label class="block text-sm font-medium text-gray-700">Color</label>
-                                <select v-model="form.id_color" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required>
-                                    <option value="" disabled>Seleccione...</option>
-                                    <option v-for="item in listaColores" :key="item.id_color" :value="item.id_color">
-                                        {{ item.nombre }}
-                                    </option>
-                                </select>
+                                <CatalogoCombobox
+                                    v-model="form.id_color"
+                                    :options="listaColores"
+                                    value-key="id_color"
+                                    tipo="color"
+                                    placeholder="Buscar o crear color..."
+                                    :required="true"
+                                    @created="({ lista }) => (listaColores = lista)"
+                                    @update:texto-nuevo="(val) => (form.nombre_color_nuevo = val)"
+                                />
                             </div>
 
                             <div>
                                 <label class="block text-sm font-medium text-gray-700">País de Origen</label>
-                                <select v-model="form.id_pais" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required>
-                                    <option value="" disabled>Seleccione...</option>
-                                    <option v-for="item in listaPaises" :key="item.id_pais" :value="item.id_pais">
-                                        {{ item.nombre }}
-                                    </option>
-                                </select>
+                                <CatalogoCombobox
+                                    v-model="form.id_pais"
+                                    :options="listaPaises"
+                                    value-key="id_pais"
+                                    tipo="pais"
+                                    placeholder="Buscar o crear país..."
+                                    :required="true"
+                                    @created="({ lista }) => (listaPaises = lista)"
+                                    @update:texto-nuevo="(val) => (form.nombre_pais_nuevo = val)"
+                                />
                             </div>
 
                             <div>

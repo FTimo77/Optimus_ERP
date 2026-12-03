@@ -8,7 +8,9 @@ use App\Models\Color_vehiculo;
 use App\Models\Marca_vehiculo;
 use App\Models\Pais;
 use App\Models\Proveedor;
+use App\Models\Servicio;
 use App\Models\Tipo_combustible;
+use App\Models\TipoVehiculo;
 use App\Models\Transmision;
 use App\Services\VehiculoIngreso\AuditoriaBridgeClient;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
@@ -31,10 +33,12 @@ class VehiculoIngresoController extends Controller
     public function create(): Response
     {
         return Inertia::render('Vehiculos/Ingreso', [
-            'marcas' => Marca_vehiculo::all(),
-            'clases' => Clase_Vehiculo::all(),
-            'paises' => Pais::all(),
-            'colores' => Color_vehiculo::all(),
+            'marcas' => Marca_vehiculo::query()->orderBy('nombre')->get(),
+            'clases' => Clase_Vehiculo::query()->orderBy('nombre')->get(),
+            'paises' => Pais::query()->orderBy('nombre')->get(),
+            'colores' => Color_vehiculo::query()->orderBy('nombre')->get(),
+            'tiposVehiculo' => TipoVehiculo::query()->orderBy('nombre')->get(['id_tipo_vehiculo', 'nombre']),
+            'servicios' => Servicio::query()->orderBy('nombre')->get(['id_servicio', 'nombre']),
             'combustibles' => Tipo_combustible::all(),
             'transmisiones' => Transmision::all(),
             'proveedores' => Proveedor::query()
@@ -94,6 +98,59 @@ class VehiculoIngresoController extends Controller
             (string) $request->input('placa', ''),
             fn (string $placa, string $archivoTemp): int => $this->ejecutarConsultaAxis($placa, $archivoTemp),
         );
+    }
+
+    public function crearCatalogoRapido(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tipo' => ['required', 'string', 'in:marca,tipo_vehiculo,tipo_servicio,clase,color,pais'],
+            'nombre' => ['required', 'string', 'min:2', 'max:100'],
+        ]);
+
+        $nombreLimpio = preg_replace('/\s+/', ' ', trim($validated['nombre'])) ?? trim($validated['nombre']);
+        $esMayuscula = in_array($validated['tipo'], ['tipo_vehiculo', 'tipo_servicio'], true);
+        $nombreNormalizado = $esMayuscula
+            ? mb_strtoupper($nombreLimpio, 'UTF-8')
+            : mb_convert_case(mb_strtolower($nombreLimpio, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+
+        $mapa = [
+            'marca' => [Marca_vehiculo::class, 'id_marca'],
+            'tipo_vehiculo' => [TipoVehiculo::class, 'id_tipo_vehiculo'],
+            'tipo_servicio' => [Servicio::class, 'id_servicio'],
+            'clase' => [Clase_Vehiculo::class, 'id_clase'],
+            'color' => [Color_vehiculo::class, 'id_color'],
+            'pais' => [Pais::class, 'id_pais'],
+        ];
+
+        /** @var class-string<Marca_vehiculo|TipoVehiculo|Servicio|Clase_Vehiculo|Color_vehiculo|Pais> $modelo */
+        [$modelo, $pk] = $mapa[$validated['tipo']];
+
+        $existente = $modelo::query()
+            ->whereRaw('LOWER(nombre) = ?', [mb_strtolower($nombreLimpio, 'UTF-8')])
+            ->first();
+
+        $creado = false;
+        if ($existente !== null) {
+            $registro = $existente;
+        } else {
+            $registro = $modelo::firstOrCreate(['nombre' => $nombreNormalizado]);
+            $creado = true;
+        }
+
+        $lista = $modelo::query()
+            ->orderBy('nombre')
+            ->get([$pk, 'nombre']);
+
+        return response()->json([
+            'success' => true,
+            'creado' => $creado,
+            'item' => [
+                'id' => $registro->getKey(),
+                $pk => $registro->getKey(),
+                'nombre' => $registro->nombre,
+            ],
+            'lista' => $lista,
+        ], $creado ? 201 : 200);
     }
 
     public function escanearYCompararMatricula(Request $request): JsonResponse

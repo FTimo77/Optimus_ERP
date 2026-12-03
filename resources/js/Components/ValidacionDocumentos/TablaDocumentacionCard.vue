@@ -71,7 +71,7 @@ const emit = defineEmits(['abrir-constancia']);
                             <span v-else class="text-xs text-gray-500">Escanea la matrícula arriba</span>
                         </td>
                     </tr>
-                    <tr>
+                    <tr v-if="validacion.categoria_ingreso !== 'empresa'">
                         <td class="px-5 py-3 font-medium text-gray-900">Certificado Único Vehicular (CUV)</td>
                         <td class="px-5 py-3">
                             <span

@@ -23,6 +23,7 @@ class DatabaseSeeder extends Seeder
             CombustibleYTransmisionSeeder::class,
             TasaInteresSeeder::class,
             FuenteVentaSeeder::class,
+            TipoVehiculoYServicioSeeder::class,
         ]);
 
         if (! app()->isProduction() && ! User::query()->where('email', 'test@example.com')->exists()) {

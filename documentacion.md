@@ -209,6 +209,141 @@ npm run build
 
 ## 7. Registro de Cambios Realizados por Agentes
 
+### 2026-12-01 — Estado intermedio «Pendiente entrega documentación física» y vista simplificada de cierre en Mis Ventas
+- **Resumen funcional:** Al finalizar los pasos operativos de una venta (pago/crédito aprobado y constancia generada), la venta y el vehículo transicionan primero al estado intermedio **`Pendiente entrega documentación física`** (`ventas.estado = 'pendiente_documentacion_fisica'` y `vehiculos.id_estado` → `'Pendiente entrega documentación física'`) en lugar de pasar directamente a `Vendido`. En este estado, `MisVentas/Show.vue` oculta los formularios operativos largos y muestra una vista simplificada de 2 bloques: (1) **Resumen Corto de la Venta** (vehículo, comprador, vendedor, fuente de venta, modalidad de pago, precio final y descargas rápidas) y (2) **Checklist de Entrega-Recepción de Documentación Física** (`POST /mis-ventas/{venta}/entrega-documentacion-fisica`). Al confirmar el checklist, se guarda el detalle en `ventas.entrega_documentacion_fisica`, se registra el asiento en el Kardex (`movimientos_vehiculos`) y tanto la venta como el vehículo pasan definitivamente a **`aprobada` / `Vendido`**.
+- **Base de datos:**
+  - Migración: `database/migrations/2026_12_01_140000_add_entrega_documentacion_fisica_to_ventas_table.php` (agrega columna JSON `entrega_documentacion_fisica` a `ventas` y asegura el registro `Pendiente entrega documentación física` en `estado_vehiculos`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_01_140000_add_entrega_documentacion_fisica_to_ventas_table.php` (nuevo)
+  - `app/Models/Venta.php`
+  - `app/Http/Controllers/MisVentasController.php` (`show`, `registrarPago`, `decidirCredito`, `generarConstancia`, `registrarEntregaDocumentacionFisica`)
+  - `routes/web.php` (`mis-ventas.entrega-documentacion-fisica`)
+  - `resources/js/Pages/MisVentas/Show.vue`
+  - `resources/js/Pages/MisVentas/Index.vue`
+  - `tests/Feature/VentaEntregaDocumentacionFisicaTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build`.
+
+### 2026-12-01 — Optimización integral de rendimiento del módulo de Inventario (Cero llamadas R2 en listado, índices BD y Lazy Loading Vue)
+- **Resumen funcional:**
+  1. **Eliminación de llamadas a Cloudflare R2 en el listado (`InventarioConsultaService.php`):** se eliminaron todas las llamadas `Storage::disk('r2')->exists(...)` (~15 por vehículo) y `Storage::disk('r2')->get(...)` (`contarHojasDocumento`) dentro del bucle de `/vehiculos/inventario`. La disponibilidad de matrícula, contratos y documentos del expediente se determina exclusivamente por las rutas no vacías en BD (`tieneRuta()`), reservando el acceso a R2 únicamente para descargas bajo demanda.
+  2. **Eager Loading estricto sin JSON cifrados pesados:** se seleccionan columnas exactas en `Vehiculo::with([...])` y `ValidacionDocumento::query()->select([...])` para no cargar ni descifrar los 6 campos JSON cifrados de auditoría en cada carga; `sincronizarMultasDesdeAuditoria()` consulta `resumen_auditoria` únicamente para vehículos sin multas sincronizadas.
+  3. **Índices de rendimiento en BD:** migración idempotente `2026_12_01_130000_add_performance_indexes_to_inventario_tables.php` agregando índices en `vehiculos`, `documentos_vehiculos`, `imagen_vehiculos`, `movimientos_vehiculos`, `creditos`, `cuotas_credito`, `multas_vehiculos`, `custodia_documentos_vehiculos` y `validacion_documentos` (verificando existencia previa con `Schema::getIndexes`).
+  4. **Optimización Frontend (`Inventario.vue`):** carga diferida de `DetalleVehiculoModal.vue` mediante `defineAsyncComponent` (code-splitting del modal completo) y partición en una sola pasada `O(n)` para las pestañas administrativas.
+- **Archivos creados o modificados:**
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `database/migrations/2026_12_01_130000_add_performance_indexes_to_inventario_tables.php` (nuevo)
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+  - `tests/Feature/InventarioAlertasPrioridadTest.php`
+  - `documentacion.md`
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build`.
+
+### 2026-12-01 — Control de acceso de Contrato de Compra para Vendedor (oculto en Inventario, habilitado en Mis Ventas)
+- **Resumen funcional:** Se restringió el acceso y visibilidad del **Contrato de Compra** del vehículo para el rol exclusivo **`Vendedor`** en el módulo de **Inventario** (ocultando `contrato_archivo_url`, `contrato_2_archivo_url` y las entradas `contrato`/`contrato_2` del expediente documental, y bloqueando con HTTP `403` las descargas directas `vehiculos.contrato.descargar` y `vehiculos.documentos.descargar` para `contrato`/`contrato_2`). Una vez el vehículo pasa a **Mis Ventas**, el vendedor asignado sí dispone del botón **«Descargar contrato de compra»** en `MisVentas/Show.vue` respaldado por la ruta privada `GET /mis-ventas/{venta}/contrato-compra` (`mis-ventas.contrato-compra`) validada con `puedeAccederVenta()` y `X-Content-Type-Options: nosniff`.
+- **Archivos creados o modificados:**
+  - `app/Services/Inventario/InventarioConsultaService.php` (`puedeDescargarContratoEnInventario`, `adjuntarIndicadoresContrato`, `adjuntarExpedienteDocumental`)
+  - `app/Http/Controllers/InventarioVehiculoController.php` (`descargarContrato`, `descargarDocumento`)
+  - `app/Http/Controllers/MisVentasController.php` (`show`, `descargarContratoCompra`, `existeArchivoPrivado`)
+  - `routes/web.php` (`mis-ventas.contrato-compra`)
+  - `resources/js/Pages/MisVentas/Show.vue`
+  - `tests/Feature/ContratoCompraAccesoVendedorTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-12-01 — Autosolicitud y depuración del ciclo de Custodia de Documentos (`DetalleCustodiaDocumentos.vue` + `CustodiaDocumentosService`)
+- **Resumen funcional:**
+  1. **Autosolicitud (Yo solicito / Yo recibo):** Se incorporó la opción *«Autosolicitud (Yo mismo recibo la custodia)»* en `DetalleCustodiaDocumentos.vue` y el parámetro `es_autosolicitud` en `solicitarEntregaCustodia`. Al activarla, el usuario autenticado queda registrado como emisor y receptor, los ítems seleccionados pasan directamente a `recibido` en el patio destino (actualizando `vehiculos.id_patio` cuando corresponde) y se registra el asiento de trazabilidad en el Kardex (`movimientos_vehiculos`, tipo `Autosolicitud de Custodia`).
+  2. **Corrección de falsos errores en el ciclo Solicitud → Recepción:** Se unificó el bloqueo de botones en `DetalleCustodiaDocumentos.vue` (`recepcionForm.processing || custodiaProcesandoId !== null`), se agregó la opción explícita `Cualquier receptor` en el desplegable de usuario receptor, se habilitó el rol `Administracion` / `Administrativo` junto a `Administrador` y receptor asignado para confirmar recepciones sin 403, se hizo idempotente `confirmarRecepcion` frente a doble clic accidental (evitando errores HTTP 409 falsos tras ya haberse guardado) y se garantizó el registro atómico en el Kardex dentro de `DB::transaction`.
+- **Archivos creados o modificados:**
+  - `resources/js/Components/Vehiculos/DetalleCustodiaDocumentos.vue`
+  - `app/Http/Controllers/InventarioVehiculoController.php` (`solicitarEntregaCustodia`)
+  - `app/Services/Inventario/CustodiaDocumentosService.php` (`solicitarEntrega`, `confirmarRecepcion`)
+  - `tests/Feature/CustodiaDocumentosAutosolicitudTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-12-01 — Niveles de Alerta Parametrizables (Alto/Medio/Bajo), Ordenamiento Automático y Pestañas Activos vs. Vendidos Limpios en Inventario
+- **Resumen funcional:**
+  1. **Configuración centralizada (`config/alertas_inventario.php`):** define pesos de prioridad (`alto: 3`, `medio: 2`, `bajo: 1`, `ninguno: 0`), estados de proceso de venta y vendidos, tipos de contrato exentos (`Firma directa`, `Propietario Optimus`), umbrales numéricos y reglas activables por nivel (`alto`: en proceso de venta o vendido sin contrato; `medio`: multas pendientes, crédito vencido o saldo de compra pendiente; `bajo`: llaves pendientes de recepción física, RTV vencida/próxima o faltantes documentales menores).
+  2. **Evaluación y ordenamiento automático (`InventarioConsultaService.php`):** adjunta `nivel_alerta`, `prioridad_alerta`, `motivos_alerta` y `es_vendido` a cada vehículo y ordena automáticamente la tabla de **Alto → Medio → Bajo → Sin alerta** (y por registro más reciente dentro de cada nivel).
+  3. **Dos secciones para Administración y Administrador (`Inventario.vue`):** pestañas con contador dinámico para **Inventario Activo / Con Pendientes** (no vendidos + vendidos con alertas) y **Vendidos (Sin Alertas / Cerrados)** (`es_vendido && nivel_alerta === 'ninguno'`), badge visual de prioridad con tooltip de motivos y filtro por nivel de alerta; la vista de `Vendedor` se mantiene intacta.
+- **Archivos creados o modificados:**
+  - `config/alertas_inventario.php` (nuevo)
+  - `app/Services/Inventario/InventarioConsultaService.php` (`obtenerDatosDashboard`, `evaluarNivelAlerta`)
+  - `resources/js/Composables/useInventarioVehiculos.js`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+  - `tests/Feature/InventarioAlertasPrioridadTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-12-01 — Transición directa al Historial de Aprobaciones para expedientes de categoría Empresa
+- **Resumen funcional:** Se diferenció el cierre de expedientes en Validación de Documentos por categoría: para **`empresa`** (que no requiere generación de constancia), en cuanto el expediente está aprobado e ingresado al inventario con respaldo de pago (`estado_revision = 'aprobada'`), sale automáticamente de la bandeja activa y pasa al **Historial de Aprobaciones** (`tab=historial`), soportando ambos órdenes (aprobación → pago o pago previo → aprobación). El flujo de **`particular`** permanece intacto (requiere `ruta_contrato_generado` para pasar al historial).
+- **Archivos modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`index`, `decidir`, `subirComprobante`, `registrarFormaPago`)
+  - `resources/js/Composables/useValidacionFiltros.js` (`estadoVisualExpediente` no marca `pendiente_constancia` para `empresa`)
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue` (banner de cierre *Aprobado · En Historial de Aprobaciones* para `empresa`)
+  - `tests/Feature/ValidacionEmpresaFlujoTest.php`
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-12-01 — Simplificación de recepción de llaves en Inventario (sin edición de confirmadas y oculto para Particular)
+- **Resumen funcional:** En el módulo de Inventario se eliminó el formulario y la ruta obsoleta de edición de `cantidad_llaves_confirmadas` (ahora gestionada exclusivamente en Validación de Documentos). En `DetalleGestionLlaves.vue` se mantiene únicamente la confirmación de recepción física en empresa de las llaves ya declaradas por el proveedor (con registro en Kardex `movimientos_vehiculos`). Además, se ocultó por completo el módulo `DetalleGestionLlaves` en `DetalleVehiculoModal.vue` y se eliminó cualquier alerta de llaves pendientes en la columna **Llaves** de `Inventario.vue` para vehículos de categoría **`particular`** (aplicando exclusivamente a `empresa` y `nuevos`).
+- **Archivos modificados:**
+  - `resources/js/Components/Vehiculos/DetalleGestionLlaves.vue`
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+  - `app/Http/Controllers/InventarioVehiculoController.php` (eliminado `actualizarLlavesConfirmadas`, `cantidad_llaves_fisicas` opcional con respaldo en `confirmarRecepcionLlaves`)
+  - `routes/web.php` (eliminada ruta `vehiculos.llaves.confirmadas.update`)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
+### 2026-12-01 — Rediseño de `ValidacionDocumentos/Show.vue` para categoría Empresa (5 bloques, anti-tipeo de placa, RTV opcional y Llaves)
+- **Resumen funcional:** Se reorganizó la vista `ValidacionDocumentos/Show.vue` específicamente para expedientes de categoría **`empresa`** en 5 bloques secuenciales (manteniendo intacto el flujo `particular`):
+  1. **Bloque 1 — Datos Informativos de la Solicitud:** cabecera compacta con usuario creador (`name` y `email`), fecha/hora de subida, proveedor, lugar de retiro y placa ingresada inicialmente.
+  2. **Bloque 2 — Auditoría IA (Matrícula y Validación Cruzada):** escáner IA de matrícula + detección automática de discrepancia entre la placa ingresada inicialmente y la placa leída en matrícula/AxisCloud (banner rojo crítico que bloquea la aprobación tanto en UI como en `decidir()`, con formulario rápido `PATCH /validacion-documentos/{id}/placa` para corregir errores de tipeo) y comparación de fecha RTV contra AxisCloud.
+  3. **Bloque 3 — Gestión de Pagos e Ingreso a Inventario:** pagos (contado/cuotas/crédito), tipo de contrato fijo «Contrato de compra y venta» y decisión humana (sin CUV).
+  4. **Bloque 4 — Documentación (Sin CUV, con RTV opcional):** oculta por completo CUV y cédula de vendedor; habilita subida de certificado RTV en almacenamiento privado (`POST /validacion-documentos/{id}/revision`) y, cuando no se sube archivo, muestra automáticamente `<input type="date">` para fecha manual de última revisión sincronizada con la auditoría.
+  5. **Bloque 5 — Llaves Confirmadas por el Proveedor:** formulario dedicado (`PATCH /validacion-documentos/{id}/llaves`) para registrar `cantidad_llaves_confirmadas` y propagarlo a `vehiculos` al aprobar el ingreso (junto con `ruta_revision` hacia `documentos_vehiculos`).
+- **Base de datos:**
+  - Migración: `database/migrations/2026_12_01_100000_add_empresa_fields_to_validacion_documentos_table.php` (agrega `ruta_revision`, `fecha_ultima_revision_manual` y `cantidad_llaves_confirmadas` a `validacion_documentos` usando `Schema::hasColumn`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_01_100000_add_empresa_fields_to_validacion_documentos_table.php` (nuevo)
+  - `app/Models/ValidacionDocumento.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`show`, `decidir`, `crearVehiculoDesdeExpediente`, `descargarRevision`, `guardarRevision`, `actualizarLlaves`, `corregirPlaca`)
+  - `routes/web.php` (`validacion-documentos.revision`, `revision.store`, `llaves.update`, `placa.update`)
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `resources/js/Components/ValidacionDocumentos/DecisionHumanaCard.vue`
+  - `resources/js/Components/ValidacionDocumentos/TablaDocumentacionCard.vue`
+  - `tests/Feature/ValidacionEmpresaFlujoTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build`.
+
+### 2026-12-01 — Extensión de `CatalogoCombobox.vue` a los 6 campos de Ingreso (Marca, Tipo de Vehículo, Tipo de Servicio, Clase, Color y País)
+- **Resumen funcional:** Se extendió el componente `CatalogoCombobox.vue` y el endpoint `POST /vehiculos/catalogos/rapido` para soportar los 6 catálogos de `Vehiculos/Ingreso.vue` (tanto en ingreso particular/manual, categoría empresa y bloque de campos pendientes de AxisCloud): **Marca** (`marca_vehiculos`), **Tipo de Vehículo** (`tipo_vehiculos`), **Tipo de Servicio** (`servicios`), **Clase** (`clase_vehiculos`), **Color** (`color_vehiculos`) y **País de Origen** (`paises`). Además, `AxisCloudService` ahora registra automáticamente en `tipo_vehiculos` y `servicios` los valores nuevos retornados por AxisCloud y devuelve ambas listas actualizadas en `catalogos`. Se agregó el seeder idempotente `TipoVehiculoYServicioSeeder` con valores estándar (`SEDAN`, `SUV`, `CAMIONETA`, `HATCHBACK`, `COUPE`, `FURGONETA`, `JEEP`, `STATION WAGON` y `USO PARTICULAR`, `USO PUBLICO`, `USO ESTATAL`, `USO COMERCIAL`).
+- **Archivos creados o modificados:**
+  - `database/seeders/TipoVehiculoYServicioSeeder.php` (nuevo)
+  - `database/seeders/DatabaseSeeder.php`
+  - `app/Http/Controllers/VehiculoIngresoController.php` (`create`, `crearCatalogoRapido`)
+  - `app/Services/VehiculoIngreso/AxisCloudService.php` (`consultarPorPlaca`)
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php` (`resolverCatalogosRapidosDesdeTexto`)
+  - `resources/js/Components/CatalogoCombobox.vue`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `tests/Feature/CatalogoRapidoVehiculoTest.php`
+  - `documentacion.md`
+- **Comandos requeridos en local:** `php artisan db:seed --class=TipoVehiculoYServicioSeeder` y `npm run build`.
+
+### 2026-12-01 — Combobox con búsqueda y creación al vuelo para Clase, Color y País en Ingreso de Vehículos (`CatalogoCombobox.vue`)
+- **Resumen funcional:** Se reemplazaron los `<select>` estáticos de **Clase**, **Color** y **País de Origen** en `Vehiculos/Ingreso.vue` (aplicando a ingreso particular/manual, categoría empresa y bloque de campos pendientes de AxisCloud) por el componente reutilizable `CatalogoCombobox.vue`. Permite filtrar en vivo sin distinguir mayúsculas ni tildes, navegar con teclado (`↑`/`↓`/`Enter`/`Esc`), sincronizar automáticamente el texto cuando AxisCloud/OCR asigna los IDs y crear registros nuevos al vuelo (`+ Crear "<texto>"`) sin duplicar entradas existentes con diferente capitalización. Como respaldo adicional, `VehiculoIngresoService` resuelve también `nombre_clase_nuevo`, `nombre_color_nuevo` y `nombre_pais_nuevo` antes de validar `store()` si el usuario envió el formulario sin pulsar `+ Crear`.
+- **Archivos creados o modificados:**
+  - `resources/js/Components/CatalogoCombobox.vue` (nuevo)
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `app/Http/Controllers/VehiculoIngresoController.php` (`crearCatalogoRapido`)
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php` (`resolverCatalogosRapidosDesdeTexto`)
+  - `routes/web.php` (`POST /vehiculos/catalogos/rapido` -> `vehiculos.catalogos.rapido`)
+  - `tests/Feature/CatalogoRapidoVehiculoTest.php` (nuevo)
+  - `documentacion.md`
+- **Comandos requeridos en local:** `npm run build`.
+
 ### 2026-11-30 — Idempotencia segura en seeders (`firstOrCreate` sin sobrescritura en producción)
 - **Resumen funcional:** Se auditaron todos los seeders en `database/seeders/` y se reemplazaron las operaciones `updateOrCreate` / `DB::table()->insert()/update()` por `firstOrCreate` para garantizar que ejecutar `php artisan db:seed --force` por accidente en producción nunca duplique registros, nunca restablezca la contraseña del administrador ni sobrescriba/desactive catálogos editados desde `/admin/catalogos`.
 - **Archivos modificados:**
@@ -566,3 +701,27 @@ npm run build
   - `documentacion.md`
 - **Rutas, permisos y seguridad:** Sin cambios de rutas; el pagaré `.docx` actualizado sigue almacenándose exclusivamente en el disco privado `local` y sirviéndose bajo `auth`.
 - **Comandos requeridos en local:** `php artisan migrate`, `php artisan db:seed --class=TasaInteresSeeder`, `npm run build`.
+
+
+### 2026-12-01 — Flujo unificado de Entrega-Recepción de Documentación Física de Venta (Mis Ventas → Inventario Administrativo)
+- **Resumen funcional:** Se conectó el cierre documental físico de ventas entre el rol **Vendedor** (`MisVentas/Show.vue`) y **Administración / Administrativo / Administrador** en el módulo de **Inventario** (`DetalleVehiculoModal.vue`), reemplazando el bloque previo de custodia de compras por el nuevo módulo de recepción física de documentos de venta:
+  - **Checklist dinámico unificado en `Venta` (`DOCUMENTOS_ENTREGA_BASE` + `DOCUMENTOS_ENTREGA_CREDITO`):**
+    - **Contado (4 documentos):** `constancia_venta` (Constancia de venta), `uafe` (UAFE), `acta_entrega` (Acta de entrega), `contrato_compra_venta` (Contrato de compra y venta).
+    - **Crédito (6 documentos):** los 4 base más `pagare` (Pagaré) y `letra_cambio` (Letra de cambio).
+  - El vendedor envía el checklist desde `MisVentas/Show.vue`, manteniendo la unidad en estado **`Pendiente entrega documentación física`** hasta que Administración confirme la recepción física.
+  - En **Inventario**, el modal de detalle muestra `DetalleRecepcionDocumentacionVenta.vue` para **Administrativo / Administración / Administrador** cuando el vehículo tiene una venta activa en cierre documental o cerrada, permitiendo guardar recepción parcial o confirmar el 100% de los documentos requeridos (con código de carpeta y observaciones) para pasar atómicamente `ventas.estado = 'aprobada'` y `vehiculos.id_estado = 'Vendido'`, dejando registro en Kardex (`movimientos_vehiculos`).
+- **Base de datos:** Reutiliza la columna JSON `ventas.entrega_documentacion_fisica` y el estado `'Pendiente entrega documentación física'` en `estado_vehiculos` (creados en `2026_12_01_140000_add_entrega_documentacion_fisica_to_ventas_table.php`). Sin consultas N+1 en inventario (una sola consulta eager para las ventas activas de las placas listadas).
+- **Archivos creados o modificados:**
+  - `app/Models/Venta.php`
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `routes/web.php`
+  - `resources/js/Pages/MisVentas/Show.vue`
+  - `resources/js/Components/Vehiculos/DetalleRecepcionDocumentacionVenta.vue` (nuevo)
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `tests/Feature/VentaEntregaDocumentacionFisicaTest.php`
+- **Rutas, permisos y seguridad:**
+  - Nueva ruta `POST /vehiculos/{vehiculo}/recepcion-documentacion-venta` (`vehiculos.recepcion-documentacion-venta.store`) protegida con `middleware(['auth'])` y validación estricta de rol en servidor (`puedeSubirContrato`: `Administrador`, `Administracion`, `Administración`, `Administrativo`; `403` para `Vendedor`).
+  - No se exponen documentos confidenciales en disco `public`.
+- **Comandos requeridos en local:** `php artisan migrate` (si no se ejecutó la migración `2026_12_01_140000`), `npm run build`.

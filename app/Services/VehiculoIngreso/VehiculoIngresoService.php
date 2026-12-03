@@ -69,6 +69,8 @@ class VehiculoIngresoService
             }
         }
 
+        $this->resolverCatalogosRapidosDesdeTexto($request);
+
         $validated = $request->validate([
             'id_vehiculo' => ['required', 'string', 'max:20', 'unique:vehiculos,id_vehiculo'],
             'categoria_ingreso' => ['nullable', 'string', 'in:particular,empresa'],
@@ -735,6 +737,8 @@ class VehiculoIngresoService
             }
         }
 
+        $this->resolverCatalogosRapidosDesdeTexto($request);
+
         $validated = $request->validate([
             'id_vehiculo' => ['nullable', 'string', 'max:20', 'unique:vehiculos,id_vehiculo'],
             'marca_nombre' => ['required', 'string', 'max:100'],
@@ -924,5 +928,38 @@ class VehiculoIngresoService
             ->first();
 
         return $existente ?? Color_vehiculo::firstOrCreate(['nombre' => $normalizado]);
+    }
+
+    private function resolverCatalogosRapidosDesdeTexto(Request $request): void
+    {
+        $config = [
+            ['id' => 'id_marca', 'texto' => 'nombre_marca_nuevo', 'modelo' => Marca_vehiculo::class],
+            ['id' => 'id_clase', 'texto' => 'nombre_clase_nuevo', 'modelo' => Clase_Vehiculo::class],
+            ['id' => 'id_color', 'texto' => 'nombre_color_nuevo', 'modelo' => Color_vehiculo::class],
+            ['id' => 'id_pais', 'texto' => 'nombre_pais_nuevo', 'modelo' => Pais::class],
+        ];
+
+        foreach ($config as $cfg) {
+            $idActual = $request->input($cfg['id']);
+            $textoNuevo = $request->input($cfg['texto']);
+
+            if (($idActual === null || $idActual === '') && is_string($textoNuevo)) {
+                $limpio = preg_replace('/\s+/', ' ', trim($textoNuevo)) ?? trim($textoNuevo);
+                if (mb_strlen($limpio, 'UTF-8') < 2) {
+                    continue;
+                }
+
+                $normalizado = mb_convert_case(mb_strtolower($limpio, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+
+                /** @var class-string<Clase_Vehiculo|Color_vehiculo|Pais> $modelo */
+                $modelo = $cfg['modelo'];
+                $existente = $modelo::query()
+                    ->whereRaw('LOWER(nombre) = ?', [mb_strtolower($limpio, 'UTF-8')])
+                    ->first();
+
+                $registro = $existente ?? $modelo::firstOrCreate(['nombre' => $normalizado]);
+                $request->merge([$cfg['id'] => $registro->getKey()]);
+            }
+        }
     }
 }

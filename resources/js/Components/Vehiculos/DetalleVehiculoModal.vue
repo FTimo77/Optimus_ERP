@@ -1,11 +1,11 @@
 <script setup>
-import DetalleCustodiaDocumentos from '@/Components/Vehiculos/DetalleCustodiaDocumentos.vue';
 import DetalleExpedienteDocumental from '@/Components/Vehiculos/DetalleExpedienteDocumental.vue';
 import DetalleGestionLlaves from '@/Components/Vehiculos/DetalleGestionLlaves.vue';
 import DetalleInformacionGeneral from '@/Components/Vehiculos/DetalleInformacionGeneral.vue';
 import DetalleMultasVehiculo from '@/Components/Vehiculos/DetalleMultasVehiculo.vue';
 import DetallePagosVehiculo from '@/Components/Vehiculos/DetallePagosVehiculo.vue';
 import DetallePrecioVenta from '@/Components/Vehiculos/DetallePrecioVenta.vue';
+import DetalleRecepcionDocumentacionVenta from '@/Components/Vehiculos/DetalleRecepcionDocumentacionVenta.vue';
 import DetalleTransferenciaPatio from '@/Components/Vehiculos/DetalleTransferenciaPatio.vue';
 import {
     estadoCaducidadRtv,
@@ -300,7 +300,7 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                 />
 
                 <DetalleGestionLlaves
-                    v-if="['nuevos', 'empresa'].includes(String(vehiculo.metodo_ingreso || '').trim().toLowerCase()) || !vehiculo.llaves_en_posesion"
+                    v-if="['nuevos', 'empresa'].includes(String(vehiculo.metodo_ingreso || '').trim().toLowerCase())"
                     :vehiculo="vehiculo"
                 />
 
@@ -314,11 +314,9 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                     :vehiculo="vehiculo"
                 />
 
-                <DetalleCustodiaDocumentos
+                <DetalleRecepcionDocumentacionVenta
+                    v-if="(usuarioActual?.es_admin || usuarioActual?.es_administrativo) && vehiculo.venta_documentacion_fisica"
                     :vehiculo="vehiculo"
-                    :patios="patios"
-                    :usuarios="usuarios"
-                    :usuario-actual="usuarioActual"
                 />
 
                 <DetalleTransferenciaPatio

@@ -6,6 +6,8 @@ use App\Models\Clase_Vehiculo;
 use App\Models\Color_vehiculo;
 use App\Models\Marca_vehiculo;
 use App\Models\Pais;
+use App\Models\Servicio;
+use App\Models\TipoVehiculo;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
@@ -107,6 +109,22 @@ class AxisCloudService
         $color = $nombreColor ? Color_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreColor, 'UTF-8'))]) : null;
         $clase = $nombreClase ? Clase_Vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreClase, 'UTF-8'))]) : null;
 
+        $tipoVehiculoNormalizado = $tipoVehiculo !== '' ? mb_strtoupper($tipoVehiculo, 'UTF-8') : '';
+        if ($tipoVehiculoNormalizado !== '') {
+            $tipoVehModel = TipoVehiculo::query()
+                ->whereRaw('LOWER(nombre) = ?', [mb_strtolower($tipoVehiculoNormalizado, 'UTF-8')])
+                ->first() ?? TipoVehiculo::firstOrCreate(['nombre' => $tipoVehiculoNormalizado]);
+            $tipoVehiculo = $tipoVehModel->nombre;
+        }
+
+        $servicioNormalizado = $servicio !== '' ? mb_strtoupper($servicio, 'UTF-8') : '';
+        if ($servicioNormalizado !== '') {
+            $servicioModel = Servicio::query()
+                ->whereRaw('LOWER(nombre) = ?', [mb_strtolower($servicioNormalizado, 'UTF-8')])
+                ->first() ?? Servicio::firstOrCreate(['nombre' => $servicioNormalizado]);
+            $servicio = $servicioModel->nombre;
+        }
+
         return response()->json([
             'success' => true,
             'vehiculo' => [
@@ -125,10 +143,12 @@ class AxisCloudService
                 'id_clase' => $clase ? $clase->id_clase : '',
             ],
             'catalogos' => [
-                'marcas' => Marca_vehiculo::all(),
-                'paises' => Pais::all(),
-                'colores' => Color_vehiculo::all(),
-                'clases' => Clase_Vehiculo::all(),
+                'marcas' => Marca_vehiculo::query()->orderBy('nombre')->get(),
+                'paises' => Pais::query()->orderBy('nombre')->get(),
+                'colores' => Color_vehiculo::query()->orderBy('nombre')->get(),
+                'clases' => Clase_Vehiculo::query()->orderBy('nombre')->get(),
+                'tipos_vehiculo' => TipoVehiculo::query()->orderBy('nombre')->get(['id_tipo_vehiculo', 'nombre']),
+                'servicios' => Servicio::query()->orderBy('nombre')->get(['id_servicio', 'nombre']),
             ],
         ]);
     }

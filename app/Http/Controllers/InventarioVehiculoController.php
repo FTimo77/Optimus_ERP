@@ -3,12 +3,14 @@
 namespace App\Http\Controllers;
 
 use App\Models\CustodiaDocumentoVehiculo;
+use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\MultaVehiculo;
 use App\Models\PagoVehiculo;
 use App\Models\Tipo_movimiento;
 use App\Models\TipoContrato;
 use App\Models\Vehiculo;
+use App\Models\Venta;
 use App\Services\Inventario\CustodiaDocumentosService;
 use App\Services\Inventario\InventarioConsultaService;
 use App\Services\Inventario\MultasPagosVehiculoService;
@@ -77,18 +79,29 @@ class InventarioVehiculoController extends Controller
             'usuario_recepcion_id' => ['nullable', 'integer', 'exists:users,id'],
             'patio_destino_id' => ['required', 'integer', 'exists:patios,id_patio'],
             'observacion' => ['nullable', 'string', 'max:500'],
+            'es_autosolicitud' => ['nullable', 'boolean'],
         ]);
+
+        $esAutosolicitud = (bool) ($validated['es_autosolicitud'] ?? false);
 
         $this->custodiaDocumentosService->solicitarEntrega(
             $vehiculo,
             $validated['items'],
             (int) $validated['patio_destino_id'],
-            isset($validated['usuario_recepcion_id']) ? (int) $validated['usuario_recepcion_id'] : null,
+            $esAutosolicitud
+                ? $request->user()->id
+                : (isset($validated['usuario_recepcion_id']) ? (int) $validated['usuario_recepcion_id'] : null),
             $validated['observacion'] ?? null,
             $request->user(),
+            $esAutosolicitud,
         );
 
-        return back()->with('success', 'Solicitud de entrega-recepción enviada correctamente.');
+        return back()->with(
+            'success',
+            $esAutosolicitud
+                ? 'Autosolicitud registrada y recibida correctamente por el mismo usuario.'
+                : 'Solicitud de entrega-recepción enviada correctamente.',
+        );
     }
 
     public function confirmarRecepcionCustodia(
@@ -219,6 +232,12 @@ class InventarioVehiculoController extends Controller
 
     public function descargarContrato(Request $request, Vehiculo $vehiculo): StreamedResponse
     {
+        abort_unless(
+            $this->consultaService->puedeDescargarContratoEnInventario($request->user()),
+            403,
+            'El rol Vendedor solo puede descargar el contrato de compra desde el módulo Mis Ventas.',
+        );
+
         $numero = (int) $request->query('numero', 1) === 2 ? 2 : 1;
 
         return $this->custodiaDocumentosService->descargarContrato($vehiculo, $numero);
@@ -226,6 +245,14 @@ class InventarioVehiculoController extends Controller
 
     public function descargarDocumento(Request $request, Vehiculo $vehiculo, string $tipo): StreamedResponse
     {
+        if (in_array($tipo, ['contrato', 'contrato_2'], true)) {
+            abort_unless(
+                $this->consultaService->puedeDescargarContratoEnInventario($request->user()),
+                403,
+                'El rol Vendedor solo puede descargar el contrato de compra desde el módulo Mis Ventas.',
+            );
+        }
+
         $inline = $request->boolean('inline');
         $puedeVerFinancieros = $this->consultaService->puedeVerDatosFinancieros($request->user());
 
@@ -294,50 +321,10 @@ class InventarioVehiculoController extends Controller
         return back()->with('success', 'Precios de venta actualizados correctamente.');
     }
 
-    public function actualizarLlavesConfirmadas(Request $request, Vehiculo $vehiculo): RedirectResponse
-    {
-        $validated = $request->validate([
-            'cantidad_llaves_confirmadas' => ['required', 'integer', 'min:0', 'max:10'],
-            'observacion_llaves' => ['nullable', 'string', 'max:500'],
-        ]);
-
-        DB::transaction(function () use ($request, $vehiculo, $validated): void {
-            $vehiculoBloqueado = Vehiculo::query()
-                ->whereKey($vehiculo->getKey())
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $observacion = isset($validated['observacion_llaves']) && trim((string) $validated['observacion_llaves']) !== ''
-                ? trim((string) $validated['observacion_llaves'])
-                : $vehiculoBloqueado->observacion_llaves;
-
-            $vehiculoBloqueado->update([
-                'cantidad_llaves_confirmadas' => (int) $validated['cantidad_llaves_confirmadas'],
-                'observacion_llaves' => $observacion,
-            ]);
-
-            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Actualización de Llaves']);
-            Movimientos_vehiculo::create([
-                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
-                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
-                'id_usuario' => $request->user()->id,
-                'descripcion' => sprintf(
-                    'Proveedor confirmó %d llave(s) para el vehículo (posesión física en empresa: %s).%s',
-                    (int) $validated['cantidad_llaves_confirmadas'],
-                    $vehiculoBloqueado->llaves_en_posesion ? 'Sí' : 'Pendiente',
-                    $observacion ? " Nota: {$observacion}" : '',
-                ),
-                'fecha_movimiento' => now(),
-            ]);
-        });
-
-        return back()->with('success', 'Cantidad de llaves confirmadas por el proveedor actualizada.');
-    }
-
     public function confirmarRecepcionLlaves(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
         $validated = $request->validate([
-            'cantidad_llaves_fisicas' => ['required', 'integer', 'min:1', 'max:10'],
+            'cantidad_llaves_fisicas' => ['nullable', 'integer', 'min:1', 'max:10'],
             'observacion_llaves' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -347,7 +334,9 @@ class InventarioVehiculoController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $cantidadFisicas = (int) $validated['cantidad_llaves_fisicas'];
+            $cantidadFisicas = isset($validated['cantidad_llaves_fisicas'])
+                ? (int) $validated['cantidad_llaves_fisicas']
+                : max(1, (int) ($vehiculoBloqueado->cantidad_llaves_confirmadas ?? 1));
             $cantidadConfirmadas = max((int) ($vehiculoBloqueado->cantidad_llaves_confirmadas ?? 0), $cantidadFisicas);
             $observacion = isset($validated['observacion_llaves']) && trim((string) $validated['observacion_llaves']) !== ''
                 ? trim((string) $validated['observacion_llaves'])
@@ -378,5 +367,137 @@ class InventarioVehiculoController extends Controller
         });
 
         return back()->with('success', 'Recepción física de llaves confirmada. La unidad ya figura con llaves en posesión de la empresa.');
+    }
+
+    public function confirmarRecepcionDocumentacionVenta(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede confirmar la recepción física de documentación de venta.',
+        );
+
+        $venta = Venta::query()
+            ->with('credito:id_credito,id_venta,estado')
+            ->where('id_vehiculo', $vehiculo->id_vehiculo)
+            ->whereNotIn('estado', ['cancelada', 'anulada'])
+            ->orderByDesc('id_venta')
+            ->first();
+
+        abort_unless($venta !== null, 404, 'No existe una venta activa asociada a este vehículo.');
+
+        $esCredito = $venta->esVentaCredito();
+        $documentosRequeridos = $venta->documentosRequeridosEntrega($esCredito);
+
+        $validated = $request->validate([
+            'items_recibidos' => ['required', 'array', 'min:1'],
+            'items_recibidos.*' => ['required', 'string', Rule::in(array_keys($documentosRequeridos))],
+            'codigo_carpeta' => ['nullable', 'string', 'max:80'],
+            'observaciones_administrativo' => ['nullable', 'string', 'max:1000'],
+        ], [
+            'items_recibidos.required' => 'Selecciona al menos un documento físico recibido.',
+            'items_recibidos.min' => 'Selecciona al menos un documento físico recibido.',
+        ]);
+
+        $todosRecibidos = false;
+
+        DB::transaction(function () use ($request, $vehiculo, $venta, $esCredito, $documentosRequeridos, $validated, &$todosRecibidos): void {
+            $ventaBloqueada = Venta::query()
+                ->whereKey($venta->id_venta)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $entregaActual = is_array($ventaBloqueada->entrega_documentacion_fisica)
+                ? $ventaBloqueada->entrega_documentacion_fisica
+                : [];
+            $documentosActuales = is_array($entregaActual['documentos'] ?? null)
+                ? $entregaActual['documentos']
+                : [];
+
+            $itemsRecibidos = array_values(array_unique($validated['items_recibidos']));
+            $ahora = now()->toDateTimeString();
+            $documentosActualizados = [];
+
+            foreach ($documentosRequeridos as $clave => $etiqueta) {
+                $previo = is_array($documentosActuales[$clave] ?? null) ? $documentosActuales[$clave] : [];
+                $recibido = in_array($clave, $itemsRecibidos, true);
+
+                $documentosActualizados[$clave] = [
+                    'clave' => $clave,
+                    'etiqueta' => $etiqueta,
+                    'entregado_vendedor' => (bool) ($previo['entregado_vendedor'] ?? false),
+                    'fecha_entrega' => $previo['fecha_entrega'] ?? null,
+                    'recibido_administrativo' => $recibido,
+                    'fecha_recepcion' => $recibido ? ($previo['fecha_recepcion'] ?? $ahora) : null,
+                ];
+            }
+
+            $todosRecibidos = count($documentosRequeridos) > 0
+                && collect($documentosActualizados)->every(
+                    static fn (array $doc): bool => (bool) ($doc['recibido_administrativo'] ?? false),
+                );
+
+            $codigoCarpeta = isset($validated['codigo_carpeta']) && trim((string) $validated['codigo_carpeta']) !== ''
+                ? trim((string) $validated['codigo_carpeta'])
+                : ($entregaActual['codigo_carpeta'] ?? null);
+            $observacionesAdmin = isset($validated['observaciones_administrativo']) && trim((string) $validated['observaciones_administrativo']) !== ''
+                ? trim((string) $validated['observaciones_administrativo'])
+                : ($entregaActual['observaciones_administrativo'] ?? null);
+
+            $ventaBloqueada->entrega_documentacion_fisica = array_merge($entregaActual, [
+                'modalidad' => $esCredito ? 'credito' : 'contado',
+                'estado' => $todosRecibidos
+                    ? 'recibido_administracion'
+                    : ($entregaActual['estado'] ?? 'enviado_vendedor'),
+                'documentos' => $documentosActualizados,
+                'receptor_id' => $request->user()->id,
+                'receptor_nombre' => $request->user()->name,
+                'fecha_recepcion' => $todosRecibidos ? $ahora : ($entregaActual['fecha_recepcion'] ?? null),
+                'codigo_carpeta' => $codigoCarpeta,
+                'observaciones_administrativo' => $observacionesAdmin,
+            ]);
+
+            if ($todosRecibidos) {
+                $ventaBloqueada->estado = 'aprobada';
+                $estadoVendido = EstadoVehiculo::firstOrCreate(['nombre' => 'Vendido']);
+                $vehiculoBloqueado->update([
+                    'id_estado' => $estadoVendido->id_estado,
+                ]);
+            }
+
+            $ventaBloqueada->save();
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción Física Documentación Venta']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => sprintf(
+                    'Recepción física de documentación de venta #%d (%s) confirmada por %s (ID: %d): %d/%d documentos recibidos.%s%s%s',
+                    $ventaBloqueada->id_venta,
+                    $esCredito ? 'Crédito' : 'Contado',
+                    $request->user()->name,
+                    $request->user()->id,
+                    count($itemsRecibidos),
+                    count($documentosRequeridos),
+                    $codigoCarpeta ? " Carpeta: {$codigoCarpeta}." : '',
+                    $observacionesAdmin ? " Observaciones: {$observacionesAdmin}." : '',
+                    $todosRecibidos ? ' Venta cerrada y vehículo marcado como Vendido.' : ' Recepción parcial registrada.',
+                ),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with(
+            'success',
+            $todosRecibidos
+                ? 'Documentación física recibida completa. La venta y el vehículo pasaron a estado Vendido.'
+                : 'Recepción parcial de documentos físicos guardada. Marca todos los documentos requeridos para pasar la unidad a Vendido.',
+        );
     }
 }

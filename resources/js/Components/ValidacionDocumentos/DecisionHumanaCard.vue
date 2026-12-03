@@ -33,6 +33,9 @@ const puedeAprobarORechazar = computed(() => {
 });
 
 const esEmpresa = computed(() => props.validacion.categoria_ingreso === 'empresa');
+const tieneDiscrepanciaPlaca = computed(
+    () => esEmpresa.value && Boolean(props.validacion.placa_discrepancia?.hay_discrepancia),
+);
 
 const tipoContratoCompraVenta = computed(() =>
     (props.tiposContrato || []).find(
@@ -155,8 +158,8 @@ const reenviar = () => {
         </div>
 
         <div v-if="validacion.estado_revision === 'pendiente'" class="mt-4 space-y-4">
-            <!-- Subida y análisis de CUV -->
-            <div v-if="puedeAprobarORechazar">
+            <!-- Subida y análisis de CUV (no aplica para Empresa) -->
+            <div v-if="puedeAprobarORechazar && !esEmpresa">
                 <label for="documento-cuv" class="block text-sm font-medium text-gray-700">
                     Certificado Único Vehicular (CUV) (opcional)
                 </label>
@@ -486,10 +489,18 @@ const reenviar = () => {
                     </p>
                 </div>
 
+                <div
+                    v-if="tieneDiscrepanciaPlaca"
+                    class="rounded-md border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-800"
+                    role="alert"
+                >
+                    Aprobación bloqueada: {{ validacion.placa_discrepancia?.mensaje }}
+                </div>
+
                 <div class="flex flex-col gap-3 sm:flex-row">
                     <button
                         type="button"
-                        :disabled="form.processing || !form.id_tipo_contrato"
+                        :disabled="form.processing || !form.id_tipo_contrato || tieneDiscrepanciaPlaca"
                         class="rounded-md bg-green-700 px-5 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('aprobada')"
                     >

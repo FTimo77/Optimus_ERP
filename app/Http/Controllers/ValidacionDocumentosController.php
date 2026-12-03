@@ -50,7 +50,10 @@ class ValidacionDocumentosController extends Controller
         $filtroHistorial = static function ($query): void {
             $query->where(function ($sub): void {
                 $sub->where('estado_revision', 'aprobada')
-                    ->whereNotNull('ruta_contrato_generado');
+                    ->where(function ($cierre): void {
+                        $cierre->whereNotNull('ruta_contrato_generado')
+                            ->orWhere('categoria_ingreso', 'empresa');
+                    });
             })->orWhere('estado_revision', 'registrada');
         };
 
@@ -58,7 +61,11 @@ class ValidacionDocumentosController extends Controller
             $query->whereIn('estado_revision', ['pendiente', 'pendiente_comprobante', 'rechazada'])
                 ->orWhere(function ($sub): void {
                     $sub->where('estado_revision', 'aprobada')
-                        ->whereNull('ruta_contrato_generado');
+                        ->whereNull('ruta_contrato_generado')
+                        ->where(function ($cat): void {
+                            $cat->whereNull('categoria_ingreso')
+                                ->orWhere('categoria_ingreso', '!=', 'empresa');
+                        });
                 });
         };
 
@@ -73,22 +80,41 @@ class ValidacionDocumentosController extends Controller
             ->withQueryString()
             ->through(function (ValidacionDocumento $validacion) use ($marcasPorId): array {
                 $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
+                $datosDocumento = is_array($validacion->datos_documento) ? $validacion->datos_documento : [];
+                $datosOficiales = is_array($validacion->datos_oficiales) ? $validacion->datos_oficiales : [];
+                $resumenAuditoria = is_array($validacion->resumen_auditoria) ? $validacion->resumen_auditoria : [];
+
                 $marcaIngreso = isset($datosIngreso['id_marca'])
                     ? ($marcasPorId[$datosIngreso['id_marca']] ?? null)
                     : null;
                 $modeloIngreso = isset($datosIngreso['modelo']) && trim((string) $datosIngreso['modelo']) !== ''
                     ? trim((string) $datosIngreso['modelo'])
                     : null;
+                $anio = $datosDocumento['anio']
+                    ?? $datosIngreso['anio']
+                    ?? $datosOficiales['anio']
+                    ?? null;
+                $propietario = $datosDocumento['propietario']
+                    ?? $datosOficiales['propietario']
+                    ?? $datosIngreso['vendedor_nombre']
+                    ?? null;
+                $cedulaPropietario = $datosDocumento['cedula_propietario']
+                    ?? $datosIngreso['vendedor_cedula']
+                    ?? null;
 
                 return [
                     'id' => $validacion->id,
                     'placa' => $validacion->placa,
                     'categoria_ingreso' => $validacion->categoria_ingreso ?? 'particular',
-                    'marca' => $validacion->datos_documento['marca'] ?? $marcaIngreso ?? 'No detectada',
-                    'modelo' => $validacion->datos_documento['modelo'] ?? $modeloIngreso ?? 'No detectado',
+                    'marca' => $datosDocumento['marca'] ?? $marcaIngreso ?? 'No detectada',
+                    'modelo' => $datosDocumento['modelo'] ?? $modeloIngreso ?? 'No detectado',
+                    'anio' => $anio !== null && $anio !== '' ? (string) $anio : null,
+                    'propietario' => is_string($propietario) && trim($propietario) !== '' ? trim($propietario) : null,
+                    'cedula_propietario' => is_string($cedulaPropietario) && trim($cedulaPropietario) !== '' ? trim($cedulaPropietario) : null,
                     'estado_revision' => $validacion->estado_revision,
                     'tiene_contrato' => $validacion->ruta_contrato_generado !== null,
                     'alertas_criticas' => $validacion->alertas_criticas,
+                    'total_deudas' => round((float) ($resumenAuditoria['total_deudas'] ?? 0), 2),
                     'subido_por' => $validacion->subidor?->name ?? 'Usuario eliminado',
                     'revisado_por' => $validacion->revisor?->name,
                     'revisado_en' => $validacion->revisado_en?->toIso8601String(),
@@ -110,7 +136,7 @@ class ValidacionDocumentosController extends Controller
         abort_unless($validacion->estado_revision !== 'borrador', 404);
 
         $validacion->load([
-            'subidor:id,name',
+            'subidor:id,name,email',
             'revisor:id,name',
             'tipoContrato:id_tipo_contrato,nombre,requiere_documento',
             'credito.registrador:id,name',
@@ -148,7 +174,11 @@ class ValidacionDocumentosController extends Controller
         }
 
         $comparacion = $validacion->comparacion ?? [];
+        $ultimaFechaRevisionManual = $validacion->fecha_ultima_revision_manual?->format('Y-m-d') ?? '';
         $ultimaFechaRevisionUsuario = trim((string) ($datosIngresoOriginal['ultima_fecha_revision'] ?? ''));
+        if ($ultimaFechaRevisionUsuario === '' && $ultimaFechaRevisionManual !== '') {
+            $ultimaFechaRevisionUsuario = $ultimaFechaRevisionManual;
+        }
         $ultimaFechaRevisionAxis = trim((string) (
             $validacion->datos_oficiales['ultima_fecha_revision']
             ?? $validacion->datos_oficiales['fecha_ultima_revision_desde']
@@ -157,21 +187,29 @@ class ValidacionDocumentosController extends Controller
 
         if ($ultimaFechaRevisionUsuario !== '' || $ultimaFechaRevisionAxis !== '') {
             $parseFechaRevision = static function (string $fecha): ?\DateTimeImmutable {
-                $fechaParseada = \DateTimeImmutable::createFromFormat('!d-m-Y H:i:s', $fecha);
+                foreach (['!d-m-Y H:i:s', '!Y-m-d H:i:s', '!Y-m-d', '!d-m-Y', '!d/m/Y'] as $formato) {
+                    $fechaParseada = \DateTimeImmutable::createFromFormat($formato, $fecha);
+                    if ($fechaParseada !== false) {
+                        return $fechaParseada;
+                    }
+                }
 
-                return $fechaParseada !== false && $fechaParseada->format('d-m-Y H:i:s') === $fecha
-                    ? $fechaParseada
-                    : null;
+                return null;
             };
             $fechaUsuario = $parseFechaRevision($ultimaFechaRevisionUsuario);
             $fechaAxis = $parseFechaRevision($ultimaFechaRevisionAxis);
+            $esSoloFechaManual = preg_match('/^\d{4}-\d{2}-\d{2}$/', $ultimaFechaRevisionUsuario) === 1;
             $fechaCoincide = $fechaUsuario !== null
                 && $fechaAxis !== null
-                && $fechaUsuario->format('Y-m-d H:i:s') === $fechaAxis->format('Y-m-d H:i:s');
+                && (
+                    $esSoloFechaManual
+                        ? $fechaUsuario->format('Y-m-d') === $fechaAxis->format('Y-m-d')
+                        : $fechaUsuario->format('Y-m-d H:i:s') === $fechaAxis->format('Y-m-d H:i:s')
+                );
             $fechaVerificable = $fechaUsuario !== null && $fechaAxis !== null;
 
             $comparacion[] = [
-                'campo' => 'Última fecha de revisión',
+                'campo' => 'Última fecha de revisión (RTV)',
                 'clave' => 'ultima_fecha_revision',
                 'documento' => $ultimaFechaRevisionUsuario ?: 'No ingresada por el usuario',
                 'sistema_web' => $ultimaFechaRevisionAxis ?: 'No disponible',
@@ -179,7 +217,7 @@ class ValidacionDocumentosController extends Controller
                 'estado' => ! $fechaVerificable ? 'no_verificable' : ($fechaCoincide ? 'coincide' : 'diferente'),
                 'nota' => ! $fechaVerificable
                     ? 'No se pudo comparar la fecha ingresada con la fecha de AxisCloud.'
-                    : '',
+                    : ($esSoloFechaManual ? 'Comparado por fecha calendario (YYYY-MM-DD) contra AxisCloud.' : ''),
                 'critico' => false,
             ];
         }
@@ -205,10 +243,30 @@ class ValidacionDocumentosController extends Controller
         $idTipoContratoEfectivo = $validacion->id_tipo_contrato ?? $tipoContratoCompraVenta?->id_tipo_contrato;
         $nombreTipoContratoEfectivo = $validacion->tipoContrato?->nombre ?? $tipoContratoCompraVenta?->nombre;
 
+        $proveedorNombre = null;
+        if (is_array($datosIngresoOriginal) && ! empty($datosIngresoOriginal['id_proveedor'])) {
+            $proveedorNombre = DB::table('proveedores')
+                ->where('id_proveedor', $datosIngresoOriginal['id_proveedor'])
+                ->value('nombre');
+        }
+
+        $placaDiscrepancia = $this->evaluarDiscrepanciaPlaca($validacion);
+        $llavesConfirmadas = $validacion->cantidad_llaves_confirmadas !== null
+            ? (int) $validacion->cantidad_llaves_confirmadas
+            : (int) ($datosIngresoOriginal['cantidad_llaves_confirmadas'] ?? 0);
+
         return Inertia::render('ValidacionDocumentos/Show', [
             'validacion' => [
                 'id' => $validacion->id,
                 'placa' => $validacion->placa,
+                'placa_discrepancia' => $placaDiscrepancia,
+                'proveedor_nombre' => $proveedorNombre,
+                'lugar_retiro' => is_array($datosIngresoOriginal) ? ($datosIngresoOriginal['lugar_retiro'] ?? null) : null,
+                'revision_url' => $validacion->ruta_revision === null
+                    ? null
+                    : route('validacion-documentos.revision', $validacion),
+                'fecha_ultima_revision_manual' => $validacion->fecha_ultima_revision_manual?->format('Y-m-d'),
+                'cantidad_llaves_confirmadas' => $llavesConfirmadas,
                 'estado_revision' => $validacion->estado_revision,
                 'datos_documento' => $validacion->datos_documento,
                 'datos_oficiales' => $validacion->datos_oficiales,
@@ -265,6 +323,7 @@ class ValidacionDocumentosController extends Controller
                     : route('validacion-documentos.contrato', $validacion),
                 'vehiculo_contrato' => $this->resolverDatosVehiculoContrato($validacion, $datosIngresoParaVista),
                 'subido_por' => $validacion->subidor?->name ?? 'Usuario eliminado',
+                'subido_por_email' => $validacion->subidor?->email,
                 'revisado_por' => $validacion->revisor?->name,
                 'created_at' => $validacion->created_at?->toIso8601String(),
                 'revisado_en' => $validacion->revisado_en?->toIso8601String(),
@@ -351,6 +410,203 @@ class ValidacionDocumentosController extends Controller
         exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" {$cedulaArg} 2>&1", $salidaConsola, $codigoSalida);
 
         return $codigoSalida;
+    }
+
+    public function descargarRevision(ValidacionDocumento $validacion): StreamedResponse
+    {
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        abort_unless($validacion->ruta_revision !== null, 404);
+
+        $disk = Storage::disk(config('filesystems.default', 'r2'));
+
+        abort_unless($disk->exists($validacion->ruta_revision), 404);
+
+        $extension = pathinfo($validacion->ruta_revision, PATHINFO_EXTENSION) ?: 'pdf';
+
+        return $disk->download(
+            $validacion->ruta_revision,
+            "revision-rtv-{$validacion->placa}.{$extension}",
+            ['X-Content-Type-Options' => 'nosniff'],
+        );
+    }
+
+    public function guardarRevision(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+
+        $validated = $request->validate([
+            'documento_revision' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'fecha_ultima_revision_manual' => ['nullable', 'date_format:Y-m-d'],
+        ]);
+
+        if (! $request->hasFile('documento_revision') && empty($validated['fecha_ultima_revision_manual'])) {
+            throw ValidationException::withMessages([
+                'documento_revision' => 'Sube el certificado de Revisión Vehicular (RTV) o ingresa la fecha de la última revisión.',
+            ]);
+        }
+
+        $disk = Storage::disk(config('filesystems.default', 'r2'));
+        $nuevaRuta = null;
+        $rutaAnterior = $validacion->ruta_revision;
+
+        if ($request->hasFile('documento_revision')) {
+            $nuevaRuta = $request->file('documento_revision')->store(
+                "validacion-documentos/{$validacion->id}/revision",
+                config('filesystems.default', 'r2'),
+            );
+
+            if (! is_string($nuevaRuta)) {
+                throw ValidationException::withMessages([
+                    'documento_revision' => 'No se pudo almacenar el documento de Revisión Vehicular.',
+                ]);
+            }
+        }
+
+        try {
+            DB::transaction(function () use ($validacion, $nuevaRuta, $validated): void {
+                $bloqueada = ValidacionDocumento::query()
+                    ->whereKey($validacion->getKey())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $updates = [];
+                if ($nuevaRuta !== null) {
+                    $updates['ruta_revision'] = $nuevaRuta;
+                }
+                if (! empty($validated['fecha_ultima_revision_manual'])) {
+                    $updates['fecha_ultima_revision_manual'] = $validated['fecha_ultima_revision_manual'];
+                }
+
+                if ($updates !== []) {
+                    $bloqueada->update($updates);
+                }
+            });
+        } catch (Throwable $exception) {
+            if ($nuevaRuta !== null) {
+                $disk->delete($nuevaRuta);
+            }
+
+            throw $exception;
+        }
+
+        if ($nuevaRuta !== null && $rutaAnterior !== null && $rutaAnterior !== $nuevaRuta) {
+            $disk->delete($rutaAnterior);
+        }
+
+        return back()->with(
+            'success',
+            $nuevaRuta !== null
+                ? 'Documento de Revisión Vehicular (RTV) guardado en almacenamiento privado.'
+                : 'Fecha de última revisión vehicular guardada y sincronizada con la auditoría.',
+        );
+    }
+
+    public function actualizarLlaves(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+
+        $validated = $request->validate([
+            'cantidad_llaves_confirmadas' => ['required', 'integer', 'min:0', 'max:10'],
+        ]);
+
+        $cantidad = (int) $validated['cantidad_llaves_confirmadas'];
+
+        DB::transaction(function () use ($validacion, $cantidad): void {
+            $bloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $datosIngreso = is_array($bloqueada->datos_ingreso) ? $bloqueada->datos_ingreso : [];
+            $datosIngreso['cantidad_llaves_confirmadas'] = $cantidad;
+
+            $bloqueada->update([
+                'cantidad_llaves_confirmadas' => $cantidad,
+                'datos_ingreso' => $datosIngreso,
+            ]);
+        });
+
+        return back()->with(
+            'success',
+            "Cantidad de llaves confirmadas por el proveedor actualizada a {$cantidad}.",
+        );
+    }
+
+    public function corregirPlaca(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless($validacion->estado_revision === 'pendiente', 409, 'Solo se puede corregir la placa mientras el expediente está pendiente.');
+
+        $validated = $request->validate([
+            'placa' => ['required', 'string', 'min:6', 'max:12'],
+        ]);
+
+        $nuevaPlaca = $this->normalizarPlacaValidacion($validated['placa']);
+
+        if (! preg_match('/^[A-Z0-9]{6,10}$/', $nuevaPlaca)) {
+            throw ValidationException::withMessages([
+                'placa' => 'El formato de placa ingresado no es válido.',
+            ]);
+        }
+
+        if (Vehiculo::query()->where('id_vehiculo', $nuevaPlaca)->exists()) {
+            throw ValidationException::withMessages([
+                'placa' => "Ya existe un vehículo registrado en inventario con la placa {$nuevaPlaca}.",
+            ]);
+        }
+
+        DB::transaction(function () use ($validacion, $nuevaPlaca): void {
+            $bloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $datosIngreso = is_array($bloqueada->datos_ingreso) ? $bloqueada->datos_ingreso : [];
+            $datosIngreso['id_vehiculo'] = $nuevaPlaca;
+
+            $bloqueada->update([
+                'placa' => $nuevaPlaca,
+                'datos_ingreso' => $datosIngreso,
+            ]);
+        });
+
+        return back()->with('success', "Placa del expediente corregida a {$nuevaPlaca}.");
+    }
+
+    private function normalizarPlacaValidacion(mixed $placa): string
+    {
+        $limpia = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim((string) $placa))) ?? '';
+        if (preg_match('/^([A-Z]{3})(\d{3})$/', $limpia, $partes) === 1) {
+            return $partes[1].'0'.$partes[2];
+        }
+
+        return $limpia;
+    }
+
+    /**
+     * @return array{hay_discrepancia: bool, placa_ingresada: string, placa_matricula: string, placa_oficial: string, mensaje: string}
+     */
+    private function evaluarDiscrepanciaPlaca(ValidacionDocumento $validacion): array
+    {
+        $placaIngresada = $this->normalizarPlacaValidacion($validacion->placa);
+        $placaMatricula = $this->normalizarPlacaValidacion($validacion->datos_documento['placa'] ?? '');
+        $placaOficial = $this->normalizarPlacaValidacion($validacion->datos_oficiales['placa'] ?? '');
+
+        $placaComparacion = $placaMatricula !== '' ? $placaMatricula : $placaOficial;
+        $hayDiscrepancia = $placaIngresada !== ''
+            && $placaComparacion !== ''
+            && $placaIngresada !== $placaComparacion;
+
+        $mensaje = $hayDiscrepancia
+            ? "Error de tipeo detectado: La placa ingresada inicialmente ({$placaIngresada}) no coincide con la placa leída en la matrícula ({$placaComparacion}). Corrige la placa o sube la matrícula correcta antes de aprobar."
+            : '';
+
+        return [
+            'hay_discrepancia' => $hayDiscrepancia,
+            'placa_ingresada' => $placaIngresada,
+            'placa_matricula' => $placaMatricula,
+            'placa_oficial' => $placaOficial,
+            'mensaje' => $mensaje,
+        ];
     }
 
     public function cuv(ValidacionDocumento $validacion): StreamedResponse
@@ -1069,6 +1325,15 @@ class ValidacionDocumentosController extends Controller
                 }
 
                 if ($validated['decision'] === 'aprobada') {
+                    if ($validacionBloqueada->categoria_ingreso === 'empresa') {
+                        $discrepanciaPlaca = $this->evaluarDiscrepanciaPlaca($validacionBloqueada);
+                        if ($discrepanciaPlaca['hay_discrepancia']) {
+                            throw ValidationException::withMessages([
+                                'decision' => $discrepanciaPlaca['mensaje'],
+                            ]);
+                        }
+                    }
+
                     $this->validarDatosIngresoDesdeExpediente($validacionBloqueada);
                 }
 
@@ -1076,13 +1341,30 @@ class ValidacionDocumentosController extends Controller
                     ? 'pendiente_comprobante'
                     : 'rechazada';
 
+                // Para categoría Empresa: si ya tiene comprobante/pago registrado al momento de aprobar,
+                // se ingresa al inventario y pasa directo al Historial de Aprobaciones ('aprobada').
+                $empresaConPagoPrevio = $validated['decision'] === 'aprobada'
+                    && $validacionBloqueada->categoria_ingreso === 'empresa'
+                    && (
+                        $validacionBloqueada->ruta_comprobante_pago !== null
+                        || $validacionBloqueada->pagos()->exists()
+                        || $validacionBloqueada->credito()->exists()
+                    );
+
                 $validacionBloqueada->update([
-                    'estado_revision' => $nuevoEstado,
+                    'estado_revision' => $empresaConPagoPrevio ? 'aprobada' : $nuevoEstado,
                     'id_tipo_contrato' => (int) $validated['id_tipo_contrato'],
                     'comentario_revision' => $comentario === '' ? null : $comentario,
                     'revisado_por' => $request->user()->id,
                     'revisado_en' => now(),
                 ]);
+
+                if ($empresaConPagoPrevio && ! Vehiculo::query()->whereKey($validacionBloqueada->placa)->exists()) {
+                    $rutasImagenesTemporales = $this->crearVehiculoDesdeExpediente(
+                        $validacionBloqueada,
+                        $rutasImagenesPublicas,
+                    );
+                }
             });
         } catch (Throwable $exception) {
             if ($rutasImagenesPublicas !== []
@@ -1199,6 +1481,8 @@ class ValidacionDocumentosController extends Controller
 
                 $validacionBloqueada->update([
                     'estado_revision' => 'aprobada',
+                    'revisado_por' => $validacionBloqueada->revisado_por ?? $request->user()->id,
+                    'revisado_en' => $validacionBloqueada->revisado_en ?? now(),
                 ]);
             });
         } catch (Throwable $exception) {
@@ -1436,6 +1720,8 @@ class ValidacionDocumentosController extends Controller
                 $validacionBloqueada->update([
                     'estado_revision' => 'aprobada',
                     'forma_pago' => $formaPago,
+                    'revisado_por' => $validacionBloqueada->revisado_por ?? $request->user()->id,
+                    'revisado_en' => $validacionBloqueada->revisado_en ?? now(),
                 ]);
             });
         } catch (Throwable $exception) {
@@ -2307,9 +2593,11 @@ class ValidacionDocumentosController extends Controller
 
         $atributosVehiculo['id_tipo_contrato'] = $idTipoContratoFinal;
         $atributosVehiculo['metodo_ingreso'] = $metodoIngreso;
-        $atributosVehiculo['fecha_revision'] = $fechaRevision === null
-            ? null
-            : Carbon::createFromFormat('d-m-Y H:i:s', $fechaRevision)->format('Y-m-d H:i:s');
+        $atributosVehiculo['fecha_revision'] = $fechaRevision !== null
+            ? Carbon::createFromFormat('d-m-Y H:i:s', $fechaRevision)->format('Y-m-d H:i:s')
+            : ($validacion->fecha_ultima_revision_manual !== null
+                ? $validacion->fecha_ultima_revision_manual->format('Y-m-d 00:00:00')
+                : null);
         $atributosVehiculo['fecha_caducidad_revision'] = $datosValidados['fecha_caducidad_revision']
             ?? AxisCloudService::normalizarFechaMysql(
                 $validacion->datos_oficiales['fecha_caducidad_revision']
@@ -2317,7 +2605,9 @@ class ValidacionDocumentosController extends Controller
                     ?? null,
             );
         $atributosVehiculo['lugar_revision'] = $datosValidados['lugar_revision'] ?? null;
-        $atributosVehiculo['cantidad_llaves_confirmadas'] = (int) ($datosValidados['cantidad_llaves_confirmadas'] ?? 0);
+        $atributosVehiculo['cantidad_llaves_confirmadas'] = $validacion->cantidad_llaves_confirmadas !== null
+            ? (int) $validacion->cantidad_llaves_confirmadas
+            : (int) ($datosValidados['cantidad_llaves_confirmadas'] ?? 0);
         if (in_array($atributosVehiculo['metodo_ingreso'], ['empresa', 'nuevos'], true)) {
             $atributosVehiculo['llaves_en_posesion'] = false;
             $atributosVehiculo['cantidad_llaves_fisicas'] = 0;
@@ -2333,6 +2623,10 @@ class ValidacionDocumentosController extends Controller
 
         if ($validacion->ruta_documento !== null) {
             $documentosVehiculo['ruta_matricula'] = $validacion->ruta_documento;
+        }
+
+        if ($validacion->ruta_revision !== null) {
+            $documentosVehiculo['ruta_revision'] = $validacion->ruta_revision;
         }
 
         if ($validacion->ruta_cuv !== null) {

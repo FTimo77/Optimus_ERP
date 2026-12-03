@@ -54,10 +54,10 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.documentos.nuevo.store');
     Route::patch('/vehiculos/{vehiculo}/precio-venta', [InventarioVehiculoController::class, 'actualizarPrecioVenta'])
         ->name('vehiculos.precio-venta.update');
-    Route::patch('/vehiculos/{vehiculo}/llaves/confirmadas', [InventarioVehiculoController::class, 'actualizarLlavesConfirmadas'])
-        ->name('vehiculos.llaves.confirmadas.update');
     Route::patch('/vehiculos/{vehiculo}/llaves/recibir', [InventarioVehiculoController::class, 'confirmarRecepcionLlaves'])
         ->name('vehiculos.llaves.recibir');
+    Route::post('/vehiculos/{vehiculo}/recepcion-documentacion-venta', [InventarioVehiculoController::class, 'confirmarRecepcionDocumentacionVenta'])
+        ->name('vehiculos.recepcion-documentacion-venta.store');
 
     // 2. MÓDULO DE COMPRAS / INGRESO (Para registrar adquisiciones)
     Route::get('/vehiculos/ingreso', [VehiculoIngresoController::class, 'create'])
@@ -71,6 +71,9 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/vehiculos/consultar-axis', [VehiculoIngresoController::class, 'consultarAxisCloud'])
         ->name('vehiculos.consultar.axis');
 
+    Route::post('/vehiculos/catalogos/rapido', [VehiculoIngresoController::class, 'crearCatalogoRapido'])
+        ->name('vehiculos.catalogos.rapido');
+
     Route::post('/vehiculos/escanear-matricula', [VehiculoIngresoController::class, 'escanearYCompararMatricula'])
         ->name('vehiculos.escanear.matricula');
 
@@ -82,6 +85,14 @@ Route::middleware(['auth'])->group(function () {
         ->name('validacion-documentos.documento');
     Route::get('/validacion-documentos/{validacion}/cuv', [ValidacionDocumentosController::class, 'cuv'])
         ->name('validacion-documentos.cuv');
+    Route::get('/validacion-documentos/{validacion}/revision', [ValidacionDocumentosController::class, 'descargarRevision'])
+        ->name('validacion-documentos.revision');
+    Route::post('/validacion-documentos/{validacion}/revision', [ValidacionDocumentosController::class, 'guardarRevision'])
+        ->name('validacion-documentos.revision.store');
+    Route::patch('/validacion-documentos/{validacion}/llaves', [ValidacionDocumentosController::class, 'actualizarLlaves'])
+        ->name('validacion-documentos.llaves.update');
+    Route::patch('/validacion-documentos/{validacion}/placa', [ValidacionDocumentosController::class, 'corregirPlaca'])
+        ->name('validacion-documentos.placa.update');
     Route::post('/validacion-documentos/{validacion}/escanear-cuv', [ValidacionDocumentosController::class, 'escanearYCompararCuv'])
         ->name('validacion-documentos.escanear.cuv');
     Route::post('/validacion-documentos/{validacion}/escanear-matricula', [ValidacionDocumentosController::class, 'escanearMatricula'])
@@ -146,6 +157,10 @@ Route::middleware(['auth'])->group(function () {
         ->name('mis-ventas.iniciar');
     Route::get('/mis-ventas/{venta}', [MisVentasController::class, 'show'])
         ->name('mis-ventas.show');
+    Route::get('/mis-ventas/{venta}/contrato-compra', [MisVentasController::class, 'descargarContratoCompra'])
+        ->name('mis-ventas.contrato-compra');
+    Route::post('/mis-ventas/{venta}/entrega-documentacion-fisica', [MisVentasController::class, 'registrarEntregaDocumentacionFisica'])
+        ->name('mis-ventas.entrega-documentacion-fisica');
     Route::patch('/mis-ventas/{venta}/fuente-venta', [MisVentasController::class, 'actualizarFuenteVenta'])
         ->name('mis-ventas.fuente-venta.update');
     Route::patch('/mis-ventas/{venta}/operacion', [MisVentasController::class, 'actualizarOperacion'])
