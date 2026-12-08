@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
@@ -21,6 +22,11 @@ class RolesAndPermissionsSeeder extends Seeder
         $permisos = [
             // Comercial / Inventario
             'ver inventario',
+            'ver inventario vehiculos',
+            'ver historico vehiculos',
+            'cambiar ubicacion patio',
+            'gestionar entrega recepcion patio',
+            'gestionar clientes',
             'vender vehiculo',
             'reservar vehiculo',
             'generar cotizaciones',
@@ -32,6 +38,25 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver multas',
             'ver precio de adquisicion',
             'ver pagos y comprobantes',
+
+            // Conductor / Logística de Retiro y Recepción Física
+            'ver conductor',
+            'gestionar traslados conductor',
+            'registrar recepcion conductor',
+
+            // Alistamiento / Preparación de Vehículos
+            'ver alistamiento',
+            'gestionar alistamiento',
+            'aprobar alistamiento',
+
+            // Compras / Repuestos y Faltantes
+            'ver compras',
+            'gestionar compras',
+
+            // Bodega / Inventario de Herramientas y Accesorios por Vehículo
+            'ver bodega',
+            'recibir herramientas bodega',
+            'gestionar inventario bodega',
         ];
 
         foreach ($permisos as $permiso) {
@@ -52,6 +77,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver inventario',
             'editar costo adquisicion',
             'ver precio de adquisicion',
+            'ver compras',
+            'gestionar compras',
         ]);
 
         // 3. Administración (Verifica papeles tras compra aprobada, custodia carpeta física y matrículas)
@@ -66,22 +93,55 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver pagos y comprobantes',
         ]);
 
-        // 4. Jefe de Alistamiento (Recibe el auto físico, lo repara y lo entrega al Jefe de Patio)
+        // 3.5 Conductor (Recoge vehículos, levanta fotos/checklist inicial, alerta a Compras y entrega a Alistamiento)
+        $conductor = Role::firstOrCreate(['name' => 'Conductor']);
+        $conductor->syncPermissions([
+            'ver conductor',
+            'gestionar traslados conductor',
+            'registrar recepcion conductor',
+        ]);
+
+        // 4. Alistamiento y Jefe de Alistamiento (Recibe el auto tras entrega del Conductor / validación, lo prepara y lo envía a Inventario)
+        $rolAlistamiento = Role::firstOrCreate(['name' => 'Alistamiento']);
+        $rolAlistamiento->syncPermissions([
+            'ver inventario',
+            'ver alistamiento',
+            'gestionar alistamiento',
+            'aprobar alistamiento',
+        ]);
+
         $alistamiento = Role::firstOrCreate(['name' => 'Jefe de Alistamiento']);
         $alistamiento->syncPermissions([
             'ver inventario',
+            'ver alistamiento',
+            'gestionar alistamiento',
+            'aprobar alistamiento',
         ]);
 
-        // 5. Bodega (Administra exclusivamente el almacén de repuestos e insumos)
+        // Estados operativos base requeridos por el flujo Conductor -> Alistamiento -> Inventario
+        EstadoVehiculo::firstOrCreate(['nombre' => 'Pendiente de Retiro']);
+        EstadoVehiculo::firstOrCreate(['nombre' => 'En Traslado Conductor']);
+        EstadoVehiculo::firstOrCreate(['nombre' => 'En Alistamiento']);
+        EstadoVehiculo::firstOrCreate(['nombre' => 'Disponible']);
+
+        // 5. Bodega (Administra el almacén de herramientas y accesorios vehiculares)
         $bodega = Role::firstOrCreate(['name' => 'Bodega']);
         $bodega->syncPermissions([
             'ver inventario',
+            'ver bodega',
+            'recibir herramientas bodega',
+            'gestionar inventario bodega',
         ]);
 
-        // 6. Jefe de Patio (Vendedor Senior: recibe autos listos, administra el patio y vende)
+        // 6. Jefe de Patio (Administra los vehículos en patio, transferencias, entregas-recepciones y ventas)
         $jefePatio = Role::firstOrCreate(['name' => 'Jefe de Patio']);
         $jefePatio->syncPermissions([
             'ver inventario',
+            'ver inventario vehiculos',
+            'ver historico vehiculos',
+            'cambiar ubicacion patio',
+            'gestionar entrega recepcion patio',
+            'gestionar clientes',
             'vender vehiculo',
             'reservar vehiculo',
             'generar cotizaciones',

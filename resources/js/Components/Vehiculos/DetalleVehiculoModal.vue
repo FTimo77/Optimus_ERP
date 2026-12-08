@@ -1,4 +1,6 @@
 <script setup>
+import DetalleCustodiaDocumentos from '@/Components/Vehiculos/DetalleCustodiaDocumentos.vue';
+import DetalleCustodiaHerramientas from '@/Components/Vehiculos/DetalleCustodiaHerramientas.vue';
 import DetalleExpedienteDocumental from '@/Components/Vehiculos/DetalleExpedienteDocumental.vue';
 import DetalleGestionLlaves from '@/Components/Vehiculos/DetalleGestionLlaves.vue';
 import DetalleInformacionGeneral from '@/Components/Vehiculos/DetalleInformacionGeneral.vue';
@@ -13,8 +15,8 @@ import {
     formatearMoneda,
     infoMetodoIngreso,
 } from '@/Composables/useInventarioVehiculos';
-import { router, usePage } from '@inertiajs/vue3';
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { router, useForm, usePage } from '@inertiajs/vue3';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 const props = defineProps({
     vehiculo: {
@@ -40,6 +42,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close']);
+const page = usePage();
 
 const rtvInfo = computed(() => estadoCaducidadRtv(props.vehiculo.fecha_caducidad_revision));
 const metodoIngresoInfo = computed(() => infoMetodoIngreso(props.vehiculo.metodo_ingreso));
@@ -54,19 +57,39 @@ const puedeTransferirPatio = computed(() => {
         return true;
     }
     const roles = page.props.auth?.roles || [];
-    return roles.includes('Vendedor') || roles.includes('Jefe de Patio') || roles.includes('Administrador');
+    const permisos = page.props.auth?.permissions || [];
+    return roles.includes('Jefe de Patio') || roles.includes('Administrador') || permisos.includes('cambiar ubicacion patio');
 });
 
-const page = usePage();
+const puedeGestionarCustodiaPatio = computed(() => {
+    return Boolean(
+        props.usuarioActual?.es_admin
+        || props.usuarioActual?.es_administrativo
+        || props.usuarioActual?.es_jefe_patio
+        || props.usuarioActual?.puede_gestionar_patio,
+    );
+});
+
+const esMetodoEmpresaONuevo = computed(() =>
+    ['nuevos', 'empresa'].includes(String(props.vehiculo.metodo_ingreso || '').trim().toLowerCase()),
+);
+
+const mostrarCustodiaDocumentos = computed(() =>
+    puedeGestionarCustodiaPatio.value
+    && (!props.vehiculo.venta_documentacion_fisica
+        || props.vehiculo.custodia_actual?.some((c) => c.estado === 'pendiente_recepcion')),
+);
+
+const mostrarRecepcionDocumentacionVenta = computed(() =>
+    (props.usuarioActual?.es_admin || props.usuarioActual?.es_administrativo)
+    && Boolean(props.vehiculo.venta_documentacion_fisica),
+);
+
 const iniciandoVenta = ref(false);
 const mostrarConfirmacionVenta = ref(false);
 const errorVenta = ref('');
 
-/**
- * Por ahora habilitado cuando el estado actual es 'En inventario'.
- * Preparado para migrarlo al estado 'Disponible' en una futura actualización.
- */
-const ESTADOS_HABILITADOS_PARA_VENTA = ['en inventario'];
+const ESTADOS_HABILITADOS_PARA_VENTA = ['en inventario', 'disponible'];
 
 const puedeUsarVentas = computed(() => {
     const roles = page.props.auth?.roles || [];
@@ -85,8 +108,31 @@ const estadoVehiculoNormalizado = computed(() =>
     String(props.vehiculo.estado?.nombre || '').trim().toLowerCase(),
 );
 
+const pendienteValidacionDocumentos = computed(() =>
+    Boolean(props.vehiculo.pendiente_validacion_documentos),
+);
+
+const matriculaCaducada = computed(() => Boolean(props.vehiculo.matricula_caducada));
+const matriculaAlertaInfo = computed(() => props.vehiculo.matricula_alerta_info || {});
+const formMatriculaPagada = useForm({
+    costo_matricula: '',
+    observacion: '',
+});
+
+const marcarMatriculaPagada = () => {
+    if (formMatriculaPagada.processing) return;
+
+    formMatriculaPagada.post(route('vehiculos.matricula.pagada', props.vehiculo.id_vehiculo), {
+        preserveScroll: true,
+        onSuccess: () => {
+            formMatriculaPagada.reset();
+        },
+    });
+};
+
 const puedeIniciarVenta = computed(() =>
     puedeUsarVentas.value
+    && !pendienteValidacionDocumentos.value
     && ESTADOS_HABILITADOS_PARA_VENTA.includes(estadoVehiculoNormalizado.value)
     && !iniciandoVenta.value,
 );
@@ -144,6 +190,209 @@ const iniciarProcesoVenta = () => {
     );
 };
 
+// =========================================================================
+// NAVEGACIÓN LATERAL (ESCRITORIO) Y HORIZONTAL (MÓVIL) + INTERSECTIONOBSERVER
+// =========================================================================
+const scrollContainer = ref(null);
+const mobileNavContainer = ref(null);
+const seccionActiva = ref('sec-info');
+let observer = null;
+
+const seccionesNavegacion = computed(() => {
+    const lista = [];
+
+    if (props.vehiculo.imagen_url) {
+        lista.push({
+            id: 'sec-foto',
+            titulo: 'Fotografía',
+            icono: '📷',
+            estado: 'ok',
+        });
+    }
+
+    lista.push({
+        id: 'sec-info',
+        titulo: 'Ficha Técnica',
+        icono: '📋',
+        estado: pendienteValidacionDocumentos.value || matriculaCaducada.value ? 'alerta' : 'ok',
+    });
+
+    if (puedeVerDatosFinancieros.value && props.vehiculo.cliente_vendedor) {
+        lista.push({
+            id: 'sec-vendedor',
+            titulo: 'Cliente Vendedor',
+            icono: '👤',
+            estado: 'ok',
+        });
+    }
+
+    lista.push({
+        id: 'sec-documentos',
+        titulo: 'Documentación',
+        icono: '📄',
+        estado: pendienteValidacionDocumentos.value
+            ? 'alerta'
+            : props.vehiculo.contrato_pendiente
+              ? 'pendiente'
+              : 'ok',
+    });
+
+    if (esMetodoEmpresaONuevo.value) {
+        lista.push({
+            id: 'sec-llaves',
+            titulo: 'Gestión de Llaves',
+            icono: '🔑',
+            estado: props.vehiculo.llaves_en_posesion ? 'ok' : 'pendiente',
+        });
+    }
+
+    lista.push({
+        id: 'sec-precio',
+        titulo: 'Precio de Venta',
+        icono: '💵',
+        estado: tienePreciosConfigurados.value ? 'ok' : 'pendiente',
+    });
+
+    if (puedeVerDatosFinancieros.value) {
+        lista.push({
+            id: 'sec-multas',
+            titulo: 'Multas / Tránsito',
+            icono: '🚦',
+            estado: Number(props.vehiculo.multas_pendientes_count || 0) > 0 ? 'alerta' : 'ok',
+        });
+    }
+
+    if (mostrarCustodiaDocumentos.value) {
+        const hayPendDocs = (props.vehiculo.custodia_actual || []).some((c) => c.estado === 'pendiente_recepcion');
+        lista.push({
+            id: 'sec-custodia-docs',
+            titulo: 'Entrega Docs/Llaves',
+            icono: '📑',
+            estado: hayPendDocs ? 'pendiente' : 'ok',
+        });
+    }
+
+    if (puedeGestionarCustodiaPatio.value) {
+        const estadoHerr = props.vehiculo.herramientas_bodega?.estado_resumen;
+        lista.push({
+            id: 'sec-custodia-herramientas',
+            titulo: 'Herramientas',
+            icono: '🧰',
+            estado:
+                estadoHerr === 'pendiente_recepcion'
+                    ? 'pendiente'
+                    : estadoHerr === 'recibido'
+                      ? 'ok'
+                      : 'neutro',
+        });
+    }
+
+    if (mostrarRecepcionDocumentacionVenta.value) {
+        const estVentaDoc = props.vehiculo.venta_documentacion_fisica?.estado;
+        lista.push({
+            id: 'sec-recepcion-venta',
+            titulo: 'Recepción Venta',
+            icono: '📂',
+            estado: estVentaDoc === 'recibido_administracion' ? 'ok' : 'pendiente',
+        });
+    }
+
+    if (puedeTransferirPatio.value) {
+        lista.push({
+            id: 'sec-transferencia',
+            titulo: 'Transferencia Patio',
+            icono: '🏢',
+            estado: 'neutro',
+        });
+    }
+
+    if (puedeVerDatosFinancieros.value) {
+        const saldoPend = Number(props.vehiculo.saldo_pendiente_pago || 0) > 0.009;
+        lista.push({
+            id: 'sec-pagos',
+            titulo: 'Pagos y Cuotas',
+            icono: '💳',
+            estado: props.vehiculo.credito_vencido ? 'alerta' : saldoPend ? 'pendiente' : 'ok',
+        });
+    }
+
+    return lista;
+});
+
+const colorPuntoEstado = (estado) => ({
+    ok: 'bg-emerald-500',
+    pendiente: 'bg-amber-500',
+    alerta: 'bg-red-500',
+    neutro: 'bg-gray-400',
+}[estado] || 'bg-gray-400');
+
+const centrarPillMovil = (idSeccion) => {
+    const contenedor = mobileNavContainer.value;
+    if (!contenedor) return;
+    const boton = contenedor.querySelector(`[data-nav-id="${idSeccion}"]`);
+    if (boton && typeof boton.scrollIntoView === 'function') {
+        boton.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+};
+
+const irASeccion = (idSeccion) => {
+    seccionActiva.value = idSeccion;
+    const contenedor = scrollContainer.value;
+    if (!contenedor) return;
+    const objetivo = contenedor.querySelector(`#${idSeccion}`);
+    if (objetivo) {
+        objetivo.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    centrarPillMovil(idSeccion);
+};
+
+const iniciarObserver = () => {
+    if (observer) {
+        observer.disconnect();
+        observer = null;
+    }
+
+    const root = scrollContainer.value;
+    if (!root || typeof IntersectionObserver === 'undefined') {
+        return;
+    }
+
+    observer = new IntersectionObserver(
+        (entries) => {
+            const visibles = entries
+                .filter((e) => e.isIntersecting)
+                .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+            if (visibles.length > 0 && visibles[0].target?.id) {
+                seccionActiva.value = visibles[0].target.id;
+                centrarPillMovil(visibles[0].target.id);
+            }
+        },
+        {
+            root,
+            rootMargin: '-10% 0px -65% 0px',
+            threshold: 0.05,
+        },
+    );
+
+    for (const sec of seccionesNavegacion.value) {
+        const el = root.querySelector(`#${sec.id}`);
+        if (el) {
+            observer.observe(el);
+        }
+    }
+};
+
+watch(
+    () => [props.vehiculo.id_vehiculo, seccionesNavegacion.value.map((s) => s.id).join(',')],
+    async () => {
+        if (seccionesNavegacion.value.length > 0) {
+            seccionActiva.value = seccionesNavegacion.value[0].id;
+        }
+        await nextTick();
+        iniciarObserver();
+    },
+);
+
 const manejarTecla = (e) => {
     if (e.key === 'Escape') {
         if (mostrarConfirmacionVenta.value) {
@@ -154,20 +403,34 @@ const manejarTecla = (e) => {
     }
 };
 
-onMounted(() => window.addEventListener('keydown', manejarTecla));
-onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
+onMounted(async () => {
+    window.addEventListener('keydown', manejarTecla);
+    if (seccionesNavegacion.value.length > 0) {
+        seccionActiva.value = seccionesNavegacion.value[0].id;
+    }
+    await nextTick();
+    iniciarObserver();
+});
+
+onUnmounted(() => {
+    window.removeEventListener('keydown', manejarTecla);
+    if (observer) {
+        observer.disconnect();
+        observer = null;
+    }
+});
 </script>
 
 <template>
     <div
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 backdrop-blur-xs sm:p-4"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 backdrop-blur-sm sm:p-4 lg:p-5"
         @click.self="emit('close')"
     >
-        <div class="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+        <div class="flex h-[94vh] max-h-[94vh] w-full max-w-full flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl sm:max-w-3xl lg:h-[90vh] lg:max-h-[90vh] lg:max-w-6xl">
             <!-- Cabecera fija -->
-            <div class="flex shrink-0 items-start justify-between gap-4 border-b-4 border-yellow-500 bg-gray-900 px-4 py-4 text-white sm:px-6 sm:py-5">
+            <div class="flex shrink-0 items-start justify-between gap-3 border-b-4 border-yellow-500 bg-gray-900 px-4 py-3.5 text-white sm:px-6 sm:py-4">
                 <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
                         <span class="rounded bg-yellow-500 px-2.5 py-0.5 font-mono text-xs font-extrabold uppercase text-black">
                             Placa {{ vehiculo.id_vehiculo }}
                         </span>
@@ -186,19 +449,19 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                                 v-if="vehiculo.multas_pendientes_count > 0 && vehiculo.multas_requieren_revision_manual && Number(vehiculo.multas_pendientes_total || 0) <= 0"
                                 class="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-gray-900"
                             >
-                                ⚠️ {{ vehiculo.multas_pendientes_count }} multa(s) · Revisión manual ($0.00)
+                                ⚠️ {{ vehiculo.multas_pendientes_count }} multa(s) · Rev. manual ($0.00)
                             </span>
                             <span
                                 v-else-if="vehiculo.multas_pendientes_count > 0"
                                 class="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold text-white"
                             >
-                                ⚠️ {{ vehiculo.multas_pendientes_count }} multa(s) pendiente(s) · {{ formatearMoneda(vehiculo.multas_pendientes_total) }}{{ vehiculo.multas_requieren_revision_manual ? ' · Rev. manual' : '' }}
+                                ⚠️ {{ vehiculo.multas_pendientes_count }} multa(s) · {{ formatearMoneda(vehiculo.multas_pendientes_total) }}
                             </span>
                             <span
                                 v-else
                                 class="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-emerald-100"
                             >
-                                ✅ Sin multas pendientes
+                                ✅ Sin multas
                             </span>
                         </template>
                         <span
@@ -217,14 +480,14 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                             v-if="vehiculo.contrato_pendiente"
                             class="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-gray-900"
                         >
-                            📄 Contrato pendiente de subir
+                            📄 Contrato pendiente
                         </span>
                     </div>
-                    <h3 class="mt-2 truncate text-xl font-extrabold sm:text-2xl">
+                    <h3 class="mt-1.5 truncate text-lg font-extrabold sm:text-2xl">
                         {{ vehiculo.marca?.nombre }} {{ vehiculo.modelo }}
                         <span class="font-normal text-yellow-400">({{ vehiculo.anio }})</span>
                     </h3>
-                    <p class="mt-0.5 text-xs text-gray-400">
+                    <p class="mt-0.5 text-[11px] text-gray-400">
                         Ingresado al sistema: {{ formatearFecha(vehiculo.created_at) }}
                     </p>
                 </div>
@@ -238,98 +501,239 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                 </button>
             </div>
 
-            <!-- Cuerpo modularizado por secciones con scroll interno -->
-            <div class="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+            <!-- Barra horizontal móvil / tablet (< lg) -->
+            <nav
+                ref="mobileNavContainer"
+                aria-label="Secciones del expediente"
+                class="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-gray-200 bg-gray-50 px-3 py-2 lg:hidden"
+            >
+                <button
+                    v-for="sec in seccionesNavegacion"
+                    :key="sec.id"
+                    type="button"
+                    :data-nav-id="sec.id"
+                    class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition"
+                    :class="
+                        seccionActiva === sec.id
+                            ? 'border-yellow-500 bg-gray-900 text-yellow-400 shadow-xs'
+                            : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100'
+                    "
+                    @click="irASeccion(sec.id)"
+                >
+                    <span class="h-2 w-2 shrink-0 rounded-full" :class="colorPuntoEstado(sec.estado)" />
+                    <span>{{ sec.icono }} {{ sec.titulo }}</span>
+                </button>
+            </nav>
+
+            <!-- Cuerpo 2 columnas en escritorio (lg+) -->
+            <div class="flex flex-1 flex-col overflow-hidden lg:flex-row">
+                <!-- Barra lateral fija de navegación (solo escritorio >= lg) -->
+                <aside
+                    aria-label="Índice del expediente"
+                    class="hidden w-64 shrink-0 flex-col overflow-y-auto border-r border-gray-200 bg-gray-50/95 p-3 lg:flex"
+                >
+                    <p class="px-2 pb-2 text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
+                        Secciones del Expediente
+                    </p>
+                    <ul class="space-y-1">
+                        <li v-for="(sec, index) in seccionesNavegacion" :key="sec.id">
+                            <button
+                                type="button"
+                                class="flex w-full items-center justify-between gap-2 rounded-r-lg border-l-4 px-2.5 py-2 text-left text-xs transition"
+                                :class="
+                                    seccionActiva === sec.id
+                                        ? 'border-yellow-500 bg-yellow-50/90 font-bold text-gray-900 shadow-xs'
+                                        : 'border-transparent text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                                "
+                                @click="irASeccion(sec.id)"
+                            >
+                                <span class="flex min-w-0 items-center gap-2 truncate">
+                                    <span class="text-[11px] text-gray-400">{{ index + 1 }}.</span>
+                                    <span class="truncate">{{ sec.icono }} {{ sec.titulo }}</span>
+                                </span>
+                                <span
+                                    class="h-2 w-2 shrink-0 rounded-full"
+                                    :class="colorPuntoEstado(sec.estado)"
+                                />
+                            </button>
+                        </li>
+                    </ul>
+                </aside>
+
+                <!-- Panel principal scrolleable -->
                 <div
-                    v-if="success"
-                    role="status"
-                    class="rounded-md border border-green-200 bg-green-50 p-3 text-xs font-semibold text-green-800"
+                    ref="scrollContainer"
+                    class="flex-1 space-y-5 overflow-y-auto scroll-smooth p-4 sm:p-6"
                 >
-                    {{ success }}
-                </div>
-
-                <div v-if="vehiculo.imagen_url" class="overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
-                    <img
-                        :src="vehiculo.imagen_url"
-                        :alt="`Imagen de ${vehiculo.marca?.nombre ?? ''} ${vehiculo.modelo}`"
-                        class="max-h-64 w-full object-contain"
-                    />
-                </div>
-
-                <DetalleInformacionGeneral
-                    :vehiculo="vehiculo"
-                    :puede-ver-datos-financieros="puedeVerDatosFinancieros"
-                    :puede-subir-contrato="puedeSubirContrato"
-                />
-
-                <!-- DATOS DEL CLIENTE VENDEDOR (SOLO ROLES CON PERMISO FINANCIERO / ADQUISICIÓN) -->
-                <section
-                    v-if="puedeVerDatosFinancieros && vehiculo.cliente_vendedor"
-                    class="overflow-hidden rounded-lg border border-indigo-200 bg-white"
-                >
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-3">
-                        <h4 class="text-sm font-bold uppercase tracking-wide text-indigo-950">
-                            Cliente Vendedor (Origen de Adquisición)
-                        </h4>
-                        <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-800">
-                            Tipo: {{ vehiculo.cliente_vendedor.tipo_cliente?.nombre || vehiculo.cliente_vendedor.tipo_cliente || 'Vendedor' }}
-                        </span>
+                    <div
+                        v-if="success"
+                        role="status"
+                        class="rounded-md border border-green-200 bg-green-50 p-3 text-xs font-semibold text-green-800"
+                    >
+                        {{ success }}
                     </div>
-                    <div class="grid grid-cols-1 gap-4 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
-                        <div>
-                            <span class="block text-xs font-semibold uppercase text-gray-500">Nombre completo</span>
-                            <span class="font-bold text-gray-900">{{ vehiculo.cliente_vendedor.nombre_completo }}</span>
-                        </div>
-                        <div>
-                            <span class="block text-xs font-semibold uppercase text-gray-500">Cédula / RUC</span>
-                            <span class="font-mono font-bold text-gray-900">{{ vehiculo.cliente_vendedor.cedula }}</span>
-                        </div>
-                        <div>
-                            <span class="block text-xs font-semibold uppercase text-gray-500">Teléfono</span>
-                            <span class="text-gray-800">{{ vehiculo.cliente_vendedor.telefono || 'No registrado' }}</span>
-                        </div>
-                        <div>
-                            <span class="block text-xs font-semibold uppercase text-gray-500">Dirección</span>
-                            <span class="text-gray-800">{{ vehiculo.cliente_vendedor.direccion || 'No registrada' }}</span>
+
+                    <!-- Alerta crítica: Validación de Documentos pendiente -->
+                    <div
+                        v-if="pendienteValidacionDocumentos"
+                        role="alert"
+                        class="rounded-lg border-2 border-red-400 bg-red-50 px-4 py-3 text-xs text-red-900 shadow-sm"
+                    >
+                        <p class="font-extrabold text-red-800">
+                            ⚠️ Pendiente aprobar filtros en Validación de Documentos — No habilitado para venta
+                        </p>
+                        <p class="mt-0.5 text-red-700">
+                            Este vehículo aún no ha aprobado todos los filtros documentales y legales. Debe aprobarse primero en el módulo de Validación de Documentos para habilitar su venta o reserva.
+                        </p>
+                    </div>
+
+                    <!-- Alerta crítica: Matrícula anual caducada según último dígito de placa -->
+                    <div
+                        v-if="matriculaCaducada"
+                        role="alert"
+                        class="rounded-lg border-2 border-red-400 bg-red-50 px-4 py-3 text-xs text-red-900 shadow-sm"
+                    >
+                        <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                            <div>
+                                <p class="font-extrabold text-red-800">
+                                    🚨 Matrícula caducada — Hay que pagar
+                                </p>
+                                <p class="mt-0.5 text-red-700">
+                                    {{ matriculaAlertaInfo.mensaje || `La matrícula del año ${matriculaAlertaInfo.anio_actual || ''} venció según el calendario oficial por último dígito de placa.` }}
+                                </p>
+                            </div>
+
+                            <form
+                                v-if="puedeVerDatosFinancieros"
+                                class="flex shrink-0 flex-wrap items-center gap-2"
+                                @submit.prevent="marcarMatriculaPagada"
+                            >
+                                <input
+                                    v-model="formMatriculaPagada.costo_matricula"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    placeholder="Costo $ (opc.)"
+                                    class="w-32 rounded-md border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-900 shadow-sm focus:border-emerald-500 focus:ring-emerald-500"
+                                />
+                                <button
+                                    type="submit"
+                                    :disabled="formMatriculaPagada.processing"
+                                    class="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
+                                >
+                                    {{ formMatriculaPagada.processing ? 'Guardando...' : '✓ Marcar matrícula pagada' }}
+                                </button>
+                            </form>
                         </div>
                     </div>
-                </section>
 
-                <DetalleExpedienteDocumental
-                    :vehiculo="vehiculo"
-                />
+                    <div
+                        v-if="vehiculo.imagen_url"
+                        id="sec-foto"
+                        class="scroll-mt-4 overflow-hidden rounded-lg border border-gray-200 bg-gray-50"
+                    >
+                        <img
+                            :src="vehiculo.imagen_url"
+                            :alt="`Imagen de ${vehiculo.marca?.nombre ?? ''} ${vehiculo.modelo}`"
+                            class="max-h-64 w-full object-contain"
+                        />
+                    </div>
 
-                <DetalleGestionLlaves
-                    v-if="['nuevos', 'empresa'].includes(String(vehiculo.metodo_ingreso || '').trim().toLowerCase())"
-                    :vehiculo="vehiculo"
-                />
+                    <div id="sec-info" class="scroll-mt-4">
+                        <DetalleInformacionGeneral
+                            :vehiculo="vehiculo"
+                            :puede-ver-datos-financieros="puedeVerDatosFinancieros"
+                            :puede-subir-contrato="puedeSubirContrato"
+                        />
+                    </div>
 
-                <DetallePrecioVenta
-                    :vehiculo="vehiculo"
-                    :es-admin="Boolean(usuarioActual?.es_admin)"
-                />
+                    <!-- DATOS DEL CLIENTE VENDEDOR -->
+                    <section
+                        v-if="puedeVerDatosFinancieros && vehiculo.cliente_vendedor"
+                        id="sec-vendedor"
+                        class="scroll-mt-4 overflow-hidden rounded-lg border border-indigo-200 bg-white"
+                    >
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-3">
+                            <h4 class="text-sm font-bold uppercase tracking-wide text-indigo-950">
+                                Cliente Vendedor (Origen de Adquisición)
+                            </h4>
+                            <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-800">
+                                Tipo: {{ vehiculo.cliente_vendedor.tipo_cliente?.nombre || vehiculo.cliente_vendedor.tipo_cliente || 'Vendedor' }}
+                            </span>
+                        </div>
+                        <div class="grid grid-cols-1 gap-4 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                            <div>
+                                <span class="block text-xs font-semibold uppercase text-gray-500">Nombre completo</span>
+                                <span class="font-bold text-gray-900">{{ vehiculo.cliente_vendedor.nombre_completo }}</span>
+                            </div>
+                            <div>
+                                <span class="block text-xs font-semibold uppercase text-gray-500">Cédula / RUC</span>
+                                <span class="font-mono font-bold text-gray-900">{{ vehiculo.cliente_vendedor.cedula }}</span>
+                            </div>
+                            <div>
+                                <span class="block text-xs font-semibold uppercase text-gray-500">Teléfono</span>
+                                <span class="text-gray-800">{{ vehiculo.cliente_vendedor.telefono || 'No registrado' }}</span>
+                            </div>
+                            <div>
+                                <span class="block text-xs font-semibold uppercase text-gray-500">Dirección</span>
+                                <span class="text-gray-800">{{ vehiculo.cliente_vendedor.direccion || 'No registrada' }}</span>
+                            </div>
+                        </div>
+                    </section>
 
-                <DetalleMultasVehiculo
-                    v-if="puedeVerDatosFinancieros"
-                    :vehiculo="vehiculo"
-                />
+                    <div id="sec-documentos" class="scroll-mt-4">
+                        <DetalleExpedienteDocumental :vehiculo="vehiculo" />
+                    </div>
 
-                <DetalleRecepcionDocumentacionVenta
-                    v-if="(usuarioActual?.es_admin || usuarioActual?.es_administrativo) && vehiculo.venta_documentacion_fisica"
-                    :vehiculo="vehiculo"
-                />
+                    <div v-if="esMetodoEmpresaONuevo" id="sec-llaves" class="scroll-mt-4">
+                        <DetalleGestionLlaves :vehiculo="vehiculo" />
+                    </div>
 
-                <DetalleTransferenciaPatio
-                    v-if="puedeTransferirPatio"
-                    :vehiculo="vehiculo"
-                    :patios="patios"
-                    :usuarios="usuarios"
-                />
+                    <div id="sec-precio" class="scroll-mt-4">
+                        <DetallePrecioVenta
+                            :vehiculo="vehiculo"
+                            :es-admin="Boolean(usuarioActual?.es_admin)"
+                        />
+                    </div>
 
-                <DetallePagosVehiculo
-                    v-if="puedeVerDatosFinancieros"
-                    :vehiculo="vehiculo"
-                />
+                    <div v-if="puedeVerDatosFinancieros" id="sec-multas" class="scroll-mt-4">
+                        <DetalleMultasVehiculo :vehiculo="vehiculo" />
+                    </div>
+
+                    <div v-if="mostrarCustodiaDocumentos" id="sec-custodia-docs" class="scroll-mt-4">
+                        <DetalleCustodiaDocumentos
+                            :vehiculo="vehiculo"
+                            :patios="patios"
+                            :usuarios="usuarios"
+                            :usuario-actual="usuarioActual"
+                        />
+                    </div>
+
+                    <div v-if="puedeGestionarCustodiaPatio" id="sec-custodia-herramientas" class="scroll-mt-4">
+                        <DetalleCustodiaHerramientas
+                            :vehiculo="vehiculo"
+                            :patios="patios"
+                            :usuarios="usuarios"
+                            :usuario-actual="usuarioActual"
+                        />
+                    </div>
+
+                    <div v-if="mostrarRecepcionDocumentacionVenta" id="sec-recepcion-venta" class="scroll-mt-4">
+                        <DetalleRecepcionDocumentacionVenta :vehiculo="vehiculo" />
+                    </div>
+
+                    <div v-if="puedeTransferirPatio" id="sec-transferencia" class="scroll-mt-4">
+                        <DetalleTransferenciaPatio
+                            :vehiculo="vehiculo"
+                            :patios="patios"
+                            :usuarios="usuarios"
+                        />
+                    </div>
+
+                    <div v-if="puedeVerDatosFinancieros" id="sec-pagos" class="scroll-mt-4">
+                        <DetallePagosVehiculo :vehiculo="vehiculo" />
+                    </div>
+                </div>
             </div>
 
             <!-- Pie fijo -->
@@ -353,13 +757,15 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                         v-if="puedeUsarVentas"
                         type="button"
                         :disabled="!puedeIniciarVenta"
-                        :title="puedeIniciarVenta
-                            ? 'Iniciar proceso de venta o reserva'
-                            : `Solo disponible cuando el estado del vehículo es «En Inventario» (actual: ${vehiculo.estado?.nombre || 'N/D'})`"
+                        :title="pendienteValidacionDocumentos
+                            ? 'Debe aprobar primero los filtros en Validación de Documentos'
+                            : puedeIniciarVenta
+                                ? 'Iniciar proceso de venta o reserva'
+                                : `Solo disponible cuando el estado del vehículo es «Disponible» o «En Inventario» (actual: ${vehiculo.estado?.nombre || 'N/D'})`"
                         class="rounded-md bg-yellow-500 px-5 py-2 text-sm font-bold text-black shadow-xs transition hover:bg-yellow-400 disabled:cursor-not-allowed disabled:opacity-40"
                         @click="solicitarConfirmacionVenta"
                     >
-                        Vender
+                        {{ pendienteValidacionDocumentos ? '🔒 Venta bloqueada (Validación pendiente)' : 'Vender' }}
                     </button>
                     <button
                         type="button"
@@ -381,29 +787,27 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
             <div
                 role="dialog"
                 aria-modal="true"
-                aria-labelledby="titulo-confirmar-venta"
                 class="w-full max-w-md overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl"
             >
-                <div class="border-b-2 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
-                    <h4 id="titulo-confirmar-venta" class="text-base font-extrabold text-yellow-400">
-                        ¿Confirmar venta?
-                    </h4>
-                </div>
-                <div class="space-y-2 px-5 py-4 text-sm text-gray-700">
-                    <p>
-                        Se iniciará el proceso comercial para el vehículo
-                        <strong class="text-gray-900">{{ vehiculo.marca?.nombre }} {{ vehiculo.modelo }} ({{ vehiculo.anio }})</strong>
-                        con placa <strong class="font-mono text-gray-900">{{ vehiculo.id_vehiculo }}</strong>.
+                <div class="border-b-4 border-yellow-500 bg-gray-900 px-5 py-4 text-white">
+                    <h4 class="text-base font-extrabold">Confirmar inicio de venta</h4>
+                    <p class="mt-0.5 text-xs text-gray-300">
+                        {{ vehiculo.marca?.nombre }} {{ vehiculo.modelo }} ({{ vehiculo.anio }}) · Placa {{ vehiculo.id_vehiculo }}
                     </p>
-                    <p class="text-xs text-gray-500">
-                        El vehículo cambiará a estado <strong>En proceso de venta</strong> y serás redirigido al módulo <strong>Mis Ventas</strong>.
+                </div>
+                <div class="space-y-2 p-5 text-sm text-gray-700">
+                    <p class="font-semibold text-gray-900">
+                        ¿Deseas abrir el proceso de venta o reserva para este vehículo?
+                    </p>
+                    <p class="text-xs text-gray-600">
+                        Se creará un registro asignado a tu usuario en <strong>Mis Ventas</strong> donde podrás registrar al cliente comprador, definir si es Reserva o Venta, solicitar descuentos y subir los comprobantes de pago.
                     </p>
                 </div>
                 <div class="flex items-center justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3">
                     <button
                         type="button"
                         :disabled="iniciandoVenta"
-                        class="rounded-md border border-gray-300 bg-white px-4 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                        class="rounded-md border border-gray-300 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
                         @click="mostrarConfirmacionVenta = false"
                     >
                         Cancelar
@@ -411,10 +815,10 @@ onUnmounted(() => window.removeEventListener('keydown', manejarTecla));
                     <button
                         type="button"
                         :disabled="iniciandoVenta"
-                        class="rounded-md bg-yellow-500 px-4 py-1.5 text-xs font-bold text-black shadow-xs transition hover:bg-yellow-400 disabled:opacity-50"
+                        class="rounded-md bg-yellow-500 px-4 py-2 text-xs font-bold text-black hover:bg-yellow-400 disabled:opacity-50"
                         @click="iniciarProcesoVenta"
                     >
-                        {{ iniciandoVenta ? 'Iniciando...' : 'Confirmar venta' }}
+                        {{ iniciandoVenta ? 'Iniciando...' : 'Sí, iniciar venta' }}
                     </button>
                 </div>
             </div>

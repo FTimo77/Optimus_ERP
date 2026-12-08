@@ -1,6 +1,10 @@
 <?php
 
 use App\Http\Controllers\AdminCatalogosController;
+use App\Http\Controllers\AlistamientoController;
+use App\Http\Controllers\BodegaController;
+use App\Http\Controllers\ComprasController;
+use App\Http\Controllers\ConductorController;
 use App\Http\Controllers\EstadisticasController;
 use App\Http\Controllers\InventarioVehiculoController;
 use App\Http\Controllers\MisVentasController;
@@ -14,6 +18,10 @@ use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
 Route::get('/', function () {
+    if (auth()->check()) {
+        return to_route('dashboard');
+    }
+
     return Inertia::render('Welcome', [
         'canLogin' => Route::has('login'),
         'canRegister' => Route::has('register'),
@@ -22,7 +30,33 @@ Route::get('/', function () {
     ]);
 });
 
-Route::get('/dashboard', function () {
+Route::get('/dashboard', function (\Illuminate\Http\Request $request) {
+    $usuario = $request->user();
+
+    if (
+        $usuario !== null && (
+            $usuario->hasAnyRole(['Administrador', 'Administracion', 'Contabilidad', 'Jefe de Patio'])
+            || $usuario->can('ver reportes financieros')
+        )
+    ) {
+        return to_route('estadisticas.index');
+    }
+
+    if ($usuario !== null) {
+        if ($usuario->hasRole('Conductor')) {
+            return to_route('conductor.index');
+        }
+        if ($usuario->hasAnyRole(['Alistamiento', 'Jefe de Alistamiento'])) {
+            return to_route('alistamiento.index');
+        }
+        if ($usuario->hasRole('Bodega') || $usuario->can('ver bodega')) {
+            return to_route('bodega.index');
+        }
+        if ($usuario->hasRole('Compras')) {
+            return to_route('compras.index');
+        }
+    }
+
     return Inertia::render('Dashboard');
 })->middleware(['auth', 'verified'])->name('dashboard');
 
@@ -38,6 +72,10 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.custodia.solicitar');
     Route::patch('/vehiculos/{vehiculo}/custodia/{custodia}/recibir', [InventarioVehiculoController::class, 'confirmarRecepcionCustodia'])
         ->name('vehiculos.custodia.recibir');
+    Route::post('/vehiculos/{vehiculo}/herramientas/solicitar', [InventarioVehiculoController::class, 'solicitarEntregaHerramientas'])
+        ->name('vehiculos.herramientas.solicitar');
+    Route::patch('/vehiculos/{vehiculo}/herramientas/{custodiaHerramienta}/recibir', [InventarioVehiculoController::class, 'confirmarRecepcionHerramientas'])
+        ->name('vehiculos.herramientas.recibir');
     Route::post('/vehiculos/{vehiculo}/transferencia-patio', [InventarioVehiculoController::class, 'transferirPatio'])
         ->name('vehiculos.transferencia.patio');
     Route::post('/vehiculos/{vehiculo}/pagos/abono', [InventarioVehiculoController::class, 'registrarAbonoPago'])
@@ -58,6 +96,12 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.llaves.recibir');
     Route::post('/vehiculos/{vehiculo}/recepcion-documentacion-venta', [InventarioVehiculoController::class, 'confirmarRecepcionDocumentacionVenta'])
         ->name('vehiculos.recepcion-documentacion-venta.store');
+    Route::post('/vehiculos/{vehiculo}/matricula-pagada', [InventarioVehiculoController::class, 'marcarMatriculaPagada'])
+        ->name('vehiculos.matricula.pagada');
+    Route::post('/vehiculos/{vehiculo}/matricula-actualizada', [InventarioVehiculoController::class, 'subirMatriculaActualizada'])
+        ->name('vehiculos.matricula-actualizada.store');
+    Route::get('/vehiculos/{vehiculo}/matricula-actualizada', [InventarioVehiculoController::class, 'descargarMatriculaActualizada'])
+        ->name('vehiculos.matricula-actualizada.descargar');
 
     // 2. MÓDULO DE COMPRAS / INGRESO (Para registrar adquisiciones)
     Route::get('/vehiculos/ingreso', [VehiculoIngresoController::class, 'create'])
@@ -91,6 +135,14 @@ Route::middleware(['auth'])->group(function () {
         ->name('validacion-documentos.revision.store');
     Route::patch('/validacion-documentos/{validacion}/llaves', [ValidacionDocumentosController::class, 'actualizarLlaves'])
         ->name('validacion-documentos.llaves.update');
+    Route::patch('/validacion-documentos/{validacion}/control-firmas', [ValidacionDocumentosController::class, 'guardarControlFirmas'])
+        ->name('validacion-documentos.control-firmas.update');
+    Route::patch('/validacion-documentos/{validacion}/tramites-opcionales/configurar', [ValidacionDocumentosController::class, 'configurarTramitesOpcionales'])
+        ->name('validacion-documentos.tramites-opcionales.configurar');
+    Route::post('/validacion-documentos/{validacion}/tramites-opcionales/saldar', [ValidacionDocumentosController::class, 'saldarTramiteOpcional'])
+        ->name('validacion-documentos.tramites-opcionales.saldar');
+    Route::get('/validacion-documentos/{validacion}/tramites-opcionales/{tipo}/comprobante', [ValidacionDocumentosController::class, 'descargarComprobanteTramiteOpcional'])
+        ->name('validacion-documentos.tramites-opcionales.comprobante');
     Route::patch('/validacion-documentos/{validacion}/placa', [ValidacionDocumentosController::class, 'corregirPlaca'])
         ->name('validacion-documentos.placa.update');
     Route::post('/validacion-documentos/{validacion}/escanear-cuv', [ValidacionDocumentosController::class, 'escanearYCompararCuv'])
@@ -99,6 +151,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('validacion-documentos.escanear.matricula');
     Route::post('/validacion-documentos/{validacion}/reenviar', [ValidacionDocumentosController::class, 'reenviar'])
         ->name('validacion-documentos.reenviar');
+    Route::post('/validacion-documentos/{validacion}/listo-para-retirar', [ValidacionDocumentosController::class, 'marcarListoParaRetirar'])
+        ->name('validacion-documentos.listo-para-retirar');
     Route::patch('/validacion-documentos/{validacion}', [ValidacionDocumentosController::class, 'decidir'])
         ->name('validacion-documentos.decidir');
     Route::get('/validacion-documentos/{validacion}/comprobante', [ValidacionDocumentosController::class, 'comprobante'])
@@ -149,6 +203,56 @@ Route::middleware(['auth'])->group(function () {
     // 4.2 ANÁLISIS Y ESTADÍSTICAS COMERCIALES Y FINANCIERAS
     Route::get('/estadisticas', [EstadisticasController::class, 'index'])
         ->name('estadisticas.index');
+
+    // 3.4 MÓDULO DE CONDUCTOR (Retiro, Recepción Física, Fotos y Entrega a Alistamiento)
+    Route::middleware(['role:Conductor|Administrador'])->group(function () {
+        Route::get('/conductor', [ConductorController::class, 'index'])
+            ->name('conductor.index');
+        Route::post('/conductor/{alistamiento}/planificar', [ConductorController::class, 'planificar'])
+            ->name('conductor.planificar');
+        Route::post('/conductor/{alistamiento}/recibir-y-entregar', [ConductorController::class, 'recibirYEntregar'])
+            ->name('conductor.recibir-y-entregar');
+    });
+
+    // 3.5 MÓDULO DE ALISTAMIENTO (Preparación Técnica y Envío a Inventario)
+    Route::middleware(['role:Alistamiento|Jefe de Alistamiento|Administrador'])->group(function () {
+        Route::get('/alistamiento', [AlistamientoController::class, 'index'])
+            ->name('alistamiento.index');
+        Route::post('/alistamiento/ordenes/{alistamiento}/retiro', [AlistamientoController::class, 'planificarRetiro'])
+            ->name('alistamiento.retiro.planificar');
+        Route::post('/alistamiento/ordenes/{alistamiento}/asignar-conductor', [AlistamientoController::class, 'asignarConductor'])
+            ->name('alistamiento.asignar-conductor');
+        Route::post('/alistamiento/ordenes/{alistamiento}/recepcion', [AlistamientoController::class, 'registrarRecepcion'])
+            ->name('alistamiento.recepcion.store');
+        Route::post('/alistamiento/{vehiculo}/guardar', [AlistamientoController::class, 'guardar'])
+            ->name('alistamiento.guardar');
+        Route::post('/alistamiento/{vehiculo}/finalizar', [AlistamientoController::class, 'finalizar'])
+            ->name('alistamiento.finalizar');
+    });
+
+    Route::get('/alistamiento/ordenes/{alistamiento}/fotos/{indice}', [AlistamientoController::class, 'verFotoRecepcion'])
+        ->middleware(['role:Conductor|Alistamiento|Jefe de Alistamiento|Compras|Administrador'])
+        ->name('alistamiento.fotos.ver');
+
+    // 3.6 MÓDULO DE COMPRAS (Alertas de Faltantes y Repuestos desde Alistamiento)
+    Route::middleware(['role:Compras|Administrador'])->group(function () {
+        Route::get('/compras', [ComprasController::class, 'index'])
+            ->name('compras.index');
+        Route::patch('/compras/{solicitud}/estado', [ComprasController::class, 'actualizarEstado'])
+            ->name('compras.estado.update');
+    });
+
+    // 3.7 MÓDULO DE BODEGA (Herramientas y Accesorios Vehiculares por Placa + Kardex)
+    Route::middleware(['role:Bodega|Administrador'])->group(function () {
+        Route::get('/bodega', [BodegaController::class, 'index'])
+            ->name('bodega.index');
+        Route::post('/bodega/solicitudes/{solicitud}/recibir', [BodegaController::class, 'recibirSolicitud'])
+            ->name('bodega.solicitudes.recibir');
+        Route::post('/bodega/elementos', [BodegaController::class, 'storeElemento'])
+            ->name('bodega.elementos.store');
+        Route::post('/bodega/elementos/{elemento}/despachar', [BodegaController::class, 'despacharElemento'])
+            ->name('bodega.elementos.despachar');
+    });
 
     // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Administrador)
     Route::get('/mis-ventas', [MisVentasController::class, 'index'])

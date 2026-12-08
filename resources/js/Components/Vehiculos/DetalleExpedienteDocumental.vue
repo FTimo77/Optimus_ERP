@@ -62,6 +62,36 @@ const subirForm = useForm({
     archivo: null,
 });
 
+const matriculaActualizadaInput = ref(null);
+const matriculaActualizadaForm = useForm({
+    archivo: null,
+});
+const mensajeMatriculaActualizada = ref('');
+
+const seleccionarMatriculaActualizada = (event) => {
+    matriculaActualizadaForm.archivo = event.target.files?.[0] || null;
+    matriculaActualizadaForm.clearErrors();
+    mensajeMatriculaActualizada.value = '';
+};
+
+const subirMatriculaActualizada = () => {
+    if (!matriculaActualizadaForm.archivo || matriculaActualizadaForm.processing) {
+        return;
+    }
+
+    matriculaActualizadaForm.post(route('vehiculos.matricula-actualizada.store', props.vehiculo.id_vehiculo), {
+        preserveScroll: true,
+        forceFormData: true,
+        onSuccess: () => {
+            matriculaActualizadaForm.reset();
+            if (matriculaActualizadaInput.value) {
+                matriculaActualizadaInput.value.value = '';
+            }
+            mensajeMatriculaActualizada.value = 'Matrícula actualizada guardada correctamente en almacenamiento privado.';
+        },
+    });
+};
+
 const seleccionarArchivo = (clave, event) => {
     archivosSeleccionados[clave] = event.target.files?.[0] || null;
     errorPorTipo[clave] = '';
@@ -334,6 +364,84 @@ const documentosFaltantesSubibles = computed(() => {
                         </form>
                     </div>
                 </div>
+            </div>
+
+            <!-- SLOT OPCIONAL: MATRÍCULA ACTUALIZADA (GENERADA) — CUANDO ES PROPIO O SE SALDÓ GENERAR MATRÍCULA -->
+            <div
+                v-if="vehiculo.habilita_matricula_actualizada"
+                class="mt-4 rounded-lg border p-4"
+                :class="vehiculo.tiene_matricula_actualizada ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/70'"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <p class="text-sm font-bold text-gray-900">
+                            🪪 Matrícula Actualizada (Generada)
+                            <span class="ml-1 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                Opcional
+                            </span>
+                        </p>
+                        <p class="mt-0.5 text-xs text-gray-500">
+                            Sube el PDF o imagen de la nueva matrícula emitida a nombre del concesionario (almacenamiento privado; no genera alerta si aún no se carga).
+                        </p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span
+                            v-if="vehiculo.tiene_matricula_actualizada"
+                            class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
+                        >
+                            ✓ Cargada
+                        </span>
+                        <a
+                            v-if="vehiculo.matricula_actualizada_ver_url"
+                            :href="vehiculo.matricula_actualizada_ver_url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                        >
+                            Ver
+                        </a>
+                        <a
+                            v-if="vehiculo.matricula_actualizada_descargar_url"
+                            :href="vehiculo.matricula_actualizada_descargar_url"
+                            class="rounded-md bg-gray-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-gray-800"
+                        >
+                            Descargar
+                        </a>
+                    </div>
+                </div>
+
+                <form
+                    class="mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center"
+                    @submit.prevent="subirMatriculaActualizada"
+                >
+                    <input
+                        ref="matriculaActualizadaInput"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,.pdf"
+                        class="block flex-1 text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-gray-700"
+                        @change="seleccionarMatriculaActualizada"
+                    />
+                    <button
+                        type="submit"
+                        :disabled="matriculaActualizadaForm.processing || !matriculaActualizadaForm.archivo"
+                        class="shrink-0 rounded-md bg-emerald-700 px-4 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                        {{
+                            matriculaActualizadaForm.processing
+                                ? 'Subiendo...'
+                                : vehiculo.tiene_matricula_actualizada
+                                  ? 'Reemplazar matrícula'
+                                  : 'Subir Matrícula Actualizada'
+                        }}
+                    </button>
+                </form>
+
+                <p v-if="mensajeMatriculaActualizada" class="mt-2 text-xs font-semibold text-emerald-700">
+                    ✅ {{ mensajeMatriculaActualizada }}
+                </p>
+                <p v-if="matriculaActualizadaForm.errors.archivo" class="mt-2 text-xs font-semibold text-red-600">
+                    {{ matriculaActualizadaForm.errors.archivo }}
+                </p>
             </div>
         </div>
     </section>

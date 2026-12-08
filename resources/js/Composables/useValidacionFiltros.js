@@ -10,7 +10,16 @@ const normalizarTexto = (texto) =>
 
 export const estadoVisualExpediente = (validacion) => {
     if (
+        validacion.estado_revision === 'aprobada' &&
+        Array.isArray(validacion.puntos_pendientes) &&
+        validacion.puntos_pendientes.length > 0
+    ) {
+        return 'aprobada_con_pendientes';
+    }
+
+    if (
         validacion.categoria_ingreso !== 'empresa' &&
+        validacion.categoria_ingreso !== 'nuevos' &&
         validacion.estado_revision === 'aprobada' &&
         !validacion.tiene_contrato
     ) {

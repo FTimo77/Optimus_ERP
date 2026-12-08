@@ -2,7 +2,7 @@
 import { fechaTexto } from '@/Composables/useValidacionDocumentoHelpers';
 import { useForm, usePage } from '@inertiajs/vue3';
 import axios from 'axios';
-import { computed, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const props = defineProps({
     validacion: {
@@ -12,6 +12,10 @@ const props = defineProps({
     tiposContrato: {
         type: Array,
         default: () => [],
+    },
+    numeroBloque: {
+        type: [Number, String],
+        default: null,
     },
 });
 
@@ -143,23 +147,81 @@ const reenviar = () => {
         preserveScroll: true,
     });
 };
+
+// Sticky inferior inteligente con IntersectionObserver sobre el centinela
+const esBarraSticky = computed(
+    () => props.validacion.estado_revision === 'pendiente' && puedeAprobarORechazar.value,
+);
+const sentinelBottom = ref(null);
+const estaFlotando = ref(false);
+let observerSentinel = null;
+
+const configurarObserverSentinel = async () => {
+    if (observerSentinel) {
+        observerSentinel.disconnect();
+        observerSentinel = null;
+    }
+
+    await nextTick();
+
+    if (!esBarraSticky.value || !sentinelBottom.value) {
+        estaFlotando.value = false;
+        return;
+    }
+
+    if (typeof window === 'undefined' || !('IntersectionObserver' in window)) {
+        estaFlotando.value = false;
+        return;
+    }
+
+    observerSentinel = new IntersectionObserver(
+        (entries) => {
+            const entry = entries[0];
+            if (!entry) {
+                return;
+            }
+            // Flota únicamente cuando el centinela todavía está por debajo del viewport
+            estaFlotando.value = !entry.isIntersecting && entry.boundingClientRect.top > 0;
+        },
+        { threshold: 0 },
+    );
+
+    observerSentinel.observe(sentinelBottom.value);
+};
+
+onMounted(() => {
+    configurarObserverSentinel();
+});
+
+onBeforeUnmount(() => {
+    if (observerSentinel) {
+        observerSentinel.disconnect();
+        observerSentinel = null;
+    }
+});
+
+watch(esBarraSticky, () => {
+    configurarObserverSentinel();
+});
 </script>
 
 <template>
-    <section class="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-        <h3 class="text-sm font-semibold text-gray-900">Decisión humana</h3>
-
+    <!-- BLOQUE PREVIO EN FLUJO NORMAL: CUV / MOTIVO RECHAZO ANTERIOR (CUANDO APLICA EN MODO PENDIENTE) -->
+    <section
+        v-if="esBarraSticky && ((!esEmpresa) || validacion.comentario_revision)"
+        class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
+    >
         <div
-            v-if="validacion.estado_revision === 'pendiente' && validacion.comentario_revision"
-            class="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900"
+            v-if="validacion.comentario_revision"
+            class="mb-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900"
         >
             <p class="font-semibold">Motivo del rechazo anterior</p>
             <p class="mt-1 whitespace-pre-wrap">{{ validacion.comentario_revision }}</p>
         </div>
 
-        <div v-if="validacion.estado_revision === 'pendiente'" class="mt-4 space-y-4">
+        <div v-if="!esEmpresa" class="space-y-4">
             <!-- Subida y análisis de CUV (no aplica para Empresa) -->
-            <div v-if="puedeAprobarORechazar && !esEmpresa">
+            <div>
                 <label for="documento-cuv" class="block text-sm font-medium text-gray-700">
                     Certificado Único Vehicular (CUV) (opcional)
                 </label>
@@ -421,22 +483,48 @@ const reenviar = () => {
                     </table>
                 </div>
             </div>
+        </div>
+    </section>
 
-            <!-- Controles de Aprobación/Rechazo: EXCLUSIVO ADMINISTRACIÓN -->
-            <template v-if="puedeAprobarORechazar">
-                <div>
-                    <label for="tipo-contrato-decision" class="block text-sm font-semibold text-gray-800">
-                        Tipo de Contrato *
+    <!-- BARRA DE APROBACIÓN / RECHAZO: STICKY INFERIOR INTELIGENTE CUANDO ESTÁ PENDIENTE -->
+    <section
+        v-if="esBarraSticky"
+        id="sec-aprobacion"
+        class="sticky bottom-0 z-30 scroll-mt-6 p-4 transition-all duration-200 sm:p-5"
+        :class="
+            estaFlotando
+                ? 'rounded-t-xl border-x border-t border-gray-200 bg-white/95 shadow-[0_-8px_20px_-6px_rgba(0,0,0,0.12)] backdrop-blur-md'
+                : 'rounded-xl border border-gray-200 bg-white shadow-sm'
+        "
+    >
+        <div class="space-y-3">
+            <!-- Cabecera + Tipo de contrato -->
+            <div class="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
+                <div class="flex items-center gap-2">
+                    <span
+                        v-if="numeroBloque !== null"
+                        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-900 text-xs font-extrabold text-yellow-400"
+                    >
+                        {{ numeroBloque }}
+                    </span>
+                    <h3 class="text-sm font-bold text-gray-900">
+                        {{ esEmpresa ? 'Aprobación del Expediente' : 'Decisión humana' }}
+                    </h3>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <label for="tipo-contrato-decision" class="text-xs font-semibold text-gray-600">
+                        Contrato *:
                     </label>
                     <div
                         v-if="esEmpresa"
-                        class="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-sm text-indigo-950 sm:max-w-md"
+                        class="inline-flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs text-indigo-950"
                     >
                         <span class="font-bold">
                             {{ tipoContratoCompraVenta?.nombre || validacion.tipo_contrato_nombre || 'Contrato de compra y venta' }}
                         </span>
-                        <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
-                            Asignado automáticamente (Empresa)
+                        <span class="hidden rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800 sm:inline">
+                            Empresa
                         </span>
                     </div>
                     <select
@@ -444,7 +532,7 @@ const reenviar = () => {
                         id="tipo-contrato-decision"
                         v-model="form.id_tipo_contrato"
                         required
-                        class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:max-w-md"
+                        class="rounded-md border-gray-300 py-1.5 pl-2.5 pr-8 text-xs font-medium shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
                         @change="errorTipoContratoLocal = ''"
                     >
                         <option value="" disabled>Seleccione el tipo de contrato...</option>
@@ -456,52 +544,56 @@ const reenviar = () => {
                             {{ tipo.nombre }}{{ tipo.requiere_documento ? '' : ' (No requiere documento)' }}
                         </option>
                     </select>
-                    <p
-                        v-if="errorTipoContratoLocal || form.errors.id_tipo_contrato"
-                        role="alert"
-                        class="mt-1 text-xs font-medium text-red-600"
-                    >
-                        {{ errorTipoContratoLocal || form.errors.id_tipo_contrato }}
-                    </p>
                 </div>
+            </div>
 
-                <div>
-                    <label for="comentario-revision" class="block text-sm font-medium text-gray-700">
+            <p
+                v-if="errorTipoContratoLocal || form.errors.id_tipo_contrato"
+                role="alert"
+                class="text-xs font-medium text-red-600"
+            >
+                {{ errorTipoContratoLocal || form.errors.id_tipo_contrato }}
+            </p>
+
+            <div
+                v-if="Object.keys(form.errors).length"
+                role="alert"
+                class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+            >
+                <p v-for="(error, campo) in form.errors" :key="campo">
+                    {{ error }}
+                </p>
+            </div>
+
+            <div
+                v-if="tieneDiscrepanciaPlaca"
+                class="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
+                role="alert"
+            >
+                Aprobación bloqueada: {{ validacion.placa_discrepancia?.mensaje }}
+            </div>
+
+            <!-- Textarea de observación + Botones de Aprobar / Rechazar -->
+            <div class="flex flex-col gap-3 md:flex-row md:items-end">
+                <div class="flex-1">
+                    <label for="comentario-revision" class="sr-only">
                         Comentario (opcional)
                     </label>
                     <textarea
                         id="comentario-revision"
                         v-model="form.comentario_revision"
-                        rows="3"
+                        :rows="estaFlotando ? 1 : 2"
                         maxlength="2000"
-                        class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
-                        placeholder="Agrega una observación para el expediente..."
+                        class="block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
+                        placeholder="Observación de revisión (opcional)..."
                     />
                 </div>
 
-                <div
-                    v-if="Object.keys(form.errors).length"
-                    role="alert"
-                    class="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
-                >
-                    <p v-for="(error, campo) in form.errors" :key="campo">
-                        {{ error }}
-                    </p>
-                </div>
-
-                <div
-                    v-if="tieneDiscrepanciaPlaca"
-                    class="rounded-md border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-800"
-                    role="alert"
-                >
-                    Aprobación bloqueada: {{ validacion.placa_discrepancia?.mensaje }}
-                </div>
-
-                <div class="flex flex-col gap-3 sm:flex-row">
+                <div class="flex shrink-0 flex-col gap-2 sm:flex-row">
                     <button
                         type="button"
                         :disabled="form.processing || !form.id_tipo_contrato || tieneDiscrepanciaPlaca"
-                        class="rounded-md bg-green-700 px-5 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="rounded-md bg-green-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('aprobada')"
                     >
                         Aprobar documento
@@ -509,23 +601,45 @@ const reenviar = () => {
                     <button
                         type="button"
                         :disabled="form.processing || !form.id_tipo_contrato"
-                        class="rounded-md bg-red-700 px-5 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="rounded-md bg-red-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('rechazada')"
                     >
                         Rechazar documento
                     </button>
                 </div>
-            </template>
-
-            <div
-                v-else
-                class="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
-            >
-                <p class="font-semibold">Acción restringida a Administración</p>
-                <p class="mt-1 text-xs text-amber-800">
-                    Este expediente se encuentra pendiente de revisión. Únicamente los usuarios con rol de <strong>Administración</strong> pueden aprobar o rechazar documentos.
-                </p>
             </div>
+        </div>
+    </section>
+
+    <!-- CENTINELA PARA DETECTAR EL FONDO Y MIMETIZAR LA BARRA -->
+    <div v-if="esBarraSticky" ref="sentinelBottom" class="h-1" aria-hidden="true" />
+
+    <!-- ESTADOS NO-STICKY (YA APROBADO / PENDIENTE COMPROBANTE / RECHAZADO / SIN PERMISO DE DECISIÓN) -->
+    <section
+        v-else
+        id="sec-aprobacion"
+        class="scroll-mt-6 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
+    >
+        <div class="flex items-center gap-2">
+            <span
+                v-if="numeroBloque !== null"
+                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-900 text-xs font-extrabold text-yellow-400"
+            >
+                {{ numeroBloque }}
+            </span>
+            <h3 class="text-sm font-bold text-gray-900">
+                {{ esEmpresa ? 'Aprobación del Expediente' : 'Decisión humana' }}
+            </h3>
+        </div>
+
+        <div
+            v-if="validacion.estado_revision === 'pendiente'"
+            class="mt-4 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+        >
+            <p class="font-semibold">Acción restringida a Administración</p>
+            <p class="mt-1 text-xs text-amber-800">
+                Este expediente se encuentra pendiente de revisión. Únicamente los usuarios con rol de <strong>Administración</strong> pueden aprobar o rechazar documentos.
+            </p>
         </div>
 
         <div

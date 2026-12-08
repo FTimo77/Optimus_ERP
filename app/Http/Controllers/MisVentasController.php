@@ -17,6 +17,7 @@ use App\Models\Tipo_movimiento;
 use App\Models\Tipo_transaccion as TipoTransaccion;
 use App\Models\Transacciones_caja as TransaccionCaja;
 use App\Models\User;
+use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
 use App\Services\ConstanciaVentaGeneratorService;
@@ -51,6 +52,7 @@ class MisVentasController extends Controller
      */
     public const ESTADOS_HABILITADOS_VENTA = [
         'en inventario',
+        'disponible',
     ];
 
     /**
@@ -214,7 +216,18 @@ class MisVentasController extends Controller
 
             if (! in_array($nombreEstadoActual, self::ESTADOS_HABILITADOS_VENTA, true)) {
                 throw ValidationException::withMessages([
-                    'vehiculo' => 'Este vehículo no se encuentra en estado «En Inventario» para iniciar la venta.',
+                    'vehiculo' => 'Este vehículo no se encuentra en estado «Disponible» o «En Inventario» para iniciar la venta.',
+                ]);
+            }
+
+            $validacionReciente = ValidacionDocumento::query()
+                ->where('placa', $vehiculoBloqueado->id_vehiculo)
+                ->orderByDesc('id')
+                ->first();
+
+            if ($validacionReciente !== null && $validacionReciente->estado_revision !== 'aprobada') {
+                throw ValidationException::withMessages([
+                    'vehiculo' => 'No se puede iniciar la venta ni reservar: el vehículo aún tiene filtros pendientes de aprobación en Validación de Documentos.',
                 ]);
             }
 

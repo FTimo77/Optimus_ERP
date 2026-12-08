@@ -30,6 +30,7 @@ $estadosVendido = [
 $tiposContratoSinArchivo = [
     'Firma directa',
     'Propietario Optimus',
+    'Propio',
 ];
 
 $umbralMultasMedia = 0.0;
@@ -56,6 +57,35 @@ return [
         'dias_rtv_por_vencer_baja' => $diasRtvPorVencerBaja,
     ],
 
+    // Calendario oficial de matriculación vehicular de Ecuador (último dígito de placa => mes límite)
+    'calendario_matriculacion_placa' => [
+        1 => 2,  // Febrero
+        2 => 3,  // Marzo
+        3 => 4,  // Abril
+        4 => 5,  // Mayo
+        5 => 6,  // Junio
+        6 => 7,  // Julio
+        7 => 8,  // Agosto
+        8 => 9,  // Septiembre
+        9 => 10, // Octubre
+        0 => 11, // Noviembre
+    ],
+
+    'meses_nombres' => [
+        1 => 'Enero',
+        2 => 'Febrero',
+        3 => 'Marzo',
+        4 => 'Abril',
+        5 => 'Mayo',
+        6 => 'Junio',
+        7 => 'Julio',
+        8 => 'Agosto',
+        9 => 'Septiembre',
+        10 => 'Octubre',
+        11 => 'Noviembre',
+        12 => 'Diciembre',
+    ],
+
     // Reglas por nivel de severidad (fácilmente extensibles con nuevas condiciones)
     'reglas' => [
         /*
@@ -66,6 +96,8 @@ return [
         | Puedes agregar aquí futuras reglas (ej. denuncia_fiscalia, discrepancias_criticas).
         */
         'alto' => [
+            'pendiente_validacion_documentos' => true,
+            'matricula_caducada' => true,
             'proceso_venta_sin_contrato' => true,
             'vendido_sin_contrato' => true,
             // 'denuncia_fiscalia' => false,

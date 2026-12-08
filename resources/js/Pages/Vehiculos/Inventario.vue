@@ -464,12 +464,42 @@ const cerrarDetalles = () => {
                                         </template>
                                     </td>
                                     <td class="max-w-[210px] px-2 py-1.5">
-                                        <div v-if="documentosFaltantes(auto).length === 0">
-                                            <span class="inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-[10px] font-semibold leading-tight text-green-700">
-                                                ✅ Completo
+                                        <div class="flex flex-wrap gap-0.5">
+                                            <span
+                                                v-if="auto.pendiente_validacion_documentos"
+                                                title="Pendiente aprobar filtros en Validación de Documentos — No habilitado para venta"
+                                                class="inline-flex items-center whitespace-nowrap rounded-full border border-red-400 bg-red-600 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-white"
+                                            >
+                                                ⚠️ Pend. Validación (No vendible)
                                             </span>
-                                        </div>
-                                        <div v-else class="flex flex-wrap gap-0.5">
+                                            <span
+                                                v-if="auto.matricula_caducada"
+                                                :title="auto.matricula_alerta_info?.mensaje || 'Matrícula caducada — Hay que pagar'"
+                                                class="inline-flex items-center whitespace-nowrap rounded-full border border-red-400 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-red-900"
+                                            >
+                                                🚨 Matrícula caducada — Hay que pagar
+                                            </span>
+                                            <span
+                                                v-if="(usuarioActual?.es_admin || usuarioActual?.es_administrativo || usuarioActual?.es_jefe_patio || usuarioActual?.puede_gestionar_patio) && auto.custodia_actual?.some((c) => c.estado === 'pendiente_recepcion')"
+                                                title="Hay documentos físicos entregados por Conductor pendientes de recibir"
+                                                class="inline-flex items-center whitespace-nowrap rounded-full border border-violet-300 bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-violet-900"
+                                            >
+                                                📄 Recibir docs Conductor
+                                            </span>
+                                            <span
+                                                v-if="(usuarioActual?.es_admin || usuarioActual?.es_administrativo || usuarioActual?.es_jefe_patio || usuarioActual?.puede_gestionar_patio) && auto.herramientas_bodega?.estado_resumen === 'pendiente_recepcion'"
+                                                title="Herramientas desde Bodega pendientes de confirmar recepción en Patio"
+                                                class="inline-flex items-center whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-amber-900"
+                                            >
+                                                🧰 Recibir herramientas
+                                            </span>
+                                            <span
+                                                v-else-if="(usuarioActual?.es_admin || usuarioActual?.es_administrativo || usuarioActual?.es_jefe_patio || usuarioActual?.puede_gestionar_patio) && auto.herramientas_bodega?.estado_resumen === 'sin_solicitar'"
+                                                :title="`${auto.herramientas_bodega.en_bodega_count} herramienta(s) en custodia de Bodega para esta placa`"
+                                                class="inline-flex items-center whitespace-nowrap rounded-full border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-sky-900"
+                                            >
+                                                📦 Herram. en Bodega ({{ auto.herramientas_bodega.en_bodega_count }})
+                                            </span>
                                             <span
                                                 v-for="faltante in documentosFaltantes(auto)"
                                                 :key="faltante.texto"
@@ -479,6 +509,12 @@ const cerrarDetalles = () => {
                                                     : 'border-amber-300 bg-amber-100 text-amber-900'"
                                             >
                                                 {{ faltante.texto }}
+                                            </span>
+                                            <span
+                                                v-if="!auto.pendiente_validacion_documentos && !auto.matricula_caducada && !documentosFaltantes(auto).length && !(auto.custodia_actual?.some((c) => c.estado === 'pendiente_recepcion'))"
+                                                class="inline-flex items-center whitespace-nowrap rounded-full border border-green-300 bg-green-100 px-1.5 py-0.5 text-[10px] font-bold leading-tight text-green-800"
+                                            >
+                                                ✓ Al día
                                             </span>
                                         </div>
                                     </td>

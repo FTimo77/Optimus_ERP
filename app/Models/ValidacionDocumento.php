@@ -17,9 +17,30 @@ class ValidacionDocumento extends Model
         'ruta_revision',
         'fecha_ultima_revision_manual',
         'cantidad_llaves_confirmadas',
+        'lugar_retiro',
+        'usuario_conductor_id',
+        'usuario_alistamiento_id',
         'ruta_comprobante_pago',
         'ruta_cedula_cliente',
         'ruta_contrato_generado',
+        'firma_nosotros',
+        'firma_proveedor',
+        'contrato_en_oficina',
+        'observacion_firmas',
+        'firmas_actualizado_por',
+        'firmas_actualizado_en',
+        'listo_retiro_confirmado_por',
+        'listo_retiro_confirmado_en',
+        'requiere_transferencia_dominio',
+        'transferencia_dominio_saldada',
+        'monto_transferencia_dominio',
+        'ruta_comprobante_transferencia_dominio',
+        'transferencia_dominio_saldada_en',
+        'requiere_generar_matricula',
+        'generar_matricula_saldada',
+        'monto_generar_matricula',
+        'ruta_comprobante_generar_matricula',
+        'generar_matricula_saldada_en',
         'mime_type',
         'datos_documento',
         'datos_oficiales',
@@ -55,6 +76,19 @@ class ValidacionDocumento extends Model
             'cantidad_llaves_confirmadas' => 'integer',
             'fecha_ultima_revision_manual' => 'date:Y-m-d',
             'revisado_en' => 'datetime',
+            'firma_nosotros' => 'boolean',
+            'firma_proveedor' => 'boolean',
+            'contrato_en_oficina' => 'boolean',
+            'firmas_actualizado_en' => 'datetime',
+            'listo_retiro_confirmado_en' => 'datetime',
+            'requiere_transferencia_dominio' => 'boolean',
+            'transferencia_dominio_saldada' => 'boolean',
+            'monto_transferencia_dominio' => 'decimal:2',
+            'transferencia_dominio_saldada_en' => 'datetime',
+            'requiere_generar_matricula' => 'boolean',
+            'generar_matricula_saldada' => 'boolean',
+            'monto_generar_matricula' => 'decimal:2',
+            'generar_matricula_saldada_en' => 'datetime',
         ];
     }
 
@@ -66,6 +100,21 @@ class ValidacionDocumento extends Model
     public function revisor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'revisado_por');
+    }
+
+    public function usuarioConductor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'usuario_conductor_id');
+    }
+
+    public function usuarioAlistamiento(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'usuario_alistamiento_id');
+    }
+
+    public function alistamiento(): HasOne
+    {
+        return $this->hasOne(AlistamientoVehiculo::class, 'validacion_documento_id');
     }
 
     public function credito(): HasOne
@@ -81,5 +130,124 @@ class ValidacionDocumento extends Model
     public function tipoContrato(): BelongsTo
     {
         return $this->belongsTo(TipoContrato::class, 'id_tipo_contrato', 'id_tipo_contrato');
+    }
+
+    public function firmasActualizador(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'firmas_actualizado_por');
+    }
+
+    public function listoRetiroConfirmador(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'listo_retiro_confirmado_por');
+    }
+
+    /**
+     * Evalúa todos los puntos aplicables al expediente y devuelve los que aún están pendientes.
+     *
+     * @return list<string>
+     */
+    public function getPuntosPendientesAttribute(): array
+    {
+        if ($this->estado_revision === 'registrada') {
+            return [];
+        }
+
+        $categoria = $this->categoria_ingreso ?: 'particular';
+        $pendientes = [];
+
+        // 1. Aprobación del expediente
+        if ($this->estado_revision === 'pendiente') {
+            $pendientes[] = 'Aprobación del expediente';
+        } elseif ($this->estado_revision === 'rechazada') {
+            $pendientes[] = 'Subsanar y reenviar expediente';
+        }
+
+        // 2. Pagos / Comprobantes
+        $pagos = $this->relationLoaded('pagos') ? $this->pagos : $this->pagos()->get(['id_pago', 'monto']);
+        $credito = $this->relationLoaded('credito') ? $this->credito : $this->credito()->first(['id_credito']);
+        $tienePagoRegistrado = $this->ruta_comprobante_pago !== null
+            || $pagos->isNotEmpty()
+            || $credito !== null;
+
+        if (! $tienePagoRegistrado) {
+            $pendientes[] = 'Comprobante / registro de pago';
+        } elseif ($this->forma_pago === 'cuotas') {
+            $datosIngreso = is_array($this->datos_ingreso) ? $this->datos_ingreso : [];
+            $costoAdquisicion = round((float) ($datosIngreso['costo_adquisicion'] ?? 0), 2);
+            $totalPagado = round((float) $pagos->sum('monto'), 2);
+            if ($costoAdquisicion > 0 && ($totalPagado + 0.01) < $costoAdquisicion) {
+                $pendientes[] = 'Completar cuotas de pago';
+            }
+        }
+
+        // 3. Documentación obligatoria por categoría
+        $tipoContrato = $this->relationLoaded('tipoContrato')
+            ? $this->tipoContrato
+            : $this->tipoContrato()->first(['id_tipo_contrato', 'nombre', 'requiere_documento']);
+        $nombreContratoLower = mb_strtolower(trim((string) ($tipoContrato?->nombre ?? '')), 'UTF-8');
+        $omiteContratoYFirmas = $tipoContrato !== null && (
+            $tipoContrato->requiere_documento === false
+            || str_contains($nombreContratoLower, 'firma directa')
+        );
+
+        if ($categoria === 'particular') {
+            if ($this->ruta_documento === null) {
+                $pendientes[] = 'Matrícula vehicular';
+            }
+            if (! $omiteContratoYFirmas && $this->ruta_contrato_generado === null) {
+                $pendientes[] = 'Generar constancia / contrato';
+            }
+        } elseif ($categoria === 'empresa') {
+            if ($this->ruta_documento === null) {
+                $pendientes[] = 'Matrícula vehicular';
+            }
+        }
+
+        // 4. Control de firmas y posesión física del contrato
+        if (! $omiteContratoYFirmas) {
+            if (! (bool) $this->firma_nosotros) {
+                $pendientes[] = 'Firma concesionario';
+            }
+            if (! (bool) $this->firma_proveedor) {
+                $pendientes[] = 'Firma proveedor/vendedor';
+            }
+            if (! (bool) $this->contrato_en_oficina) {
+                $pendientes[] = 'Contrato físico en oficina';
+            }
+        }
+
+        // 5. Confirmación manual de "Listo para retirar" (Empresa y Nuevos)
+        if (in_array($categoria, ['empresa', 'nuevos'], true)) {
+            $ordenAlistamiento = $this->relationLoaded('alistamiento')
+                ? $this->alistamiento
+                : $this->alistamiento()->first(['id_alistamiento', 'estado']);
+            $listoConfirmado = $this->listo_retiro_confirmado_en !== null
+                || ($ordenAlistamiento !== null && $ordenAlistamiento->estado !== 'pendiente_validacion_documental');
+
+            if (! $listoConfirmado) {
+                $pendientes[] = 'Confirmar listo para retirar';
+            }
+        }
+
+        // 6. Trámites opcionales activados (Transferencia de dominio y Generar matrícula)
+        if ((bool) $this->requiere_transferencia_dominio && ! (bool) $this->transferencia_dominio_saldada) {
+            $pendientes[] = 'Transferencia de dominio';
+        }
+        if ((bool) $this->requiere_generar_matricula && ! (bool) $this->generar_matricula_saldada) {
+            $pendientes[] = 'Generar matrícula';
+        }
+
+        return $pendientes;
+    }
+
+    public function getEstaCompletoParaHistorialAttribute(): bool
+    {
+        if ($this->estado_revision === 'registrada') {
+            return true;
+        }
+
+        return $this->estado_revision === 'aprobada'
+            && $this->puntos_pendientes === [];
     }
 }

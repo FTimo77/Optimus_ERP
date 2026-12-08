@@ -1368,7 +1368,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                     class="space-y-6 bg-white p-6 shadow-sm sm:rounded-lg"
                 >
                     <div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
-                        <strong>Ingreso categoría Nuevos:</strong> El vehículo se registra directamente en el inventario operativo (sin pasar por la cola de validación), con su expediente base y asiento inicial en Kardex habilitados de inmediato.
+                        <strong>Ingreso categoría Nuevos:</strong> Al guardar, el expediente se envía a <strong>Validación de Documentos</strong>. Desde allí, Administración podrá marcarlo como <strong>Listo para retirar</strong> para enviarlo a Alistamiento y asignar un Conductor.
                     </div>
 
                     <!-- Alertas de error de validación en Laravel -->
@@ -1549,6 +1549,34 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                         </div>
                     </div>
 
+                    <!-- LUGAR DE RETIRO (CATEGORÍA NUEVOS) -->
+                    <div class="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4">
+                        <div class="mb-3 border-b border-emerald-200 pb-2">
+                            <h3 class="text-sm font-bold text-emerald-950">
+                                📍 Lugar de Retiro (Informativo)
+                            </h3>
+                            <p class="text-[11px] text-emerald-800/80">
+                                Indica el punto donde se retirará el vehículo nuevo. El conductor se asignará posteriormente desde Alistamiento.
+                            </p>
+                        </div>
+                        <div>
+                            <label for="nuevos-lugar-retiro" class="block text-sm font-medium text-gray-800">
+                                Lugar a retirar el vehículo
+                            </label>
+                            <input
+                                id="nuevos-lugar-retiro"
+                                v-model="form.lugar_retiro"
+                                type="text"
+                                maxlength="255"
+                                placeholder="Ej. Bodega Importadora / Concesionario Norte"
+                                class="mt-1 block w-full rounded-md border-gray-300 bg-white text-sm shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                            />
+                            <p v-if="form.errors.lugar_retiro" class="mt-1 text-xs text-red-600">
+                                {{ form.errors.lugar_retiro }}
+                            </p>
+                        </div>
+                    </div>
+
                     <!-- FOTOS COMERCIALES OPCIONALES -->
                     <div>
                         <label for="imagenes-nuevos" class="block text-sm font-medium text-gray-700">
@@ -1609,7 +1637,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                             :disabled="form.processing"
                             class="rounded-md bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                            {{ form.processing ? 'Ingresando al inventario...' : 'Ingresar vehículo nuevo al inventario' }}
+                            {{ form.processing ? 'Enviando a validación...' : 'Enviar vehículo nuevo a Validación de Documentos' }}
                         </button>
                     </div>
                 </form>
@@ -1689,24 +1717,6 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     />
                                     <p v-if="form.errors.lugar_retiro" class="mt-1 text-xs text-red-600">
                                         {{ form.errors.lugar_retiro }}
-                                    </p>
-                                </div>
-
-                                <div>
-                                    <label for="empresa-llaves-confirmadas" class="block text-sm font-medium text-gray-800">
-                                        Llaves confirmadas por el proveedor
-                                    </label>
-                                    <input
-                                        id="empresa-llaves-confirmadas"
-                                        v-model.number="form.cantidad_llaves_confirmadas"
-                                        type="number"
-                                        min="0"
-                                        max="10"
-                                        placeholder="Ej. 2"
-                                        class="mt-1 block w-full rounded-md border-gray-300 bg-white text-sm shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
-                                    />
-                                    <p class="mt-1 text-[11px] text-indigo-800/80">
-                                        Quedará pendiente de retiro físico hasta confirmar la recepción en oficina.
                                     </p>
                                 </div>
                             </div>

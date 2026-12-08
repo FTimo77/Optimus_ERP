@@ -2,7 +2,12 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\AlistamientoVehiculo;
+use App\Models\BodegaSolicitudRecepcion;
+use App\Models\SolicitudCompraAlistamiento;
+use App\Models\Vehiculo;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -29,13 +34,67 @@ class HandleInertiaRequests extends Middleware
      */
     public function share(Request $request): array
     {
+        $user = $request->user();
+        $roles = $user?->getRoleNames()->values()->all() ?? [];
+        $puedeVerConductor = $user !== null
+            && $user->hasAnyRole(['Conductor', 'Administrador']);
+        $conductorPendientesCount = 0;
+        if ($puedeVerConductor) {
+            $esAdmin = $user->hasRole('Administrador');
+            $conductorPendientesCount = AlistamientoVehiculo::query()
+                ->whereIn('estado', ['pendiente_retiro', 'en_traslado'])
+                ->whereNull('entregado_alistamiento_en')
+                ->when(! $esAdmin, static function ($query) use ($user): void {
+                    $query->where(static function ($sub) use ($user): void {
+                        $sub->where('conductor_user_id', $user->id)
+                            ->orWhereNull('conductor_user_id');
+                    });
+                })
+                ->count();
+        }
+
+        $puedeVerAlistamiento = $user !== null
+            && $user->hasAnyRole(['Alistamiento', 'Jefe de Alistamiento', 'Administrador']);
+
+        $alistamientoPendientesCount = 0;
+        if ($puedeVerAlistamiento) {
+            $listosParaRetirarCount = AlistamientoVehiculo::query()
+                ->where('estado', 'listo_para_retirar')
+                ->count();
+            $enAlistamientoCount = Vehiculo::query()
+                ->whereHas('estado', static fn ($q) => $q->where('nombre', 'En Alistamiento'))
+                ->whereDoesntHave('alistamiento', static fn ($q) => $q->whereIn('estado', ['listo_para_retirar', 'pendiente_retiro', 'en_traslado']))
+                ->count();
+            $alistamientoPendientesCount = $listosParaRetirarCount + $enAlistamientoCount;
+        }
+
+        $puedeVerCompras = $user !== null
+            && $user->hasAnyRole(['Compras', 'Administrador']);
+        $comprasPendientesCount = $puedeVerCompras
+            ? SolicitudCompraAlistamiento::query()
+                ->where('estado', 'pendiente')
+                ->count()
+            : 0;
+
+        $puedeVerBodega = $user !== null
+            && ($user->hasAnyRole(['Bodega', 'Administrador']) || $user->can('ver bodega'));
+        $bodegaPendientesCount = $puedeVerBodega && Schema::hasTable('bodega_solicitudes_recepcion')
+            ? BodegaSolicitudRecepcion::query()
+                ->where('estado', 'pendiente')
+                ->count()
+            : 0;
+
         return [
             ...parent::share($request),
             'auth' => [
-                'user' => $request->user(),
-                'roles' => $request->user()?->getRoleNames()->values()->all() ?? [],
-                'permissions' => $request->user()?->getAllPermissions()->pluck('name')->values()->all() ?? [],
+                'user' => $user,
+                'roles' => $roles,
+                'permissions' => $user?->getAllPermissions()->pluck('name')->values()->all() ?? [],
             ],
+            'conductor_pendientes_count' => $conductorPendientesCount,
+            'alistamiento_pendientes_count' => $alistamientoPendientesCount,
+            'compras_pendientes_count' => $comprasPendientesCount,
+            'bodega_pendientes_count' => $bodegaPendientesCount,
         ];
     }
 }

@@ -2,7 +2,10 @@
 
 namespace App\Services\Inventario;
 
+use App\Models\BodegaElemento;
+use App\Models\BodegaSolicitudRecepcion;
 use App\Models\CustodiaDocumentoVehiculo;
+use App\Models\CustodiaHerramientaVehiculo;
 use App\Models\MultaVehiculo;
 use App\Models\PagoVehiculo;
 use App\Models\Patio;
@@ -12,11 +15,42 @@ use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use ZipArchive;
 
 class InventarioConsultaService
 {
+    /**
+     * Estados operativos previos a la disponibilidad comercial que deben permanecer
+     * invisibles para el rol exclusivo Vendedor en Inventario.
+     *
+     * @var list<string>
+     */
+    public const ESTADOS_OCULTOS_VENDEDOR = [
+        'En Alistamiento',
+        'Pendiente de Retiro',
+        'En Traslado Conductor',
+        'Adquirido',
+    ];
+
+    public function esSoloVendedor(User $usuario): bool
+    {
+        return $usuario->hasRole('Vendedor')
+            && ! $usuario->hasAnyRole([
+                'Administrador',
+                'Administracion',
+                'Administración',
+                'Administrativo',
+                'Compras',
+                'Alistamiento',
+                'Jefe de Alistamiento',
+                'Jefe de Patio',
+                'Contabilidad',
+                'Bodega',
+            ]);
+    }
+
     public function puedeVerDatosFinancieros(User $usuario): bool
     {
         return $usuario->hasRole('Administrador')
@@ -36,7 +70,21 @@ class InventarioConsultaService
 
     public function puedeTransferirPatio(User $usuario): bool
     {
-        return $usuario->hasAnyRole(['Vendedor', 'Jefe de Patio', 'Administrador']);
+        return $usuario->hasAnyRole(['Jefe de Patio', 'Administrador'])
+            || $usuario->can('cambiar ubicacion patio');
+    }
+
+    public function puedeGestionarPatioYEntregas(User $usuario): bool
+    {
+        return $usuario->hasAnyRole([
+            'Jefe de Patio',
+            'Administrador',
+            'Administracion',
+            'Administración',
+            'Administrativo',
+            'Bodega',
+        ])
+            || $usuario->can('gestionar entrega recepcion patio');
     }
 
     public function puedeDescargarContratoEnInventario(User $usuario): bool
@@ -62,6 +110,7 @@ class InventarioConsultaService
     {
         $puedeVerFinancieros = $this->puedeVerDatosFinancieros($usuario);
         $puedeDescargarContrato = $this->puedeDescargarContratoEnInventario($usuario);
+        $esSoloVendedor = $this->esSoloVendedor($usuario);
 
         $vehiculos = Vehiculo::with([
             'marca:id_marca,nombre',
@@ -80,7 +129,16 @@ class InventarioConsultaService
             'clienteVendedor:id_cliente,id_tipo_cliente,nombre,apellido,cedula,telefono,direccion,correo',
             'clienteVendedor.tipoCliente:id_tipo_cliente,nombre',
             'imagenPrincipal:id_imagen_vehiculo,id_vehiculo,ruta_imagen,es_principal',
-        ])->orderByDesc('created_at')->get();
+        ])
+            ->when(
+                $esSoloVendedor,
+                static fn ($query) => $query->whereDoesntHave(
+                    'estado',
+                    static fn ($estadoQuery) => $estadoQuery->whereIn('nombre', self::ESTADOS_OCULTOS_VENDEDOR),
+                ),
+            )
+            ->orderByDesc('created_at')
+            ->get();
 
         $placas = $vehiculos->pluck('id_vehiculo')->all();
 
@@ -92,6 +150,7 @@ class InventarioConsultaService
                     'id',
                     'placa',
                     'categoria_ingreso',
+                    'estado_revision',
                     'id_tipo_contrato',
                     'subido_por',
                     'forma_pago',
@@ -169,7 +228,48 @@ class InventarioConsultaService
 
         $vehiculos->load($relacionesDinamicas);
 
-        $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use ($validacionesPorPlaca, $ventasPorPlaca, $puedeVerFinancieros, $puedeDescargarContrato): array {
+        // Cargar herramientas de Bodega y solicitudes de Entrega-Recepción de Herramientas por placa
+        $bodegaElementosPorPlaca = ($placas !== [] && Schema::hasTable('bodega_elementos'))
+            ? BodegaElemento::query()
+                ->whereIn('id_vehiculo', $placas)
+                ->orderByDesc('en_custodia')
+                ->orderBy('nombre')
+                ->get()
+                ->groupBy('id_vehiculo')
+            : collect();
+
+        $bodegaSolicitudesPendientesPorPlaca = ($placas !== [] && Schema::hasTable('bodega_solicitudes_recepcion'))
+            ? BodegaSolicitudRecepcion::query()
+                ->whereIn('id_vehiculo', $placas)
+                ->where('estado', 'pendiente')
+                ->selectRaw('id_vehiculo, COUNT(*) as total')
+                ->groupBy('id_vehiculo')
+                ->pluck('total', 'id_vehiculo')
+            : collect();
+
+        $custodiasHerramientasPorPlaca = ($placas !== [] && Schema::hasTable('custodia_herramientas_vehiculos'))
+            ? CustodiaHerramientaVehiculo::query()
+                ->with([
+                    'usuarioEntrega:id,name',
+                    'usuarioRecepcion:id,name',
+                    'patioDestino:id_patio,nombre',
+                ])
+                ->whereIn('id_vehiculo', $placas)
+                ->orderByDesc('id')
+                ->get()
+                ->unique('id_vehiculo')
+                ->keyBy('id_vehiculo')
+            : collect();
+
+        $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use (
+            $validacionesPorPlaca,
+            $ventasPorPlaca,
+            $puedeVerFinancieros,
+            $puedeDescargarContrato,
+            $bodegaElementosPorPlaca,
+            $bodegaSolicitudesPendientesPorPlaca,
+            $custodiasHerramientasPorPlaca,
+        ): array {
             $this->enriquecerVehiculo($vehiculo, $validacionesPorPlaca->get($vehiculo->id_vehiculo), $puedeVerFinancieros, $puedeDescargarContrato, $ventasPorPlaca->get($vehiculo->id_vehiculo));
 
             $data = $vehiculo->toArray();
@@ -177,6 +277,52 @@ class InventarioConsultaService
             $data['precio_venta'] = $vehiculo->precio_venta !== null ? (float) $vehiculo->precio_venta : null;
             $data['precio_final'] = $vehiculo->precio_final !== null ? (float) $vehiculo->precio_final : null;
             $data['kilometraje'] = $vehiculo->kilometraje !== null ? (int) $vehiculo->kilometraje : null;
+
+            // Adjuntar información de herramientas de Bodega y Entrega-Recepción en Patio
+            $elementosPlaca = $bodegaElementosPorPlaca->get($vehiculo->id_vehiculo, collect());
+            $custodiaHerr = $custodiasHerramientasPorPlaca->get($vehiculo->id_vehiculo);
+            $pendientesBodega = (int) ($bodegaSolicitudesPendientesPorPlaca->get($vehiculo->id_vehiculo, 0));
+
+            $enCustodiaBodegaCount = $elementosPlaca->where('en_custodia', true)->count();
+            $estadoResumenHerramientas = match (true) {
+                $elementosPlaca->isEmpty() => 'sin_herramientas',
+                $custodiaHerr !== null && $custodiaHerr->estado === 'pendiente_recepcion' => 'pendiente_recepcion',
+                $enCustodiaBodegaCount === 0 => 'recibido',
+                default => 'sin_solicitar',
+            };
+
+            $data['herramientas_bodega'] = [
+                'estado_resumen' => $estadoResumenHerramientas,
+                'total_elementos' => $elementosPlaca->count(),
+                'en_bodega_count' => $enCustodiaBodegaCount,
+                'solicitudes_pendientes_bodega_count' => $pendientesBodega,
+                'elementos' => $elementosPlaca->map(static fn (BodegaElemento $el): array => [
+                    'id' => $el->id,
+                    'nombre' => $el->nombre,
+                    'categoria' => $el->categoria,
+                    'cantidad' => $el->cantidad,
+                    'estado_fisico' => $el->estado_fisico,
+                    'ubicacion_bodega' => $el->ubicacion_bodega ?? '',
+                    'ubicacion_actual' => $el->ubicacion_actual ?: ($el->en_custodia ? 'En Bodega' : 'En Vehículo / Patio'),
+                    'en_custodia' => $el->en_custodia,
+                    'observaciones' => $el->observaciones ?? '',
+                ])->values()->all(),
+                'custodia_activa' => $custodiaHerr ? [
+                    'id' => $custodiaHerr->id,
+                    'estado' => $custodiaHerr->estado,
+                    'usuario_entrega' => $custodiaHerr->usuarioEntrega?->name,
+                    'usuario_recepcion' => $custodiaHerr->usuarioRecepcion?->name,
+                    'usuario_recepcion_id' => $custodiaHerr->usuario_recepcion_id,
+                    'patio_destino' => $custodiaHerr->patioDestino?->nombre,
+                    'patio_destino_id' => $custodiaHerr->patio_destino_id,
+                    'elementos_ids' => is_array($custodiaHerr->elementos_ids) ? $custodiaHerr->elementos_ids : [],
+                    'elementos_recibidos_ids' => is_array($custodiaHerr->elementos_recibidos_ids) ? $custodiaHerr->elementos_recibidos_ids : [],
+                    'observacion' => $custodiaHerr->observacion ?? '',
+                    'observacion_recepcion' => $custodiaHerr->observacion_recepcion ?? '',
+                    'solicitado_en' => $custodiaHerr->solicitado_en?->toIso8601String(),
+                    'recibido_en' => $custodiaHerr->recibido_en?->toIso8601String(),
+                ] : null,
+            ];
 
             if (! $puedeVerFinancieros) {
                 unset(
@@ -228,9 +374,12 @@ class InventarioConsultaService
                 'patio_nombre' => $usuario->patio?->nombre,
                 'es_admin' => $usuario->hasRole('Administrador'),
                 'es_administrativo' => $this->puedeSubirContrato($usuario),
+                'es_jefe_patio' => $usuario->hasRole('Jefe de Patio'),
+                'es_solo_vendedor' => $esSoloVendedor,
                 'puede_ver_datos_financieros' => $puedeVerFinancieros,
                 'puede_subir_contrato' => $this->puedeSubirContrato($usuario),
                 'puede_transferir_patio' => $this->puedeTransferirPatio($usuario),
+                'puede_gestionar_patio' => $this->puedeGestionarPatioYEntregas($usuario),
             ],
         ];
     }
@@ -242,6 +391,10 @@ class InventarioConsultaService
         bool $puedeDescargarContrato = true,
         ?Venta $venta = null,
     ): void {
+        $pendienteValidacion = $validacion !== null && $validacion->estado_revision !== 'aprobada';
+        $vehiculo->setAttribute('validacion_estado_revision', $validacion?->estado_revision);
+        $vehiculo->setAttribute('pendiente_validacion_documentos', $pendienteValidacion);
+
         $vehiculo->setAttribute(
             'imagen_url',
             $vehiculo->imagenPrincipal
@@ -403,6 +556,18 @@ class InventarioConsultaService
         $motivosBajo = [];
 
         // === NIVEL ALTO ===
+        if (($reglasAlto['pendiente_validacion_documentos'] ?? true) && (bool) $vehiculo->getAttribute('pendiente_validacion_documentos')) {
+            $motivosAlto[] = 'Pendiente aprobar filtros en Validación de Documentos — No habilitado para venta';
+        }
+
+        $infoMatricula = $this->evaluarMatriculaCaducada($vehiculo);
+        $vehiculo->setAttribute('matricula_caducada', $infoMatricula['caducada']);
+        $vehiculo->setAttribute('matricula_alerta_info', $infoMatricula);
+
+        if (($reglasAlto['matricula_caducada'] ?? true) && $infoMatricula['caducada'] && is_string($infoMatricula['mensaje'])) {
+            $motivosAlto[] = $infoMatricula['mensaje'];
+        }
+
         if (($reglasAlto['proceso_venta_sin_contrato'] ?? true) && $enProcesoVenta && $contratoPendiente) {
             $motivosAlto[] = 'En proceso de venta sin contrato subido';
         }
@@ -488,6 +653,106 @@ class InventarioConsultaService
         $vehiculo->setAttribute('prioridad_alerta', (int) ($prioridades[$nivel] ?? 0));
         $vehiculo->setAttribute('motivos_alerta', [...$motivosAlto, ...$motivosMedio, ...$motivosBajo]);
         $vehiculo->setAttribute('es_vendido', $esVendido);
+    }
+
+    /**
+     * Evalúa de forma determinista si la matrícula anual del vehículo venció según
+     * el calendario oficial de Ecuador (último dígito de la placa => mes límite).
+     *
+     * @return array{
+     *     caducada: bool,
+     *     ultimo_digito: int|null,
+     *     mes_limite: int|null,
+     *     nombre_mes_limite: string|null,
+     *     anio_actual: int,
+     *     ultimo_anio_pagado: int|null,
+     *     mensaje: string|null
+     * }
+     */
+    public function evaluarMatriculaCaducada(
+        Vehiculo $vehiculo,
+        ?\Illuminate\Support\Carbon $fechaReferencia = null,
+    ): array {
+        $fecha = $fechaReferencia ?? now();
+        $anioActual = (int) $fecha->year;
+        $mesActual = (int) $fecha->month;
+
+        $cfg = config('alertas_inventario', []);
+        $estadosVendido = array_map(
+            static fn (string $s): string => mb_strtolower(trim($s), 'UTF-8'),
+            $cfg['estados_vendido'] ?? ['Vendido', 'Entregado'],
+        );
+        $estadoNombre = mb_strtolower(trim((string) ($vehiculo->estado?->nombre ?? '')), 'UTF-8');
+
+        $resultadoBase = [
+            'caducada' => false,
+            'ultimo_digito' => null,
+            'mes_limite' => null,
+            'nombre_mes_limite' => null,
+            'anio_actual' => $anioActual,
+            'ultimo_anio_pagado' => $vehiculo->ultimo_anio_matricula_pagada !== null
+                ? (int) $vehiculo->ultimo_anio_matricula_pagada
+                : null,
+            'mensaje' => null,
+        ];
+
+        // Solo aplica a vehículos NO vendidos que permanecen activos en inventario
+        if (in_array($estadoNombre, $estadosVendido, true)) {
+            return $resultadoBase;
+        }
+
+        // Extraer último dígito numérico de la placa
+        if (preg_match('/(\d)\D*$/', (string) $vehiculo->id_vehiculo, $coincidencia) !== 1) {
+            return $resultadoBase;
+        }
+
+        $ultimoDigito = (int) $coincidencia[1];
+        $calendario = $cfg['calendario_matriculacion_placa'] ?? [
+            1 => 2, 2 => 3, 3 => 4, 4 => 5, 5 => 6,
+            6 => 7, 7 => 8, 8 => 9, 9 => 10, 0 => 11,
+        ];
+        $mesesNombres = $cfg['meses_nombres'] ?? [
+            1 => 'Enero', 2 => 'Febrero', 3 => 'Marzo', 4 => 'Abril',
+            5 => 'Mayo', 6 => 'Junio', 7 => 'Julio', 8 => 'Agosto',
+            9 => 'Septiembre', 10 => 'Octubre', 11 => 'Noviembre', 12 => 'Diciembre',
+        ];
+
+        $mesLimite = isset($calendario[$ultimoDigito]) ? (int) $calendario[$ultimoDigito] : null;
+        if ($mesLimite === null) {
+            return $resultadoBase;
+        }
+
+        $nombreMes = (string) ($mesesNombres[$mesLimite] ?? "Mes {$mesLimite}");
+        $ultimoAnioPagado = $vehiculo->ultimo_anio_matricula_pagada !== null
+            ? (int) $vehiculo->ultimo_anio_matricula_pagada
+            : null;
+        $yaPagadaAnioActual = $ultimoAnioPagado !== null && $ultimoAnioPagado >= $anioActual;
+
+        // Si el vehículo ingresó al inventario este mismo año DESPUÉS de su mes límite ordinario,
+        // no se dispara alerta este año (su próximo vencimiento será en el año siguiente).
+        $fechaIngreso = $vehiculo->created_at !== null
+            ? \Illuminate\Support\Carbon::parse($vehiculo->created_at)
+            : null;
+        $exentoPorIngresoReciente = $fechaIngreso !== null && (
+            (int) $fechaIngreso->year > $anioActual
+            || ((int) $fechaIngreso->year === $anioActual && (int) $fechaIngreso->month > $mesLimite)
+        );
+
+        $caducada = ! $yaPagadaAnioActual
+            && ! $exentoPorIngresoReciente
+            && $mesActual > $mesLimite;
+
+        return [
+            'caducada' => $caducada,
+            'ultimo_digito' => $ultimoDigito,
+            'mes_limite' => $mesLimite,
+            'nombre_mes_limite' => $nombreMes,
+            'anio_actual' => $anioActual,
+            'ultimo_anio_pagado' => $ultimoAnioPagado,
+            'mensaje' => $caducada
+                ? "🚨 Matrícula caducada — Hay que pagar (Dígito {$ultimoDigito} venció en {$nombreMes})"
+                : null,
+        ];
     }
 
     private function adjuntarIndicadoresMultas(Vehiculo $vehiculo): void
@@ -712,6 +977,26 @@ class InventarioConsultaService
 
         $vehiculo->setAttribute('documentos_expediente', $expediente);
         $vehiculo->setAttribute('documentos_nuevo', $documentosNuevo);
+
+        $generarMatriculaSaldada = (bool) ($doc?->generar_matricula_saldada ?? $validacion?->generar_matricula_saldada ?? false);
+        $esPropio = mb_strtolower(trim((string) ($vehiculo->getAttribute('tipo_contrato_nombre') ?? '')), 'UTF-8') === 'propio';
+        $tieneMatriculaActualizada = $this->tieneRuta($doc?->ruta_matricula_actualizada_pdf);
+
+        $vehiculo->setAttribute('generar_matricula_saldada', $generarMatriculaSaldada);
+        $vehiculo->setAttribute('habilita_matricula_actualizada', $generarMatriculaSaldada || $esPropio);
+        $vehiculo->setAttribute('tiene_matricula_actualizada', $tieneMatriculaActualizada);
+        $vehiculo->setAttribute(
+            'matricula_actualizada_ver_url',
+            $tieneMatriculaActualizada
+                ? route('vehiculos.matricula-actualizada.descargar', [$vehiculo->id_vehiculo, 'inline' => 1])
+                : null,
+        );
+        $vehiculo->setAttribute(
+            'matricula_actualizada_descargar_url',
+            $tieneMatriculaActualizada
+                ? route('vehiculos.matricula-actualizada.descargar', $vehiculo->id_vehiculo)
+                : null,
+        );
     }
 
     private function tieneRuta(mixed $ruta): bool

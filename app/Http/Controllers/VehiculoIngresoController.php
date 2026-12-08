@@ -12,6 +12,7 @@ use App\Models\Servicio;
 use App\Models\Tipo_combustible;
 use App\Models\TipoVehiculo;
 use App\Models\Transmision;
+use App\Models\User;
 use App\Services\VehiculoIngreso\AuditoriaBridgeClient;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
 use App\Services\VehiculoIngreso\AxisCloudService;

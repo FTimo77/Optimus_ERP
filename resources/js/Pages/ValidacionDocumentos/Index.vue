@@ -50,6 +50,7 @@ const estadoTexto = (estado) => ({
     pendiente: 'Pendiente',
     pendiente_comprobante: 'Pendiente subir comprobante de pago',
     pendiente_constancia: 'Pendiente generar constancia',
+    aprobada_con_pendientes: 'Aprobado — Con puntos pendientes',
     aprobada: 'Aprobado',
     rechazada: 'Rechazada',
     registrada: 'Registrada en inventario',
@@ -59,6 +60,7 @@ const estadoClases = (estado) => ({
     pendiente: 'bg-amber-100 text-amber-800',
     pendiente_comprobante: 'bg-yellow-100 text-yellow-900',
     pendiente_constancia: 'bg-indigo-100 text-indigo-900',
+    aprobada_con_pendientes: 'border border-amber-300 bg-amber-50 text-amber-900',
     aprobada: 'bg-green-100 text-green-800',
     rechazada: 'bg-red-100 text-red-800',
     registrada: 'bg-blue-100 text-blue-800',
@@ -197,6 +199,7 @@ const abrirExpediente = (id) => {
                                     <option value="">Todas</option>
                                     <option value="particular">Particular</option>
                                     <option value="empresa">Empresa</option>
+                                    <option value="nuevos">Nuevos</option>
                                 </select>
                             </div>
 
@@ -325,9 +328,17 @@ const abrirExpediente = (id) => {
                                                 class="rounded-full px-2.5 py-1 text-xs font-semibold"
                                                 :class="validacion.categoria_ingreso === 'empresa'
                                                     ? 'bg-slate-800 text-yellow-400'
-                                                    : 'bg-gray-100 text-gray-700'"
+                                                    : validacion.categoria_ingreso === 'nuevos'
+                                                      ? 'bg-indigo-900 text-yellow-300'
+                                                      : 'bg-gray-100 text-gray-700'"
                                             >
-                                                {{ validacion.categoria_ingreso === 'empresa' ? 'Empresa' : 'Particular' }}
+                                                {{
+                                                    validacion.categoria_ingreso === 'empresa'
+                                                        ? 'Empresa'
+                                                        : validacion.categoria_ingreso === 'nuevos'
+                                                          ? 'Nuevos'
+                                                          : 'Particular'
+                                                }}
                                             </span>
                                         </td>
                                         <td class="px-5 py-4 text-sm">
@@ -335,10 +346,19 @@ const abrirExpediente = (id) => {
                                                 {{ validacion.alertas_criticas }}
                                             </span>
                                         </td>
-                                        <td class="whitespace-nowrap px-5 py-4">
-                                            <span :class="estadoClases(estadoVisual(validacion))" class="rounded-full px-2.5 py-1 text-xs font-semibold">
-                                                {{ estadoTexto(estadoVisual(validacion)) }}
-                                            </span>
+                                        <td class="px-5 py-4">
+                                            <div class="flex flex-col items-start gap-1">
+                                                <span :class="estadoClases(estadoVisual(validacion))" class="whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold">
+                                                    {{ estadoTexto(estadoVisual(validacion)) }}
+                                                </span>
+                                                <p
+                                                    v-if="tabActiva !== 'historial' && validacion.estado_revision === 'aprobada' && validacion.puntos_pendientes?.length"
+                                                    class="max-w-xs text-[11px] font-medium leading-snug text-amber-800"
+                                                >
+                                                    <span class="font-bold">Falta:</span>
+                                                    {{ validacion.puntos_pendientes.join(' · ') }}
+                                                </p>
+                                            </div>
                                         </td>
                                         <td class="whitespace-nowrap px-5 py-4 text-sm text-gray-600">
                                             <template v-if="tabActiva === 'historial'">

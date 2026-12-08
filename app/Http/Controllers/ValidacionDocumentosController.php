@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AlistamientoVehiculo;
 use App\Models\Credito;
 use App\Models\Documentos_vehiculo;
 use App\Models\Estado_vehiculo as EstadoVehiculo;
@@ -21,6 +22,7 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -44,83 +46,87 @@ class ValidacionDocumentosController extends Controller
         $tabActiva = $request->query('tab') === 'historial' ? 'historial' : 'activas';
         $marcasPorId = DB::table('marca_vehiculos')->pluck('nombre', 'id_marca');
 
-        $consultaBase = ValidacionDocumento::query()
-            ->where('estado_revision', '!=', 'borrador');
+        $todos = ValidacionDocumento::query()
+            ->where('estado_revision', '!=', 'borrador')
+            ->with([
+                'subidor:id,name',
+                'revisor:id,name',
+                'tipoContrato:id_tipo_contrato,nombre,requiere_documento',
+                'credito:id_credito,validacion_documento_id',
+                'pagos:id_pago,validacion_documento_id,monto',
+                'alistamiento:id_alistamiento,validacion_documento_id,estado,fecha_inicio',
+            ])
+            ->get();
 
-        $filtroHistorial = static function ($query): void {
-            $query->where(function ($sub): void {
-                $sub->where('estado_revision', 'aprobada')
-                    ->where(function ($cierre): void {
-                        $cierre->whereNotNull('ruta_contrato_generado')
-                            ->orWhere('categoria_ingreso', 'empresa');
-                    });
-            })->orWhere('estado_revision', 'registrada');
-        };
+        [$historialColeccion, $activasColeccion] = $todos->partition(
+            static fn (ValidacionDocumento $v): bool => $v->esta_completo_para_historial,
+        );
 
-        $filtroActivas = static function ($query): void {
-            $query->whereIn('estado_revision', ['pendiente', 'pendiente_comprobante', 'rechazada'])
-                ->orWhere(function ($sub): void {
-                    $sub->where('estado_revision', 'aprobada')
-                        ->whereNull('ruta_contrato_generado')
-                        ->where(function ($cat): void {
-                            $cat->whereNull('categoria_ingreso')
-                                ->orWhere('categoria_ingreso', '!=', 'empresa');
-                        });
-                });
-        };
+        $totalActivas = $activasColeccion->count();
+        $totalHistorial = $historialColeccion->count();
 
-        $totalActivas = (clone $consultaBase)->where($filtroActivas)->count();
-        $totalHistorial = (clone $consultaBase)->where($filtroHistorial)->count();
+        $coleccionSeleccionada = $tabActiva === 'historial'
+            ? $historialColeccion->sortByDesc(static fn (ValidacionDocumento $v): int => ($v->revisado_en ?? $v->updated_at ?? $v->created_at)?->getTimestamp() ?? 0)->values()
+            : $activasColeccion->sortByDesc(static fn (ValidacionDocumento $v): int => $v->created_at?->getTimestamp() ?? 0)->values();
 
-        $validaciones = (clone $consultaBase)
-            ->where($tabActiva === 'historial' ? $filtroHistorial : $filtroActivas)
-            ->with(['subidor:id,name', 'revisor:id,name'])
-            ->latest($tabActiva === 'historial' ? 'revisado_en' : 'created_at')
-            ->paginate(15)
-            ->withQueryString()
-            ->through(function (ValidacionDocumento $validacion) use ($marcasPorId): array {
-                $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
-                $datosDocumento = is_array($validacion->datos_documento) ? $validacion->datos_documento : [];
-                $datosOficiales = is_array($validacion->datos_oficiales) ? $validacion->datos_oficiales : [];
-                $resumenAuditoria = is_array($validacion->resumen_auditoria) ? $validacion->resumen_auditoria : [];
+        $porPagina = 15;
+        $paginaActual = max(1, (int) $request->query('page', 1));
+        $slice = $coleccionSeleccionada->forPage($paginaActual, $porPagina)->values();
 
-                $marcaIngreso = isset($datosIngreso['id_marca'])
-                    ? ($marcasPorId[$datosIngreso['id_marca']] ?? null)
-                    : null;
-                $modeloIngreso = isset($datosIngreso['modelo']) && trim((string) $datosIngreso['modelo']) !== ''
-                    ? trim((string) $datosIngreso['modelo'])
-                    : null;
-                $anio = $datosDocumento['anio']
-                    ?? $datosIngreso['anio']
-                    ?? $datosOficiales['anio']
-                    ?? null;
-                $propietario = $datosDocumento['propietario']
-                    ?? $datosOficiales['propietario']
-                    ?? $datosIngreso['vendedor_nombre']
-                    ?? null;
-                $cedulaPropietario = $datosDocumento['cedula_propietario']
-                    ?? $datosIngreso['vendedor_cedula']
-                    ?? null;
+        $itemsMapeados = $slice->map(function (ValidacionDocumento $validacion) use ($marcasPorId): array {
+            $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
+            $datosDocumento = is_array($validacion->datos_documento) ? $validacion->datos_documento : [];
+            $datosOficiales = is_array($validacion->datos_oficiales) ? $validacion->datos_oficiales : [];
+            $resumenAuditoria = is_array($validacion->resumen_auditoria) ? $validacion->resumen_auditoria : [];
 
-                return [
-                    'id' => $validacion->id,
-                    'placa' => $validacion->placa,
-                    'categoria_ingreso' => $validacion->categoria_ingreso ?? 'particular',
-                    'marca' => $datosDocumento['marca'] ?? $marcaIngreso ?? 'No detectada',
-                    'modelo' => $datosDocumento['modelo'] ?? $modeloIngreso ?? 'No detectado',
-                    'anio' => $anio !== null && $anio !== '' ? (string) $anio : null,
-                    'propietario' => is_string($propietario) && trim($propietario) !== '' ? trim($propietario) : null,
-                    'cedula_propietario' => is_string($cedulaPropietario) && trim($cedulaPropietario) !== '' ? trim($cedulaPropietario) : null,
-                    'estado_revision' => $validacion->estado_revision,
-                    'tiene_contrato' => $validacion->ruta_contrato_generado !== null,
-                    'alertas_criticas' => $validacion->alertas_criticas,
-                    'total_deudas' => round((float) ($resumenAuditoria['total_deudas'] ?? 0), 2),
-                    'subido_por' => $validacion->subidor?->name ?? 'Usuario eliminado',
-                    'revisado_por' => $validacion->revisor?->name,
-                    'revisado_en' => $validacion->revisado_en?->toIso8601String(),
-                    'created_at' => $validacion->created_at?->toIso8601String(),
-                ];
-            });
+            $marcaIngreso = isset($datosIngreso['id_marca'])
+                ? ($marcasPorId[$datosIngreso['id_marca']] ?? null)
+                : null;
+            $modeloIngreso = isset($datosIngreso['modelo']) && trim((string) $datosIngreso['modelo']) !== ''
+                ? trim((string) $datosIngreso['modelo'])
+                : null;
+            $anio = $datosDocumento['anio']
+                ?? $datosIngreso['anio']
+                ?? $datosOficiales['anio']
+                ?? null;
+            $propietario = $datosDocumento['propietario']
+                ?? $datosOficiales['propietario']
+                ?? $datosIngreso['vendedor_nombre']
+                ?? null;
+            $cedulaPropietario = $datosDocumento['cedula_propietario']
+                ?? $datosIngreso['vendedor_cedula']
+                ?? null;
+            $puntosPendientes = $validacion->puntos_pendientes;
+
+            return [
+                'id' => $validacion->id,
+                'placa' => $validacion->placa,
+                'categoria_ingreso' => $validacion->categoria_ingreso ?? 'particular',
+                'marca' => $datosDocumento['marca'] ?? $marcaIngreso ?? 'No detectada',
+                'modelo' => $datosDocumento['modelo'] ?? $modeloIngreso ?? 'No detectado',
+                'anio' => $anio !== null && $anio !== '' ? (string) $anio : null,
+                'propietario' => is_string($propietario) && trim($propietario) !== '' ? trim($propietario) : null,
+                'cedula_propietario' => is_string($cedulaPropietario) && trim($cedulaPropietario) !== '' ? trim($cedulaPropietario) : null,
+                'estado_revision' => $validacion->estado_revision,
+                'tiene_contrato' => $validacion->ruta_contrato_generado !== null,
+                'puntos_pendientes' => $puntosPendientes,
+                'esta_completo_para_historial' => $validacion->esta_completo_para_historial,
+                'alertas_criticas' => $validacion->alertas_criticas,
+                'total_deudas' => round((float) ($resumenAuditoria['total_deudas'] ?? 0), 2),
+                'subido_por' => $validacion->subidor?->name ?? 'Usuario eliminado',
+                'revisado_por' => $validacion->revisor?->name,
+                'revisado_en' => $validacion->revisado_en?->toIso8601String(),
+                'created_at' => $validacion->created_at?->toIso8601String(),
+            ];
+        });
+
+        $validaciones = (new LengthAwarePaginator(
+            $itemsMapeados,
+            $coleccionSeleccionada->count(),
+            $porPagina,
+            $paginaActual,
+            ['path' => $request->url()],
+        ))->withQueryString();
 
         return Inertia::render('ValidacionDocumentos/Index', [
             'validaciones' => $validaciones,
@@ -138,6 +144,8 @@ class ValidacionDocumentosController extends Controller
         $validacion->load([
             'subidor:id,name,email',
             'revisor:id,name',
+            'firmasActualizador:id,name',
+            'listoRetiroConfirmador:id,name',
             'tipoContrato:id_tipo_contrato,nombre,requiere_documento',
             'credito.registrador:id,name',
             'pagos' => fn ($query) => $query->with('registrador:id,name')->orderBy('id_pago'),
@@ -254,6 +262,10 @@ class ValidacionDocumentosController extends Controller
         $llavesConfirmadas = $validacion->cantidad_llaves_confirmadas !== null
             ? (int) $validacion->cantidad_llaves_confirmadas
             : (int) ($datosIngresoOriginal['cantidad_llaves_confirmadas'] ?? 0);
+        $ordenAlistamiento = AlistamientoVehiculo::query()
+            ->with('conductor:id,name')
+            ->where('validacion_documento_id', $validacion->id)
+            ->first();
 
         return Inertia::render('ValidacionDocumentos/Show', [
             'validacion' => [
@@ -261,12 +273,53 @@ class ValidacionDocumentosController extends Controller
                 'placa' => $validacion->placa,
                 'placa_discrepancia' => $placaDiscrepancia,
                 'proveedor_nombre' => $proveedorNombre,
-                'lugar_retiro' => is_array($datosIngresoOriginal) ? ($datosIngresoOriginal['lugar_retiro'] ?? null) : null,
+                'lugar_retiro' => $validacion->lugar_retiro
+                    ?? (is_array($datosIngresoOriginal) ? ($datosIngresoOriginal['lugar_retiro'] ?? null) : null),
+                'listo_para_retirar_enviado' => $validacion->listo_retiro_confirmado_en !== null
+                    || ($ordenAlistamiento !== null && $ordenAlistamiento->estado !== 'pendiente_validacion_documental'),
+                'listo_retiro_confirmado_por' => $validacion->listoRetiroConfirmador?->name,
+                'listo_retiro_confirmado_en' => (
+                    $validacion->listo_retiro_confirmado_en
+                    ?? ($ordenAlistamiento !== null && $ordenAlistamiento->estado !== 'pendiente_validacion_documental'
+                        ? $ordenAlistamiento->fecha_inicio
+                        : null)
+                )?->toIso8601String(),
+                'alistamiento_estado' => $ordenAlistamiento?->estado,
+                'conductor_asignado_nombre' => $ordenAlistamiento?->conductor?->name,
+                'puede_marcar_listo_retiro' => $this->puedeMarcarListoParaRetirar($request->user()),
                 'revision_url' => $validacion->ruta_revision === null
                     ? null
                     : route('validacion-documentos.revision', $validacion),
                 'fecha_ultima_revision_manual' => $validacion->fecha_ultima_revision_manual?->format('Y-m-d'),
                 'cantidad_llaves_confirmadas' => $llavesConfirmadas,
+                'control_firmas' => [
+                    'firma_nosotros' => (bool) $validacion->firma_nosotros,
+                    'firma_proveedor' => (bool) $validacion->firma_proveedor,
+                    'contrato_en_oficina' => (bool) $validacion->contrato_en_oficina,
+                    'observacion_firmas' => $validacion->observacion_firmas,
+                    'actualizado_por' => $validacion->firmasActualizador?->name,
+                    'actualizado_en' => $validacion->firmas_actualizado_en?->toIso8601String(),
+                ],
+                'tramites_opcionales' => [
+                    'requiere_transferencia_dominio' => (bool) $validacion->requiere_transferencia_dominio,
+                    'transferencia_dominio_saldada' => (bool) $validacion->transferencia_dominio_saldada,
+                    'monto_transferencia_dominio' => $validacion->monto_transferencia_dominio !== null
+                        ? (float) $validacion->monto_transferencia_dominio
+                        : null,
+                    'transferencia_dominio_saldada_en' => $validacion->transferencia_dominio_saldada_en?->toIso8601String(),
+                    'comprobante_transferencia_dominio_url' => $validacion->ruta_comprobante_transferencia_dominio === null
+                        ? null
+                        : route('validacion-documentos.tramites-opcionales.comprobante', [$validacion, 'transferencia_dominio']),
+                    'requiere_generar_matricula' => (bool) $validacion->requiere_generar_matricula,
+                    'generar_matricula_saldada' => (bool) $validacion->generar_matricula_saldada,
+                    'monto_generar_matricula' => $validacion->monto_generar_matricula !== null
+                        ? (float) $validacion->monto_generar_matricula
+                        : null,
+                    'generar_matricula_saldada_en' => $validacion->generar_matricula_saldada_en?->toIso8601String(),
+                    'comprobante_generar_matricula_url' => $validacion->ruta_comprobante_generar_matricula === null
+                        ? null
+                        : route('validacion-documentos.tramites-opcionales.comprobante', [$validacion, 'generar_matricula']),
+                ],
                 'estado_revision' => $validacion->estado_revision,
                 'datos_documento' => $validacion->datos_documento,
                 'datos_oficiales' => $validacion->datos_oficiales,
@@ -532,6 +585,281 @@ class ValidacionDocumentosController extends Controller
         );
     }
 
+    public function guardarControlFirmas(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+
+        $validated = $request->validate([
+            'firma_nosotros' => ['required', 'boolean'],
+            'firma_proveedor' => ['required', 'boolean'],
+            'contrato_en_oficina' => ['required', 'boolean'],
+            'observacion_firmas' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $firmaNosotros = (bool) $validated['firma_nosotros'];
+        $firmaProveedor = (bool) $validated['firma_proveedor'];
+        $contratoEnOficina = (bool) $validated['contrato_en_oficina'];
+        $observacion = isset($validated['observacion_firmas']) && trim((string) $validated['observacion_firmas']) !== ''
+            ? trim((string) $validated['observacion_firmas'])
+            : null;
+        $usuarioId = $request->user()->id;
+        $ahora = now();
+
+        DB::transaction(function () use (
+            $validacion,
+            $firmaNosotros,
+            $firmaProveedor,
+            $contratoEnOficina,
+            $observacion,
+            $usuarioId,
+            $ahora,
+        ): void {
+            $bloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $payload = [
+                'firma_nosotros' => $firmaNosotros,
+                'firma_proveedor' => $firmaProveedor,
+                'contrato_en_oficina' => $contratoEnOficina,
+                'observacion_firmas' => $observacion,
+                'firmas_actualizado_por' => $usuarioId,
+                'firmas_actualizado_en' => $ahora,
+            ];
+
+            $bloqueada->update($payload);
+
+            if (Vehiculo::query()->whereKey($bloqueada->placa)->exists()) {
+                Documentos_vehiculo::updateOrCreate(
+                    ['id_vehiculo' => $bloqueada->placa],
+                    $payload,
+                );
+
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate([
+                    'nombre' => 'Control de Firmas de Contrato',
+                ]);
+
+                $resumen = sprintf(
+                    'Control de contrato actualizado — Firma Concesionario: %s | Firma Proveedor/Vendedor: %s | Contrato físico en oficina: %s%s',
+                    $firmaNosotros ? 'Completado' : 'Pendiente',
+                    $firmaProveedor ? 'Completado' : 'Pendiente',
+                    $contratoEnOficina ? 'Completado' : 'Pendiente',
+                    $observacion !== null ? " | Obs: {$observacion}" : '',
+                );
+
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $bloqueada->placa,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $usuarioId,
+                    'descripcion' => $resumen,
+                    'fecha_movimiento' => $ahora,
+                ]);
+            }
+        });
+
+        return back()->with('success', 'Control de firmas y posesión física del contrato actualizado.');
+    }
+
+    public function configurarTramitesOpcionales(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+
+        $validated = $request->validate([
+            'requiere_transferencia_dominio' => ['required', 'boolean'],
+            'requiere_generar_matricula' => ['required', 'boolean'],
+        ]);
+
+        $reqTransferencia = (bool) $validated['requiere_transferencia_dominio'];
+        $reqMatricula = (bool) $validated['requiere_generar_matricula'];
+
+        DB::transaction(function () use ($validacion, $reqTransferencia, $reqMatricula): void {
+            $bloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $payload = [
+                'requiere_transferencia_dominio' => $reqTransferencia,
+                'requiere_generar_matricula' => $reqMatricula,
+            ];
+
+            $bloqueada->update($payload);
+
+            if (Vehiculo::query()->whereKey($bloqueada->placa)->exists()) {
+                Documentos_vehiculo::updateOrCreate(
+                    ['id_vehiculo' => $bloqueada->placa],
+                    $payload,
+                );
+            }
+        });
+
+        return back()->with('success', 'Configuración de trámites opcionales actualizada.');
+    }
+
+    public function saldarTramiteOpcional(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+
+        $validated = $request->validate([
+            'tipo' => ['required', 'string', Rule::in(['transferencia_dominio', 'generar_matricula'])],
+            'monto' => ['required', 'numeric', 'min:0.01'],
+            'comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+        ], [
+            'monto.required' => 'Debes ingresar el monto del trámite.',
+            'monto.min' => 'El monto debe ser mayor a $0.00.',
+            'comprobante.required' => 'Debes subir la foto o PDF del comprobante para saldar este trámite.',
+        ]);
+
+        $tipo = (string) $validated['tipo'];
+        $monto = round((float) $validated['monto'], 2);
+        $disk = config('filesystems.default', 'local');
+        if ($disk === 'public') {
+            $disk = 'local';
+        }
+
+        $rutaNueva = $request->file('comprobante')->store(
+            "validacion-documentos/{$validacion->id}/tramites-opcionales/{$tipo}",
+            $disk,
+        );
+
+        if (! is_string($rutaNueva)) {
+            throw new RuntimeException('No se pudo almacenar el comprobante del trámite en almacenamiento privado.');
+        }
+
+        $rutaAnterior = null;
+        $ahora = now();
+        $usuario = $request->user();
+
+        try {
+            DB::transaction(function () use (
+                $validacion,
+                $tipo,
+                $monto,
+                $rutaNueva,
+                $ahora,
+                $usuario,
+                &$rutaAnterior,
+            ): void {
+                $bloqueada = ValidacionDocumento::query()
+                    ->whereKey($validacion->getKey())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($tipo === 'transferencia_dominio') {
+                    $rutaAnterior = $bloqueada->ruta_comprobante_transferencia_dominio;
+                    $montoAnterior = (bool) $bloqueada->transferencia_dominio_saldada
+                        ? (float) ($bloqueada->monto_transferencia_dominio ?? 0)
+                        : 0.0;
+                    $payload = [
+                        'requiere_transferencia_dominio' => true,
+                        'transferencia_dominio_saldada' => true,
+                        'monto_transferencia_dominio' => $monto,
+                        'ruta_comprobante_transferencia_dominio' => $rutaNueva,
+                        'transferencia_dominio_saldada_en' => $ahora,
+                    ];
+                    $etiquetaTramite = 'Transferencia de dominio';
+                    $nombreMovimiento = 'Transferencia de Dominio Saldada';
+                } else {
+                    $rutaAnterior = $bloqueada->ruta_comprobante_generar_matricula;
+                    $montoAnterior = (bool) $bloqueada->generar_matricula_saldada
+                        ? (float) ($bloqueada->monto_generar_matricula ?? 0)
+                        : 0.0;
+                    $tipoContratoPropio = TipoContrato::firstOrCreate(
+                        ['nombre' => 'Propio'],
+                        ['requiere_documento' => false, 'cantidad_documentos' => 0],
+                    );
+                    $payload = [
+                        'requiere_generar_matricula' => true,
+                        'generar_matricula_saldada' => true,
+                        'monto_generar_matricula' => $monto,
+                        'ruta_comprobante_generar_matricula' => $rutaNueva,
+                        'generar_matricula_saldada_en' => $ahora,
+                        'id_tipo_contrato' => $tipoContratoPropio->id_tipo_contrato,
+                    ];
+                    $etiquetaTramite = 'Generación de matrícula';
+                    $nombreMovimiento = 'Generación de Matrícula Saldada';
+                }
+
+                $bloqueada->update($payload);
+
+                $vehiculo = Vehiculo::query()->whereKey($bloqueada->placa)->lockForUpdate()->first();
+                if ($vehiculo !== null) {
+                    Documentos_vehiculo::updateOrCreate(
+                        ['id_vehiculo' => $vehiculo->id_vehiculo],
+                        $payload,
+                    );
+
+                    $delta = round($monto - $montoAnterior, 2);
+                    $updatesVehiculo = [];
+                    if (abs($delta) >= 0.01) {
+                        $updatesVehiculo['costo_adquisicion'] = round((float) $vehiculo->costo_adquisicion + $delta, 2);
+                    }
+                    if ($tipo === 'generar_matricula') {
+                        $updatesVehiculo['ultimo_anio_matricula_pagada'] = (int) $ahora->year;
+                        $updatesVehiculo['matricula_pagada_en'] = $ahora;
+                        $updatesVehiculo['id_tipo_contrato'] = $payload['id_tipo_contrato'];
+                    }
+                    if ($updatesVehiculo !== []) {
+                        $vehiculo->update($updatesVehiculo);
+                    }
+
+                    $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => $nombreMovimiento]);
+                    $detalleCambioPropio = $tipo === 'generar_matricula'
+                        ? ' · Tipo de contrato actualizado automáticamente a Propio.'
+                        : '';
+                    Movimientos_vehiculo::create([
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                        'id_usuario' => $usuario->id,
+                        'descripcion' => sprintf(
+                            '%s saldada por %s · Monto: $%s (sumado al costo del vehículo con comprobante privado)%s',
+                            $etiquetaTramite,
+                            $usuario->name,
+                            number_format($monto, 2, '.', ','),
+                            $detalleCambioPropio,
+                        ),
+                        'fecha_movimiento' => $ahora,
+                    ]);
+                }
+            });
+        } catch (Throwable $exception) {
+            Storage::disk($disk)->delete($rutaNueva);
+            throw $exception;
+        }
+
+        if (is_string($rutaAnterior) && $rutaAnterior !== '' && $rutaAnterior !== $rutaNueva) {
+            Storage::disk($disk)->delete($rutaAnterior);
+        }
+
+        $nombreTexto = $tipo === 'transferencia_dominio' ? 'Transferencia de dominio' : 'Generación de matrícula';
+
+        return back()->with(
+            'success',
+            "{$nombreTexto} saldada correctamente ($".number_format($monto, 2).') con comprobante respaldado.',
+        );
+    }
+
+    public function descargarComprobanteTramiteOpcional(ValidacionDocumento $validacion, string $tipo): StreamedResponse
+    {
+        abort_unless(in_array($tipo, ['transferencia_dominio', 'generar_matricula'], true), 404);
+
+        $ruta = $tipo === 'transferencia_dominio'
+            ? $validacion->ruta_comprobante_transferencia_dominio
+            : $validacion->ruta_comprobante_generar_matricula;
+
+        $disk = config('filesystems.default', 'local');
+        if ($disk === 'public') {
+            $disk = 'local';
+        }
+
+        abort_unless(is_string($ruta) && $ruta !== '' && Storage::disk($disk)->exists($ruta), 404);
+
+        return Storage::disk($disk)->response($ruta, null, [
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public function corregirPlaca(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
         abort_unless($validacion->estado_revision === 'pendiente', 409, 'Solo se puede corregir la placa mientras el expediente está pendiente.');
@@ -567,6 +895,10 @@ class ValidacionDocumentosController extends Controller
                 'placa' => $nuevaPlaca,
                 'datos_ingreso' => $datosIngreso,
             ]);
+
+            AlistamientoVehiculo::query()
+                ->where('validacion_documento_id', $bloqueada->id)
+                ->update(['placa_referencia' => $nuevaPlaca]);
         });
 
         return back()->with('success', "Placa del expediente corregida a {$nuevaPlaca}.");
@@ -1364,6 +1696,15 @@ class ValidacionDocumentosController extends Controller
                         $validacionBloqueada,
                         $rutasImagenesPublicas,
                     );
+
+                    $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Ingreso a Alistamiento']);
+                    Movimientos_vehiculo::create([
+                        'id_vehiculo' => $validacionBloqueada->placa,
+                        'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                        'id_usuario' => $request->user()->id,
+                        'descripcion' => 'Documentación aprobada (Empresa con pago previo). Vehículo enviado a Alistamiento.',
+                        'fecha_movimiento' => now(),
+                    ]);
                 }
             });
         } catch (Throwable $exception) {
@@ -1451,6 +1792,7 @@ class ValidacionDocumentosController extends Controller
 
         try {
             DB::transaction(function () use (
+                $request,
                 $validacion,
                 $rutaComprobante,
                 &$rutaComprobanteAnterior,
@@ -1478,6 +1820,20 @@ class ValidacionDocumentosController extends Controller
                     $validacionBloqueada,
                     $rutasImagenesPublicas,
                 );
+
+                $esEmpresaONuevo = in_array($validacionBloqueada->categoria_ingreso, ['empresa', 'nuevos'], true);
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate([
+                    'nombre' => $esEmpresaONuevo ? 'Registro de Comprobante de Pago' : 'Ingreso a Alistamiento',
+                ]);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $validacionBloqueada->placa,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $request->user()->id,
+                    'descripcion' => $esEmpresaONuevo
+                        ? 'Documentación aprobada y comprobante de pago registrado. Pendiente confirmación manual de Listo para Retirar.'
+                        : 'Documentación aprobada y comprobante registrado. Vehículo enviado a Alistamiento.',
+                    'fecha_movimiento' => now(),
+                ]);
 
                 $validacionBloqueada->update([
                     'estado_revision' => 'aprobada',
@@ -1645,10 +2001,13 @@ class ValidacionDocumentosController extends Controller
                     $rutasImagenesPublicas,
                 );
 
-                $estadoInventario = EstadoVehiculo::firstOrCreate(['nombre' => 'En Inventario']);
+                $estadoDestinoNombre = $validacionBloqueada->categoria_ingreso === 'nuevos'
+                    ? 'Disponible'
+                    : 'En Alistamiento';
+                $estadoDestino = EstadoVehiculo::firstOrCreate(['nombre' => $estadoDestinoNombre]);
                 Vehiculo::query()
                     ->whereKey($validacionBloqueada->placa)
-                    ->update(['id_estado' => $estadoInventario->id_estado]);
+                    ->update(['id_estado' => $estadoDestino->id_estado]);
 
                 if ($formaPago === 'credito') {
                     Credito::create([
@@ -1674,7 +2033,14 @@ class ValidacionDocumentosController extends Controller
                     }
                 }
 
-                $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Ingreso a Inventario']);
+                $esEmpresaONuevo = in_array($validacionBloqueada->categoria_ingreso, ['empresa', 'nuevos'], true);
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate([
+                    'nombre' => $esEmpresaONuevo
+                        ? 'Registro de Comprobante de Pago'
+                        : ($estadoDestinoNombre === 'En Alistamiento'
+                            ? 'Ingreso a Alistamiento'
+                            : 'Ingreso a Inventario'),
+                ]);
                 $etiquetaPago = match ($formaPago) {
                     'contado' => 'Contado',
                     'cuotas' => 'Cuotas ('.count($pagosPreparados).' abono(s))',
@@ -1706,14 +2072,24 @@ class ValidacionDocumentosController extends Controller
                     'id_vehiculo' => $validacionBloqueada->placa,
                     'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                     'id_usuario' => $request->user()->id,
-                    'descripcion' => sprintf(
-                        'Ingreso efectivo al inventario · Forma de pago: %s · Costo de adquisición: $%s%s%s%s.',
-                        $etiquetaPago,
-                        number_format($costoAdquisicion, 2, '.', ','),
-                        $detalleVendedor,
-                        $detalleProveedor,
-                        $detalleRetiro,
-                    ),
+                    'descripcion' => $esEmpresaONuevo
+                        ? sprintf(
+                            'Documentación aprobada y pago registrado (pendiente confirmación manual de Listo para Retirar) · Forma de pago: %s · Costo de adquisición: $%s%s%s%s.',
+                            $etiquetaPago,
+                            number_format($costoAdquisicion, 2, '.', ','),
+                            $detalleVendedor,
+                            $detalleProveedor,
+                            $detalleRetiro,
+                        )
+                        : sprintf(
+                            'Documentación aprobada y enviada a %s · Forma de pago: %s · Costo de adquisición: $%s%s%s%s.',
+                            $estadoDestinoNombre === 'En Alistamiento' ? 'Alistamiento' : 'Inventario',
+                            $etiquetaPago,
+                            number_format($costoAdquisicion, 2, '.', ','),
+                            $detalleVendedor,
+                            $detalleProveedor,
+                            $detalleRetiro,
+                        ),
                     'fecha_movimiento' => now(),
                 ]);
 
@@ -2260,6 +2636,112 @@ class ValidacionDocumentosController extends Controller
             || $user->can('aprobar o rechazar solicitudes de compra');
     }
 
+    private function puedeMarcarListoParaRetirar(\App\Models\User $user): bool
+    {
+        return $user->hasAnyRole([
+            'Administrador',
+            'Administracion',
+            'Administración',
+            'Administrativo',
+        ]) || $user->can('aprobar o rechazar solicitudes de compra');
+    }
+
+    public function marcarListoParaRetirar(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless(
+            $this->puedeMarcarListoParaRetirar($request->user()),
+            403,
+            'Solo Administración o Administrador puede marcar el vehículo como Listo para retirar.',
+        );
+
+        abort_unless(
+            in_array($validacion->categoria_ingreso, ['empresa', 'nuevos'], true),
+            422,
+            'Esta acción aplica únicamente a expedientes de categoría Empresa o Nuevos.',
+        );
+
+        $tienePagoRegistrado = $validacion->ruta_comprobante_pago !== null
+            || $validacion->pagos()->exists()
+            || $validacion->credito()->exists();
+
+        if ($validacion->estado_revision !== 'aprobada' || ! $tienePagoRegistrado) {
+            throw ValidationException::withMessages([
+                'listo_para_retirar' => 'Disponible después de aprobar el expediente y registrar el pago o comprobante correspondiente.',
+            ]);
+        }
+
+        $yaExistia = false;
+        $usuarioId = $request->user()->id;
+        $ahora = now();
+
+        DB::transaction(function () use ($validacion, $usuarioId, $ahora, &$yaExistia): void {
+            $validacionBloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $ordenExistente = AlistamientoVehiculo::query()
+                ->where('validacion_documento_id', $validacionBloqueada->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($ordenExistente !== null && $ordenExistente->estado !== 'pendiente_validacion_documental') {
+                $yaExistia = true;
+
+                return;
+            }
+
+            $datosIngreso = is_array($validacionBloqueada->datos_ingreso) ? $validacionBloqueada->datos_ingreso : [];
+            $lugarRetiro = $validacionBloqueada->lugar_retiro
+                ?? (is_string($datosIngreso['lugar_retiro'] ?? null) ? trim($datosIngreso['lugar_retiro']) : null);
+            $idVehiculoExistente = Vehiculo::query()->whereKey($validacionBloqueada->placa)->value('id_vehiculo');
+
+            if ($ordenExistente !== null) {
+                $ordenExistente->update([
+                    'id_vehiculo' => $ordenExistente->id_vehiculo ?? (is_string($idVehiculoExistente) ? $idVehiculoExistente : null),
+                    'placa_referencia' => $validacionBloqueada->placa,
+                    'lugar_retiro' => ($lugarRetiro !== null && $lugarRetiro !== '') ? $lugarRetiro : $ordenExistente->lugar_retiro,
+                    'estado' => 'listo_para_retirar',
+                    'fecha_inicio' => $ahora,
+                ]);
+            } else {
+                AlistamientoVehiculo::create([
+                    'validacion_documento_id' => $validacionBloqueada->id,
+                    'id_vehiculo' => is_string($idVehiculoExistente) ? $idVehiculoExistente : null,
+                    'placa_referencia' => $validacionBloqueada->placa,
+                    'conductor_user_id' => null,
+                    'user_id' => null,
+                    'lugar_retiro' => $lugarRetiro !== '' ? $lugarRetiro : null,
+                    'estado' => 'listo_para_retirar',
+                    'fecha_inicio' => $ahora,
+                ]);
+            }
+
+            $validacionBloqueada->update([
+                'listo_retiro_confirmado_por' => $usuarioId,
+                'listo_retiro_confirmado_en' => $ahora,
+            ]);
+
+            if (is_string($idVehiculoExistente)) {
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Listo para Retirar']);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $idVehiculoExistente,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $usuarioId,
+                    'descripcion' => 'Confirmado manualmente como Listo para Retirar y enviado a Alistamiento para asignar Conductor.',
+                    'fecha_movimiento' => $ahora,
+                ]);
+            }
+        });
+
+        return back()->with(
+            'success',
+            $yaExistia
+                ? "El vehículo {$validacion->placa} ya fue enviado a Alistamiento en estado Listo para retirar."
+                : "Vehículo {$validacion->placa} marcado como Listo para retirar y enviado a Alistamiento para asignar Conductor.",
+        );
+    }
+
     /**
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
@@ -2479,8 +2961,23 @@ class ValidacionDocumentosController extends Controller
             ]);
         }
 
+        $vehiculoYaIngresadoPorConductor = AlistamientoVehiculo::query()
+            ->where('validacion_documento_id', $validacion->id)
+            ->whereNotNull('id_vehiculo')
+            ->value('id_vehiculo');
+
+        $uniquePlaca = is_string($vehiculoYaIngresadoPorConductor)
+            ? Rule::unique('vehiculos', 'id_vehiculo')->ignore($vehiculoYaIngresadoPorConductor, 'id_vehiculo')
+            : 'unique:vehiculos,id_vehiculo';
+        $uniqueMotor = is_string($vehiculoYaIngresadoPorConductor)
+            ? Rule::unique('vehiculos', 'motor')->ignore($vehiculoYaIngresadoPorConductor, 'id_vehiculo')
+            : 'unique:vehiculos,motor';
+        $uniqueChasis = is_string($vehiculoYaIngresadoPorConductor)
+            ? Rule::unique('vehiculos', 'chasis')->ignore($vehiculoYaIngresadoPorConductor, 'id_vehiculo')
+            : 'unique:vehiculos,chasis';
+
         $datosValidados = Validator::make($datosIngreso, [
-            'id_vehiculo' => ['required', 'string', 'max:20', 'unique:vehiculos,id_vehiculo'],
+            'id_vehiculo' => ['required', 'string', 'max:20', $uniquePlaca],
             'id_marca' => ['required', 'exists:marca_vehiculos,id_marca'],
             'id_clase' => ['required', 'exists:clase_vehiculos,id_clase'],
             'id_pais' => ['required', 'exists:paises,id_pais'],
@@ -2493,8 +2990,8 @@ class ValidacionDocumentosController extends Controller
             'cantidad_llaves_confirmadas' => ['nullable', 'integer', 'min:0', 'max:10'],
             'modelo' => ['required', 'string', 'max:100'],
             'anio' => ['required', 'integer', 'min:1980', 'max:'.(date('Y') + 1)],
-            'motor' => ['required', 'string', 'max:100', 'unique:vehiculos,motor'],
-            'chasis' => ['required', 'string', 'max:100', 'unique:vehiculos,chasis'],
+            'motor' => ['required', 'string', 'max:100', $uniqueMotor],
+            'chasis' => ['required', 'string', 'max:100', $uniqueChasis],
             'cilindraje' => ['required', 'string', 'max:100'],
             'servicio' => ['nullable', 'string', 'max:100'],
             'tipo_vehiculo' => ['nullable', 'string', 'max:100'],
@@ -2579,17 +3076,25 @@ class ValidacionDocumentosController extends Controller
             );
             $atributosVehiculo['id_cliente_vendedor'] = $clienteVendedor->id_cliente;
         }
-        $atributosVehiculo['id_estado'] = EstadoVehiculo::firstOrCreate(['nombre' => 'Creado'])->id_estado;
+        $metodoIngreso = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) ?: 'particular';
+        $estadoInicial = $metodoIngreso === 'nuevos' ? 'Disponible' : 'En Alistamiento';
+        $atributosVehiculo['id_estado'] = EstadoVehiculo::firstOrCreate(['nombre' => $estadoInicial])->id_estado;
         $atributosVehiculo['id_tipo_vehiculo'] = $tipoVehiculo === null
             ? null
             : TipoVehiculo::firstOrCreate(['nombre' => $tipoVehiculo])->id_tipo_vehiculo;
         $atributosVehiculo['id_servicio'] = $servicio === null
             ? null
             : Servicio::firstOrCreate(['nombre' => $servicio])->id_servicio;
-        $metodoIngreso = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) ?: 'particular';
-        $idTipoContratoFinal = $metodoIngreso === 'empresa'
-            ? $this->resolverTipoContratoCompraVenta()->id_tipo_contrato
-            : $validacion->id_tipo_contrato;
+        if ((bool) $validacion->generar_matricula_saldada) {
+            $idTipoContratoFinal = TipoContrato::firstOrCreate(
+                ['nombre' => 'Propio'],
+                ['requiere_documento' => false, 'cantidad_documentos' => 0],
+            )->id_tipo_contrato;
+        } else {
+            $idTipoContratoFinal = $metodoIngreso === 'empresa'
+                ? $this->resolverTipoContratoCompraVenta()->id_tipo_contrato
+                : $validacion->id_tipo_contrato;
+        }
 
         $atributosVehiculo['id_tipo_contrato'] = $idTipoContratoFinal;
         $atributosVehiculo['metodo_ingreso'] = $metodoIngreso;
@@ -2605,6 +3110,11 @@ class ValidacionDocumentosController extends Controller
                     ?? null,
             );
         $atributosVehiculo['lugar_revision'] = $datosValidados['lugar_revision'] ?? null;
+        $atributosVehiculo['lugar_retiro'] = $datosValidados['lugar_retiro'] ?? $validacion->lugar_retiro;
+        $atributosVehiculo['usuario_conductor_id'] = $validacion->usuario_conductor_id
+            ?? ($datosValidados['usuario_conductor_id'] ?? null);
+        $atributosVehiculo['usuario_alistamiento_id'] = $validacion->usuario_alistamiento_id
+            ?? ($datosValidados['usuario_alistamiento_id'] ?? null);
         $atributosVehiculo['cantidad_llaves_confirmadas'] = $validacion->cantidad_llaves_confirmadas !== null
             ? (int) $validacion->cantidad_llaves_confirmadas
             : (int) ($datosValidados['cantidad_llaves_confirmadas'] ?? 0);
@@ -2613,7 +3123,81 @@ class ValidacionDocumentosController extends Controller
             $atributosVehiculo['cantidad_llaves_fisicas'] = 0;
         }
 
-        $vehiculo = Vehiculo::create($atributosVehiculo);
+        $gastosTramitesOpcionales = 0.0;
+        if ((bool) $validacion->transferencia_dominio_saldada && $validacion->monto_transferencia_dominio !== null) {
+            $gastosTramitesOpcionales += (float) $validacion->monto_transferencia_dominio;
+        }
+        if ((bool) $validacion->generar_matricula_saldada && $validacion->monto_generar_matricula !== null) {
+            $gastosTramitesOpcionales += (float) $validacion->monto_generar_matricula;
+            $atributosVehiculo['ultimo_anio_matricula_pagada'] = (int) ($validacion->generar_matricula_saldada_en?->year ?? now()->year);
+            $atributosVehiculo['matricula_pagada_en'] = $validacion->generar_matricula_saldada_en ?? now();
+        }
+        if ($gastosTramitesOpcionales > 0) {
+            $atributosVehiculo['costo_adquisicion'] = round(
+                (float) ($atributosVehiculo['costo_adquisicion'] ?? 0) + $gastosTramitesOpcionales,
+                2,
+            );
+        }
+
+        $vehiculoExistente = Vehiculo::query()->find($atributosVehiculo['id_vehiculo']);
+        if ($vehiculoExistente !== null) {
+            $atributosActualizar = $atributosVehiculo;
+            unset($atributosActualizar['id_vehiculo']);
+            $vehiculoExistente->update($atributosActualizar);
+            $vehiculo = $vehiculoExistente->fresh();
+        } else {
+            $vehiculo = Vehiculo::create($atributosVehiculo);
+        }
+
+        $ordenAlistamientoPrevia = AlistamientoVehiculo::query()
+            ->where('validacion_documento_id', $validacion->id)
+            ->orWhere(static function ($query) use ($vehiculo): void {
+                $query->whereNull('id_vehiculo')
+                    ->where('placa_referencia', $vehiculo->id_vehiculo);
+            })
+            ->first();
+
+        if ($ordenAlistamientoPrevia !== null) {
+            if ($ordenAlistamientoPrevia->estado === 'pendiente_validacion_documental') {
+                // Mantener bloqueado en modo informativo hasta que Administración confirme manualmente "Listo para Retirar"
+                $ordenAlistamientoPrevia->update([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'placa_referencia' => $vehiculo->id_vehiculo,
+                    'lugar_retiro' => $ordenAlistamientoPrevia->lugar_retiro ?? $atributosVehiculo['lugar_retiro'],
+                    'estado' => 'pendiente_validacion_documental',
+                ]);
+            } else {
+                $estadoOrden = $ordenAlistamientoPrevia->entregado_alistamiento_en !== null
+                    ? 'pendiente'
+                    : ($ordenAlistamientoPrevia->estado ?: 'pendiente_retiro');
+
+                $ordenAlistamientoPrevia->update([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'placa_referencia' => $vehiculo->id_vehiculo,
+                    'conductor_user_id' => $ordenAlistamientoPrevia->conductor_user_id ?? $atributosVehiculo['usuario_conductor_id'],
+                    'user_id' => $ordenAlistamientoPrevia->user_id ?? $atributosVehiculo['usuario_alistamiento_id'],
+                    'lugar_retiro' => $ordenAlistamientoPrevia->lugar_retiro ?? $atributosVehiculo['lugar_retiro'],
+                    'estado' => $estadoOrden,
+                ]);
+
+                if ($ordenAlistamientoPrevia->patio_destino_id !== null) {
+                    $vehiculo->update(['id_patio' => $ordenAlistamientoPrevia->patio_destino_id]);
+                }
+            }
+        } elseif ($estadoInicial === 'En Alistamiento' && ! in_array($metodoIngreso, ['empresa', 'nuevos'], true)) {
+            AlistamientoVehiculo::firstOrCreate(
+                ['id_vehiculo' => $vehiculo->id_vehiculo],
+                [
+                    'validacion_documento_id' => $validacion->id,
+                    'placa_referencia' => $vehiculo->id_vehiculo,
+                    'conductor_user_id' => $atributosVehiculo['usuario_conductor_id'],
+                    'user_id' => $atributosVehiculo['usuario_alistamiento_id'],
+                    'lugar_retiro' => $atributosVehiculo['lugar_retiro'],
+                    'estado' => 'pendiente',
+                    'fecha_inicio' => now(),
+                ],
+            );
+        }
 
         $documentosVehiculo = ['id_vehiculo' => $vehiculo->id_vehiculo];
 
@@ -2649,9 +3233,27 @@ class ValidacionDocumentosController extends Controller
             $documentosVehiculo['ruta_comprobante_pago'] = $validacion->ruta_comprobante_pago;
         }
 
-        if (count($documentosVehiculo) > 1) {
-            Documentos_vehiculo::create($documentosVehiculo);
-        }
+        $documentosVehiculo['firma_nosotros'] = (bool) $validacion->firma_nosotros;
+        $documentosVehiculo['firma_proveedor'] = (bool) $validacion->firma_proveedor;
+        $documentosVehiculo['contrato_en_oficina'] = (bool) $validacion->contrato_en_oficina;
+        $documentosVehiculo['observacion_firmas'] = $validacion->observacion_firmas;
+        $documentosVehiculo['firmas_actualizado_por'] = $validacion->firmas_actualizado_por;
+        $documentosVehiculo['firmas_actualizado_en'] = $validacion->firmas_actualizado_en;
+        $documentosVehiculo['requiere_transferencia_dominio'] = (bool) $validacion->requiere_transferencia_dominio;
+        $documentosVehiculo['transferencia_dominio_saldada'] = (bool) $validacion->transferencia_dominio_saldada;
+        $documentosVehiculo['monto_transferencia_dominio'] = $validacion->monto_transferencia_dominio;
+        $documentosVehiculo['ruta_comprobante_transferencia_dominio'] = $validacion->ruta_comprobante_transferencia_dominio;
+        $documentosVehiculo['transferencia_dominio_saldada_en'] = $validacion->transferencia_dominio_saldada_en;
+        $documentosVehiculo['requiere_generar_matricula'] = (bool) $validacion->requiere_generar_matricula;
+        $documentosVehiculo['generar_matricula_saldada'] = (bool) $validacion->generar_matricula_saldada;
+        $documentosVehiculo['monto_generar_matricula'] = $validacion->monto_generar_matricula;
+        $documentosVehiculo['ruta_comprobante_generar_matricula'] = $validacion->ruta_comprobante_generar_matricula;
+        $documentosVehiculo['generar_matricula_saldada_en'] = $validacion->generar_matricula_saldada_en;
+
+        Documentos_vehiculo::updateOrCreate(
+            ['id_vehiculo' => $vehiculo->id_vehiculo],
+            $documentosVehiculo,
+        );
 
         foreach ($rutasImagenesTemporales as $index => $rutaImagenTemporal) {
             $rutaImagenPublica = "vehiculos/{$vehiculo->id_vehiculo}/".basename($rutaImagenTemporal);

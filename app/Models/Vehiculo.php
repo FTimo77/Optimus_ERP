@@ -41,10 +41,15 @@ class Vehiculo extends Model
         'precio_venta',
         'precio_final',
         'ruta_matricula',
+        'ultimo_anio_matricula_pagada',
+        'matricula_pagada_en',
+        'matricula_caducada_notificada_anio',
         'fecha_revision',
         'fecha_caducidad_revision',
         'lugar_revision',
         'lugar_retiro',
+        'usuario_conductor_id',
+        'usuario_alistamiento_id',
         'cantidad_llaves_confirmadas',
         'llaves_en_posesion',
         'cantidad_llaves_fisicas',
@@ -58,6 +63,9 @@ class Vehiculo extends Model
     protected function casts(): array
     {
         return [
+            'ultimo_anio_matricula_pagada' => 'integer',
+            'matricula_pagada_en' => 'datetime',
+            'matricula_caducada_notificada_anio' => 'integer',
             'fecha_revision' => 'datetime',
             'fecha_caducidad_revision' => 'date:Y-m-d',
             'cantidad_llaves_confirmadas' => 'integer',
@@ -174,5 +182,15 @@ class Vehiculo extends Model
     public function documentos(): HasOne
     {
         return $this->hasOne(Documentos_vehiculo::class, 'id_vehiculo', 'id_vehiculo');
+    }
+
+    public function alistamiento(): HasOne
+    {
+        return $this->hasOne(AlistamientoVehiculo::class, 'id_vehiculo', 'id_vehiculo');
+    }
+
+    public function usuarioConductor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'usuario_conductor_id');
     }
 }

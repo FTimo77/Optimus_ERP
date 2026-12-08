@@ -2,7 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\BodegaElemento;
+use App\Models\BodegaKardex;
 use App\Models\CustodiaDocumentoVehiculo;
+use App\Models\CustodiaHerramientaVehiculo;
+use App\Models\Documentos_vehiculo;
 use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\MultaVehiculo;
@@ -17,10 +21,13 @@ use App\Services\Inventario\MultasPagosVehiculoService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 class InventarioVehiculoController extends Controller
 {
@@ -58,6 +65,153 @@ class InventarioVehiculoController extends Controller
         );
 
         return back()->with('success', 'Comprobante registrado y multa marcada como saldada.');
+    }
+
+    public function marcarMatriculaPagada(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeVerDatosFinancieros($request->user()),
+            403,
+            'Solo Administración o Administrador puede registrar el pago de matrícula anual.',
+        );
+
+        $validated = $request->validate([
+            'costo_matricula' => ['nullable', 'numeric', 'min:0'],
+            'anio' => ['nullable', 'integer', 'min:2020', 'max:2100'],
+            'observacion' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $anio = (int) ($validated['anio'] ?? now()->year);
+        $costo = isset($validated['costo_matricula']) && $validated['costo_matricula'] !== ''
+            ? round((float) $validated['costo_matricula'], 2)
+            : 0.0;
+        $observacion = isset($validated['observacion']) && trim((string) $validated['observacion']) !== ''
+            ? trim((string) $validated['observacion'])
+            : null;
+
+        DB::transaction(function () use ($request, $vehiculo, $anio, $costo, $observacion): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $updates = [
+                'ultimo_anio_matricula_pagada' => $anio,
+                'matricula_pagada_en' => now(),
+            ];
+
+            if ($costo > 0) {
+                $updates['costo_adquisicion'] = round((float) $vehiculoBloqueado->costo_adquisicion + $costo, 2);
+            }
+
+            $vehiculoBloqueado->update($updates);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Pago de Matrícula Anual']);
+            $detalleCosto = $costo > 0
+                ? sprintf(' · Costo cargado al vehículo: $%s', number_format($costo, 2, '.', ','))
+                : '';
+            $detalleObs = $observacion !== null ? " · Obs.: {$observacion}" : '';
+
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => "Matrícula anual {$anio} marcada como pagada por {$request->user()->name}{$detalleCosto}{$detalleObs}.",
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with(
+            'success',
+            $costo > 0
+                ? "Matrícula {$anio} de {$vehiculo->id_vehiculo} marcada como pagada y costo ($".number_format($costo, 2).') sumado al costo del vehículo.'
+                : "Matrícula {$anio} de {$vehiculo->id_vehiculo} marcada como pagada.",
+        );
+    }
+
+    public function subirMatriculaActualizada(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $request->validate([
+            'archivo' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+        ], [
+            'archivo.required' => 'Debes seleccionar el PDF o imagen de la matrícula actualizada.',
+        ]);
+
+        // Almacenamiento estrictamente privado en disco 'local' (storage/app/private/documentos/matriculas)
+        $rutaNueva = $request->file('archivo')->store(
+            "documentos/matriculas/{$vehiculo->id_vehiculo}",
+            'local',
+        );
+
+        if (! is_string($rutaNueva)) {
+            throw new RuntimeException('No se pudo almacenar la matrícula actualizada en almacenamiento privado.');
+        }
+
+        $rutaAnterior = null;
+
+        try {
+            DB::transaction(function () use ($request, $vehiculo, $rutaNueva, &$rutaAnterior): void {
+                $docExistente = Documentos_vehiculo::query()
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->lockForUpdate()
+                    ->first();
+
+                $rutaAnterior = $docExistente?->ruta_matricula_actualizada_pdf;
+
+                Documentos_vehiculo::updateOrCreate(
+                    ['id_vehiculo' => $vehiculo->id_vehiculo],
+                    ['ruta_matricula_actualizada_pdf' => $rutaNueva],
+                );
+
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate([
+                    'nombre' => 'Matrícula Actualizada Cargada',
+                ]);
+
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $request->user()->id,
+                    'descripcion' => "Matrícula actualizada (generada) cargada en almacenamiento privado por {$request->user()->name}.",
+                    'fecha_movimiento' => now(),
+                ]);
+            });
+        } catch (Throwable $exception) {
+            Storage::disk('local')->delete($rutaNueva);
+            throw $exception;
+        }
+
+        if (is_string($rutaAnterior) && $rutaAnterior !== '' && $rutaAnterior !== $rutaNueva) {
+            Storage::disk('local')->delete($rutaAnterior);
+        }
+
+        return back()->with('success', "Matrícula actualizada de {$vehiculo->id_vehiculo} guardada correctamente.");
+    }
+
+    public function descargarMatriculaActualizada(Request $request, Vehiculo $vehiculo): StreamedResponse
+    {
+        $ruta = Documentos_vehiculo::query()
+            ->where('id_vehiculo', $vehiculo->id_vehiculo)
+            ->value('ruta_matricula_actualizada_pdf');
+
+        abort_unless(
+            is_string($ruta) && $ruta !== '' && Storage::disk('local')->exists($ruta),
+            404,
+            'No se encontró la matrícula actualizada para este vehículo.',
+        );
+
+        $headers = ['X-Content-Type-Options' => 'nosniff'];
+
+        if ($request->boolean('inline')) {
+            return Storage::disk('local')->response($ruta, null, $headers);
+        }
+
+        $extension = pathinfo($ruta, PATHINFO_EXTENSION) ?: 'pdf';
+
+        return Storage::disk('local')->download(
+            $ruta,
+            "matricula-actualizada-{$vehiculo->id_vehiculo}.{$extension}",
+            $headers,
+        );
     }
 
     public function comprobanteMulta(Request $request, Vehiculo $vehiculo, MultaVehiculo $multa): StreamedResponse
@@ -245,6 +399,15 @@ class InventarioVehiculoController extends Controller
 
     public function descargarDocumento(Request $request, Vehiculo $vehiculo, string $tipo): StreamedResponse
     {
+        if ($this->consultaService->esSoloVendedor($request->user())) {
+            $vehiculo->loadMissing('estado:id_estado,nombre');
+            abort_if(
+                in_array($vehiculo->estado?->nombre, InventarioConsultaService::ESTADOS_OCULTOS_VENDEDOR, true),
+                403,
+                'Este vehículo aún no está disponible para el equipo de ventas.',
+            );
+        }
+
         if (in_array($tipo, ['contrato', 'contrato_2'], true)) {
             abort_unless(
                 $this->consultaService->puedeDescargarContratoEnInventario($request->user()),
@@ -499,5 +662,197 @@ class InventarioVehiculoController extends Controller
                 ? 'Documentación física recibida completa. La venta y el vehículo pasaron a estado Vendido.'
                 : 'Recepción parcial de documentos físicos guardada. Marca todos los documentos requeridos para pasar la unidad a Vendido.',
         );
+    }
+
+    public function solicitarEntregaHerramientas(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeGestionarPatioYEntregas($request->user()),
+            403,
+            'No tienes permiso para solicitar la entrega-recepción de herramientas.',
+        );
+
+        $validated = $request->validate([
+            'elementos_ids' => ['required', 'array', 'min:1'],
+            'elementos_ids.*' => ['required', 'integer', 'exists:bodega_elementos,id'],
+            'usuario_recepcion_id' => ['nullable', 'integer', 'exists:users,id'],
+            'patio_destino_id' => ['nullable', 'integer', 'exists:patios,id_patio'],
+            'observacion' => ['nullable', 'string', 'max:500'],
+        ], [
+            'elementos_ids.required' => 'Debes seleccionar al menos una herramienta de Bodega para solicitar.',
+            'elementos_ids.min' => 'Debes seleccionar al menos una herramienta de Bodega para solicitar.',
+        ]);
+
+        $usuario = $request->user();
+
+        DB::transaction(function () use ($vehiculo, $validated, $usuario): void {
+            $elementos = BodegaElemento::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->whereIn('id', $validated['elementos_ids'])
+                ->where('en_custodia', true)
+                ->lockForUpdate()
+                ->get();
+
+            if ($elementos->isEmpty()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'elementos_ids' => 'Las herramientas seleccionadas ya no están en custodia de Bodega para esta placa.',
+                ]);
+            }
+
+            $yaPendiente = CustodiaHerramientaVehiculo::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->where('estado', 'pendiente_recepcion')
+                ->lockForUpdate()
+                ->exists();
+
+            if ($yaPendiente) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'elementos_ids' => 'Ya existe una solicitud de entrega-recepción de herramientas pendiente para este vehículo.',
+                ]);
+            }
+
+            $nombres = $elementos->pluck('nombre')->implode(', ');
+            $observacion = isset($validated['observacion']) && trim((string) $validated['observacion']) !== ''
+                ? trim((string) $validated['observacion'])
+                : null;
+
+            CustodiaHerramientaVehiculo::query()->create([
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'estado' => 'pendiente_recepcion',
+                'usuario_entrega_id' => $usuario->id,
+                'usuario_recepcion_id' => $validated['usuario_recepcion_id'] ?? null,
+                'patio_destino_id' => $validated['patio_destino_id'] ?? $vehiculo->id_patio,
+                'elementos_ids' => $elementos->pluck('id')->values()->all(),
+                'observacion' => $observacion,
+                'solicitado_en' => now(),
+            ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Solicitud Entrega Herramientas']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Solicitud de entrega-recepción de herramientas desde Bodega al Patio por {$usuario->name}: {$nombres}."
+                    .($observacion ? " Obs.: {$observacion}" : ''),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', "Solicitud de entrega-recepción de herramientas creada para {$vehiculo->id_vehiculo}.");
+    }
+
+    public function confirmarRecepcionHerramientas(
+        Request $request,
+        Vehiculo $vehiculo,
+        CustodiaHerramientaVehiculo $custodiaHerramienta,
+    ): RedirectResponse {
+        abort_unless(
+            $custodiaHerramienta->id_vehiculo === $vehiculo->id_vehiculo,
+            404,
+        );
+
+        $usuario = $request->user();
+        $puedeConfirmar = $this->consultaService->puedeGestionarPatioYEntregas($usuario)
+            || ($custodiaHerramienta->usuario_recepcion_id !== null && (int) $custodiaHerramienta->usuario_recepcion_id === (int) $usuario->id);
+
+        abort_unless(
+            $puedeConfirmar,
+            403,
+            'No tienes permiso para confirmar la recepción física de estas herramientas.',
+        );
+
+        $validated = $request->validate([
+            'elementos_recibidos_ids' => ['required', 'array', 'min:1'],
+            'elementos_recibidos_ids.*' => ['required', 'integer', 'exists:bodega_elementos,id'],
+            'observacion_recepcion' => ['nullable', 'string', 'max:500'],
+        ], [
+            'elementos_recibidos_ids.required' => 'Debes marcar al menos una herramienta recibida conforme en el checklist.',
+            'elementos_recibidos_ids.min' => 'Debes marcar al menos una herramienta recibida conforme en el checklist.',
+        ]);
+
+        $recibidasCount = 0;
+
+        DB::transaction(function () use ($vehiculo, $custodiaHerramienta, $validated, $usuario, &$recibidasCount): void {
+            $custodiaBloqueada = CustodiaHerramientaVehiculo::query()
+                ->whereKey($custodiaHerramienta->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($custodiaBloqueada->estado !== 'pendiente_recepcion') {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'custodia' => 'Esta solicitud de herramientas ya fue confirmada anteriormente.',
+                ]);
+            }
+
+            $idsPermitidos = is_array($custodiaBloqueada->elementos_ids) ? $custodiaBloqueada->elementos_ids : [];
+            $idsConfirmados = array_values(array_intersect(
+                array_map('intval', $validated['elementos_recibidos_ids']),
+                array_map('intval', $idsPermitidos),
+            ));
+
+            if ($idsConfirmados === []) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'elementos_recibidos_ids' => 'Ninguna de las herramientas marcadas pertenece a esta solicitud.',
+                ]);
+            }
+
+            $elementos = BodegaElemento::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->whereIn('id', $idsConfirmados)
+                ->lockForUpdate()
+                ->get();
+
+            $observacionRecepcion = isset($validated['observacion_recepcion']) && trim((string) $validated['observacion_recepcion']) !== ''
+                ? trim((string) $validated['observacion_recepcion'])
+                : null;
+
+            foreach ($elementos as $el) {
+                $stockAnterior = $el->en_custodia ? $el->cantidad : 0;
+
+                $el->update([
+                    'en_custodia' => false,
+                    'ubicacion_actual' => 'En Vehículo / Patio',
+                ]);
+
+                BodegaKardex::query()->create([
+                    'bodega_elemento_id' => $el->id,
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'user_id' => $usuario->id,
+                    'tipo_movimiento' => 'Asignación a Vehículo / Despacho',
+                    'cantidad' => $el->cantidad,
+                    'stock_anterior' => $stockAnterior,
+                    'stock_nuevo' => 0,
+                    'motivo' => sprintf(
+                        'Recepción física en Patio confirmada por %s (Acta #%d)%s',
+                        $usuario->name,
+                        $custodiaBloqueada->id,
+                        $observacionRecepcion ? " — {$observacionRecepcion}" : '',
+                    ),
+                ]);
+            }
+
+            $recibidasCount = $elementos->count();
+
+            $custodiaBloqueada->update([
+                'estado' => 'recibido',
+                'usuario_recepcion_id' => $custodiaBloqueada->usuario_recepcion_id ?? $usuario->id,
+                'elementos_recibidos_ids' => $elementos->pluck('id')->values()->all(),
+                'observacion_recepcion' => $observacionRecepcion,
+                'recibido_en' => now(),
+            ]);
+
+            $nombres = $elementos->pluck('nombre')->implode(', ');
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción Física Herramientas en Patio']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Recepción física de herramientas en Patio confirmada por {$usuario->name}: {$nombres}."
+                    .($observacionRecepcion ? " Obs.: {$observacionRecepcion}" : ''),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', "Recepción física confirmada para {$recibidasCount} herramienta(s) de {$vehiculo->id_vehiculo}. Movimiento registrado en Bodega y Kardex.");
     }
 }

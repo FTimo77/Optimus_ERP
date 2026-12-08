@@ -2,6 +2,7 @@
 
 namespace App\Services\VehiculoIngreso;
 
+use App\Models\AlistamientoVehiculo;
 use App\Models\Clase_Vehiculo;
 use App\Models\Cliente;
 use App\Models\Color_vehiculo;
@@ -19,6 +20,7 @@ use App\Models\TipoCliente;
 use App\Models\TipoContrato;
 use App\Models\TipoVehiculo;
 use App\Models\Transmision;
+use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use Illuminate\Http\RedirectResponse;
@@ -107,6 +109,8 @@ class VehiculoIngresoService
                 'string',
                 'max:255',
             ],
+            'usuario_conductor_id' => ['nullable', 'integer', 'exists:users,id'],
+            'usuario_alistamiento_id' => ['nullable', 'integer', 'exists:users,id'],
             'cantidad_llaves_confirmadas' => ['nullable', 'integer', 'min:0', 'max:10'],
             'modelo' => ['required', 'string', 'max:100'],
             'anio' => ['required', 'integer', 'min:1980', 'max:'.(date('Y') + 1)],
@@ -650,6 +654,11 @@ class VehiculoIngresoService
                     'placa' => $placa,
                     'categoria_ingreso' => 'empresa',
                     'id_tipo_contrato' => $tipoContratoCompraVenta->id_tipo_contrato,
+                    'lugar_retiro' => isset($validated['lugar_retiro']) && trim((string) $validated['lugar_retiro']) !== ''
+                        ? trim((string) $validated['lugar_retiro'])
+                        : null,
+                    'usuario_conductor_id' => $validated['usuario_conductor_id'] ?? null,
+                    'usuario_alistamiento_id' => $validated['usuario_alistamiento_id'] ?? null,
                     'ruta_documento' => $rutaDocumento,
                     'mime_type' => $mimeType,
                     'datos_documento' => array_filter([
@@ -694,6 +703,18 @@ class VehiculoIngresoService
                         'datos_ingreso' => [...$validated, 'imagenes' => $rutasImagenesTemporales],
                     ]);
                 }
+
+                // Registro informativo temprano en Alistamiento (bloqueado hasta "Confirmar Listo para Retirar")
+                AlistamientoVehiculo::create([
+                    'validacion_documento_id' => $validacion->id,
+                    'id_vehiculo' => null,
+                    'placa_referencia' => $placa,
+                    'conductor_user_id' => null,
+                    'user_id' => null,
+                    'lugar_retiro' => $validacion->lugar_retiro,
+                    'estado' => 'pendiente_validacion_documental',
+                    'fecha_inicio' => now(),
+                ]);
 
                 return $validacion;
             });
@@ -755,6 +776,9 @@ class VehiculoIngresoService
             'servicio' => ['nullable', 'string', 'max:100'],
             'tipo_vehiculo' => ['nullable', 'string', 'max:100'],
             'fecha_caducidad_revision' => ['nullable', 'date_format:Y-m-d'],
+            'lugar_retiro' => ['nullable', 'string', 'max:255'],
+            'usuario_conductor_id' => ['nullable', 'integer', 'exists:users,id'],
+            'usuario_alistamiento_id' => ['nullable', 'integer', 'exists:users,id'],
         ]);
 
         $images = $validated['imagenes'] ?? [];
@@ -773,7 +797,7 @@ class VehiculoIngresoService
         }
 
         try {
-            $vehiculo = DB::transaction(function () use ($validated, $imagePaths, $request): Vehiculo {
+            $placaFinal = DB::transaction(function () use ($validated, $imagePaths, $request): string {
                 $placaFinal = $validated['id_vehiculo'] ?? $this->generarPlacaTemporalUnica();
                 $marca = $this->resolverMarcaPorNombre($validated['marca_nombre']);
                 $color = $this->resolverColorPorNombre($validated['color_nombre']);
@@ -784,7 +808,6 @@ class VehiculoIngresoService
                     ?? Pais::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_pais;
                 $idCombustible = Tipo_combustible::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_tipo_combustible;
                 $idTransmision = Transmision::firstOrCreate(['nombre' => 'POR DEFINIR'])->id_transmision;
-                $idEstado = Estado_vehiculo::firstOrCreate(['nombre' => 'En Inventario'])->id_estado;
                 $tipoContratoPropietario = TipoContrato::firstOrCreate(
                     ['nombre' => 'Propietario Optimus'],
                     ['requiere_documento' => false, 'cantidad_documentos' => 0],
@@ -810,21 +833,27 @@ class VehiculoIngresoService
                     ? trim($validated['cilindraje'])
                     : 'POR DEFINIR';
 
-                $vehiculo = Vehiculo::create([
+                $lugarRetiro = isset($validated['lugar_retiro']) && trim((string) $validated['lugar_retiro']) !== ''
+                    ? trim((string) $validated['lugar_retiro'])
+                    : null;
+                $usuarioConductorId = $validated['usuario_conductor_id'] ?? null;
+                $modeloNormalizado = mb_strtoupper($validated['modelo'], 'UTF-8');
+
+                $datosIngreso = [
                     'id_vehiculo' => $placaFinal,
                     'id_marca' => $marca->id_marca,
+                    'marca_nombre' => $marca->nombre,
                     'id_clase' => $idClase,
                     'id_pais' => $idPais,
                     'id_color' => $color->id_color,
+                    'color_nombre' => $color->nombre,
                     'id_tipo_combustible' => $idCombustible,
                     'id_transmision' => $idTransmision,
                     'id_tipo_vehiculo' => $idTipoVehiculo,
+                    'tipo_vehiculo' => $tipoVehiculo,
                     'id_servicio' => $idServicio,
-                    'id_patio' => $request->user()?->id_patio,
-                    'id_estado' => $idEstado,
-                    'id_tipo_contrato' => $tipoContratoPropietario->id_tipo_contrato,
-                    'metodo_ingreso' => 'nuevos',
-                    'modelo' => mb_strtoupper($validated['modelo'], 'UTF-8'),
+                    'servicio' => $servicio,
+                    'modelo' => $modeloNormalizado,
                     'anio' => (int) $validated['anio'],
                     'motor' => $motor,
                     'chasis' => $chasis,
@@ -832,42 +861,51 @@ class VehiculoIngresoService
                     'kilometraje' => 0,
                     'costo_adquisicion' => 0,
                     'fecha_caducidad_revision' => $validated['fecha_caducidad_revision'] ?? null,
-                    'cantidad_llaves_confirmadas' => 0,
-                    'llaves_en_posesion' => false,
-                    'cantidad_llaves_fisicas' => 0,
+                    'lugar_retiro' => $lugarRetiro,
+                    'usuario_conductor_id' => $usuarioConductorId,
+                    'imagenes' => $imagePaths,
+                ];
+
+                // Enviar expediente de categoría Nuevos a Validación Documental y crear registro informativo en Alistamiento
+                $validacionNueva = ValidacionDocumento::create([
+                    'placa' => $placaFinal,
+                    'categoria_ingreso' => 'nuevos',
+                    'id_tipo_contrato' => $tipoContratoPropietario->id_tipo_contrato,
+                    'lugar_retiro' => $lugarRetiro,
+                    'datos_documento' => [
+                        'placa' => $placaFinal,
+                        'marca' => $marca->nombre,
+                        'modelo' => $modeloNormalizado,
+                    ],
+                    'datos_oficiales' => [],
+                    'comparacion' => [[
+                        'campo' => 'Ingreso categoría Nuevos',
+                        'clave' => 'nuevos',
+                        'documento' => 'Vehículo nuevo registrado',
+                        'sistema_web' => 'Pendiente de revisión administrativa',
+                        'coincide' => false,
+                        'estado' => 'informativo',
+                        'nota' => 'Vehículo ingresado bajo categoría Nuevos. Administración puede marcarlo como "Listo para retirar" para enviarlo a Alistamiento.',
+                        'critico' => false,
+                    ]],
+                    'alertas_criticas' => 0,
+                    'estado_revision' => 'pendiente',
+                    'subido_por' => $request->user()->id,
+                    'datos_ingreso' => $datosIngreso,
                 ]);
 
-                foreach ($imagePaths as $index => $imagePath) {
-                    Imagen_vehiculo::create([
-                        'id_vehiculo' => $vehiculo->id_vehiculo,
-                        'ruta_imagen' => $imagePath,
-                        'es_principal' => $index === 0,
-                    ]);
-                }
-
-                // Inicializa expediente documental base (checklist de documentos del vehículo)
-                Documentos_vehiculo::firstOrCreate(
-                    ['id_vehiculo' => $vehiculo->id_vehiculo],
-                    ['id_tipo_contrato' => $tipoContratoPropietario->id_tipo_contrato],
-                );
-
-                // Registra asiento inicial en Kardex (movimientos_vehiculos)
-                $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Ingreso a Inventario']);
-                Movimientos_vehiculo::create([
-                    'id_vehiculo' => $vehiculo->id_vehiculo,
-                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
-                    'id_usuario' => $request->user()->id,
-                    'descripcion' => sprintf(
-                        'Ingreso directo de vehículo nuevo al inventario (%s %s %d · Color: %s).',
-                        $marca->nombre,
-                        $vehiculo->modelo,
-                        $vehiculo->anio,
-                        $color->nombre,
-                    ),
-                    'fecha_movimiento' => now(),
+                AlistamientoVehiculo::create([
+                    'validacion_documento_id' => $validacionNueva->id,
+                    'id_vehiculo' => null,
+                    'placa_referencia' => $placaFinal,
+                    'conductor_user_id' => null,
+                    'user_id' => null,
+                    'lugar_retiro' => $lugarRetiro,
+                    'estado' => 'pendiente_validacion_documental',
+                    'fecha_inicio' => now(),
                 ]);
 
-                return $vehiculo;
+                return $placaFinal;
             });
         } catch (Throwable $exception) {
             if ($imagePaths !== []) {
@@ -877,8 +915,8 @@ class VehiculoIngresoService
             throw $exception;
         }
 
-        return to_route('vehiculos.index')
-            ->with('success', "Vehículo nuevo ({$vehiculo->id_vehiculo}) ingresado directamente al inventario.");
+        return to_route('vehiculos.create')
+            ->with('success', "Vehículo nuevo ({$placaFinal}) enviado a Validación de Documentos.");
     }
 
     private function normalizarPlacaOpcional(mixed $placa): ?string

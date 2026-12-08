@@ -725,3 +725,593 @@ npm run build
   - Nueva ruta `POST /vehiculos/{vehiculo}/recepcion-documentacion-venta` (`vehiculos.recepcion-documentacion-venta.store`) protegida con `middleware(['auth'])` y validación estricta de rol en servidor (`puedeSubirContrato`: `Administrador`, `Administracion`, `Administración`, `Administrativo`; `403` para `Vendedor`).
   - No se exponen documentos confidenciales en disco `public`.
 - **Comandos requeridos en local:** `php artisan migrate` (si no se ejecutó la migración `2026_12_01_140000`), `npm run build`.
+
+
+### 2026-12-03 — Módulo Base, Rol y Etapa Operativa de Alistamiento (`Validación → Alistamiento → Inventario`)
+- **Resumen funcional:** Se implementó la estructura base del nuevo módulo **Alistamiento** como etapa intermedia obligatoria entre la aprobación documental y la disponibilidad comercial en Inventario:
+  - Al aprobar e ingresar un vehículo de categoría `Particular` o `Empresa` desde `ValidacionDocumentosController` (`decidir`, `subirComprobante`, `registrarPago`), la unidad se crea en estado **`En Alistamiento`**, genera automáticamente su registro inicial pendiente en `alistamientos_vehiculos` y registra el evento en Kardex (`Ingreso a Alistamiento`). El flujo de categoría `Nuevos` se mantiene intacto hacia `Disponible`.
+  - Desde la nueva pestaña **Alistamiento** en la barra de navegación (visible para `Alistamiento`, `Jefe de Alistamiento` y `Administrador`, con contador en tiempo real de unidades pendientes), el equipo puede abrir cada vehículo, completar el checklist base de 6 puntos técnicos/estéticos (`Revisión mecánica`, `Carrocería y pintura`, `Limpieza interior y exterior`, `Llantas y frenos`, `Sistema eléctrico y luces`, `Niveles de fluidos`), guardar avances parciales (`en_proceso`) o ejecutar **"Aprobar y Enviar a Inventario"**, lo que marca el alistamiento como `completado`, cambia el vehículo a estado **`Disponible`** y deja constancia en Kardex (`Alistamiento Finalizado`).
+- **Base de datos:**
+  - Migración: `database/migrations/2026_12_03_184000_create_alistamientos_vehiculos_table.php` (tabla `alistamientos_vehiculos` con PK `id_alistamiento`, FK única `id_vehiculo → vehiculos.id_vehiculo` con `onDelete('cascade')`, FK nullable `user_id → users.id`, `estado`, `checklist_verificacion` JSON, `observaciones`, `fecha_inicio`, `fecha_finalizacion`, y creación idempotente de estados `En Alistamiento` y `Disponible` en `estado_vehiculos`).
+  - Seeder actualizado: `database/seeders/RolesAndPermissionsSeeder.php` (crea rol `Alistamiento`, permisos `ver alistamiento`, `gestionar alistamiento`, `aprobar alistamiento`, los asigna a `Alistamiento`, `Jefe de Alistamiento` y `Administrador`, y asegura estados `En Alistamiento` y `Disponible`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_03_184000_create_alistamientos_vehiculos_table.php` (nuevo)
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `app/Models/AlistamientoVehiculo.php` (nuevo)
+  - `app/Models/Vehiculo.php` (relación `alistamiento()`)
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/AlistamientoController.php` (nuevo)
+  - `app/Http/Middleware/HandleInertiaRequests.php` (`alistamiento_pendientes_count`)
+  - `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue` (nuevo)
+  - `tests/Feature/AlistamientoFlujoTest.php` (nuevo)
+- **Rutas, permisos y seguridad:**
+  - Grupo protegido bajo `middleware(['auth', 'role:Alistamiento|Jefe de Alistamiento|Administrador'])`:
+    - `GET /alistamiento` (`alistamiento.index`)
+    - `POST /alistamiento/{vehiculo}/guardar` (`alistamiento.guardar`)
+    - `POST /alistamiento/{vehiculo}/finalizar` (`alistamiento.finalizar`)
+  - No se exponen documentos confidenciales en disco `public`.
+- **Comandos requeridos en local:** `php artisan migrate`, `php artisan db:seed --class=RolesAndPermissionsSeeder`, `npm run build` (ya ejecutados).
+
+
+### 2026-12-04 — Flujo Paralelo de Retiro y Planificación en Alistamiento para Categorías `Empresa` y `Nuevos`
+- **Resumen funcional:** Se conectó el ingreso de vehículos de categorías **`empresa`** y **`nuevos`** (`Vehiculos/Ingreso.vue` + `VehiculoIngresoService`) con el módulo de **Alistamiento** en paralelo:
+  - En `Ingreso.vue` se incorporó el selector de **Usuario responsable de retiro (Rol Alistamiento)** junto a `lugar_retiro`, disponible tanto para **Empresa** como para **Nuevos**.
+  - Al registrar un vehículo **Empresa**, además de enviarse a **Validación de Documentos**, se crea en paralelo su orden en `alistamientos_vehiculos` con estado **`pendiente_retiro`**, vinculada por `validacion_documento_id`, con `user_id` asignado y `lugar_retiro`. Cuando Administración aprueba el expediente en `ValidacionDocumentosController`, la orden previa se **actualiza y vincula** con `id_vehiculo` sin crear duplicados.
+  - Al registrar un vehículo **Nuevos** con `lugar_retiro` o `usuario_alistamiento_id`, se crea igualmente su orden `pendiente_retiro` en `alistamientos_vehiculos` y se deja constancia en Kardex (`movimientos_vehiculos`).
+  - En `Alistamiento/Index.vue` el usuario asignado (o `Administrador` / `Jefe de Alistamiento`) visualiza de inmediato el badge **🚚 Pendiente de Retiro**, el lugar de retiro, el responsable y puede **planificar la fecha/hora de retiro** o **confirmar el retiro realizado** (`POST /alistamiento/ordenes/{alistamiento}/retiro`).
+- **Base de datos:**
+  - Migración: `database/migrations/2026_12_04_122000_add_retiro_planificacion_to_alistamientos_and_ingresos.php` (agrega `lugar_retiro` y `usuario_alistamiento_id` a `validacion_documentos`; `usuario_alistamiento_id` a `vehiculos`; y vuelve nullable `id_vehiculo` en `alistamientos_vehiculos` añadiendo `validacion_documento_id`, `placa_referencia`, `lugar_retiro`, `fecha_planificada_retiro` y `retiro_confirmado_en`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_04_122000_add_retiro_planificacion_to_alistamientos_and_ingresos.php` (nuevo)
+  - `app/Models/AlistamientoVehiculo.php`
+  - `app/Models/ValidacionDocumento.php`
+  - `app/Models/Vehiculo.php`
+  - `app/Http/Controllers/VehiculoIngresoController.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `app/Http/Middleware/HandleInertiaRequests.php`
+  - `routes/web.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Rutas, permisos y seguridad:**
+  - Nueva ruta `POST /alistamiento/ordenes/{alistamiento}/retiro` (`alistamiento.retiro.planificar`) protegida con `middleware(['auth', 'role:Alistamiento|Jefe de Alistamiento|Administrador'])` y verificación de pertenencia (`user_id` del responsable asignado).
+- **Comandos requeridos en local:** `php artisan migrate`, `npm run build` (ya ejecutados).
+
+
+### 2026-12-04 — Recepción Física en Alistamiento (Evidencias Fotográficas + Checklist Sencillo/Completo) y Nuevo Módulo `Compras`
+- **Resumen funcional:** Se amplió la recepción física de vehículos en **Alistamiento** y se creó la estructura base del módulo **Compras** conectado mediante alertas automáticas:
+  - **Evidencias fotográficas privadas:** Permite subir múltiples fotos del estado del vehículo al recibirlo (golpes, rayones, daños), guardadas en el disco configurado (`config('filesystems.default', 'r2')`) bajo `alistamientos/{id}/recepcion` con limpieza ante fallos y servidas únicamente mediante la ruta protegida `alistamiento.fotos.ver` (`X-Content-Type-Options: nosniff`).
+  - **Checklist de Recepción en 2 niveles:**
+    - **A. Checklist Sencillo:** Gata, Llave de ruedas, **Palancas** (mostrado condicionalmente solo cuando `tipo_vehiculo` o `clase` es **Camioneta** o **Camión**, insensible a mayúsculas/tildes), Tapacubos (Presente / Faltante / N/A), selector visual por tarjetas para **Llanta de emergencia** (`Buen estado`, `Desgastada / Media vida`, `En mal estado / Pinchada`, `No tiene / Faltante`) y **Sistema Eléctrico** (interruptor `"Todo el sistema eléctrico está bien"` o selección/detalle de fallos eléctricos).
+    - **B. Checklist Completo:** Verificación técnica integral de 6 puntos + campo opcional de repuestos/insumos requeridos.
+  - **Alertas automáticas a `Compras`:** Al detectar artículos faltantes, llanta de emergencia dañada/ausente, fallos eléctricos o repuestos solicitados, el sistema crea o actualiza automáticamente una solicitud en `solicitudes_compra_alistamiento` visible en la nueva pestaña **Compras** del navbar (roles `Compras` y `Administrador`, con badge contador en tiempo real).
+- **Base de datos:**
+  - Migración: `database/migrations/2026_12_04_125000_add_recepcion_and_compras_alerts_tables.php` (agrega `checklist_sencillo`, `checklist_completo`, `fotos_recepcion`, `fecha_recepcion_fisica` a `alistamientos_vehiculos` y crea la tabla `solicitudes_compra_alistamiento`).
+  - Seeder actualizado: `database/seeders/RolesAndPermissionsSeeder.php` (permisos `ver compras` y `gestionar compras` asignados a `Compras` y `Administrador`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_04_125000_add_recepcion_and_compras_alerts_tables.php` (nuevo)
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `app/Models/SolicitudCompraAlistamiento.php` (nuevo)
+  - `app/Models/AlistamientoVehiculo.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `app/Http/Controllers/ComprasController.php` (nuevo)
+  - `app/Http/Middleware/HandleInertiaRequests.php` (`compras_pendientes_count`)
+  - `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `resources/js/Pages/Compras/Index.vue` (nuevo)
+  - `tests/Feature/AlistamientoRecepcionComprasTest.php` (nuevo)
+- **Rutas, permisos y seguridad:**
+  - `POST /alistamiento/ordenes/{alistamiento}/recepcion` (`alistamiento.recepcion.store`) bajo `role:Alistamiento|Jefe de Alistamiento|Administrador`.
+  - `GET /alistamiento/ordenes/{alistamiento}/fotos/{indice}` (`alistamiento.fotos.ver`) bajo `role:Alistamiento|Jefe de Alistamiento|Compras|Administrador` (disco privado, sin `/storage/...`).
+  - `GET /compras` (`compras.index`) y `PATCH /compras/{solicitud}/estado` (`compras.estado.update`) bajo `role:Compras|Administrador`.
+- **Comandos requeridos en local:** `php artisan migrate`, `php artisan db:seed --class=RolesAndPermissionsSeeder`, `npm run build` (ya ejecutados).
+
+
+### 2026-12-04 — Refactorización Arquitectónica: Nuevo Módulo y Rol `Conductor` (`Ingreso → Conductor → Alistamiento → Inventario`)
+- **Resumen funcional:** Se separó la etapa logística de retiro, traslado e inspección física inicial en su propio rol, módulo y pestaña del navbar (**`Conductor`**), dejando a **`Alistamiento`** enfocado exclusivamente en la preparación técnica/estética para la venta:
+  - **Ingreso (`Vehiculos/Ingreso.vue` — `empresa` y `nuevos`):** El selector junto a `lugar_retiro` ahora lista usuarios con el rol **`Conductor`** (`usuariosConductor`, `usuario_conductor_id`) y crea en paralelo la orden de retiro en `alistamientos_vehiculos` (`estado = 'pendiente_retiro'`, `conductor_user_id`).
+  - **Módulo `Conductor` (`Conductor/Index.vue` + `ConductorController`):** El Conductor ve las unidades asignadas con su lugar de retiro y proveedor, planifica/inicia el traslado, sube fotos de evidencia del estado al recibir, llena el **Checklist Sencillo** (Gata, Llave de ruedas, Palancas condicional para Camioneta/Camión, selector visual de Llanta de emergencia y Fallos eléctricos) + **Checklist Completo** (disparando automáticamente alertas a **`Compras`** si falta algún ítem o repuesto), selecciona el **Patio/Taller destino** y confirma la entrega a **Alistamiento** (registrando Kardex y pasando la unidad a `En Alistamiento`).
+  - **Módulo `Alistamiento` (`Alistamiento/Index.vue` + `AlistamientoController`):** Muestra únicamente las unidades en estado `En Alistamiento` ya entregadas por el Conductor (o aprobadas desde Particular), presentando en modo de solo lectura las fotos y el reporte levantado por el Conductor para completar la preparación técnica y aprobar hacia **Inventario (`Disponible`)**.
+- **Base de datos:**
+  - Migración: `database/migrations/2026_12_04_162500_add_conductor_stage_to_logistica_tables.php` (agrega `usuario_conductor_id` a `validacion_documentos` y `vehiculos`; `conductor_user_id`, `patio_destino_id` y `entregado_alistamiento_en` a `alistamientos_vehiculos`; y estados `Pendiente de Retiro`, `En Traslado Conductor`, `En Alistamiento`, `Disponible` en `estado_vehiculos`).
+  - Seeder actualizado: `database/seeders/RolesAndPermissionsSeeder.php` (crea rol `Conductor` y permisos `ver conductor`, `gestionar traslados conductor`, `registrar recepcion conductor`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_04_162500_add_conductor_stage_to_logistica_tables.php` (nuevo)
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `app/Models/AlistamientoVehiculo.php`, `app/Models/ValidacionDocumento.php`, `app/Models/Vehiculo.php`
+  - `app/Http/Controllers/ConductorController.php` (nuevo)
+  - `app/Http/Controllers/VehiculoIngresoController.php`, `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`, `app/Http/Controllers/AlistamientoController.php`
+  - `app/Http/Middleware/HandleInertiaRequests.php` (`conductor_pendientes_count`)
+  - `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue` (pestaña `Conductor` antes de `Alistamiento`)
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `resources/js/Pages/Conductor/Index.vue` (nuevo)
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Rutas, permisos y seguridad:**
+  - Grupo `Conductor` protegido con `middleware(['auth', 'role:Conductor|Administrador'])`: `GET /conductor` (`conductor.index`), `POST /conductor/{alistamiento}/planificar` (`conductor.planificar`) y `POST /conductor/{alistamiento}/recibir-y-entregar` (`conductor.recibir-y-entregar`).
+  - Fotos de recepción servidas desde el disco privado configurado (`config('filesystems.default', 'r2')`) por ruta protegida `alistamiento.fotos.ver` para `Conductor|Alistamiento|Jefe de Alistamiento|Compras|Administrador`.
+- **Comandos requeridos en local:** `php artisan migrate`, `php artisan db:seed --class=RolesAndPermissionsSeeder`, `npm run build` (ya ejecutados).
+
+
+### 2026-12-04 — Custodia de Documentos en `Conductor`, Ingreso Oficial a Inventario `En Alistamiento` y Bloqueo para `Vendedor`
+- **Resumen funcional:**
+  - **Entrega-recepción de documentos en `Conductor`:** Se reutilizó `<DetalleCustodiaDocumentos />` dentro de la nueva pestaña **C. Entrega de Documentos a Administración** en `Conductor/Index.vue`, filtrando destinatarios con rol `Administracion` / `Administrativo` / `Administrador`, y habilitando también su recepción para Administración dentro de `DetalleVehiculoModal.vue` en Inventario con trazabilidad completa en Kardex.
+  - **Ingreso oficial en `vehiculos` al pasar a `En Alistamiento`:** Al confirmar entrega a Alistamiento desde `ConductorController::recibirYEntregar()`, si la unidad provenía de `ValidacionDocumento` (`empresa`) y aún no existía en `vehiculos`, se crea automáticamente su registro oficial en `vehiculos` en estado **`En Alistamiento`** (evitando duplicados cuando posteriormente se apruebe en `ValidacionDocumentosController`).
+  - **Bloqueo estricto para `Vendedor`:** `InventarioConsultaService::obtenerDatosDashboard()` oculta los estados `En Alistamiento`, `Pendiente de Retiro`, `En Traslado Conductor` y `Adquirido` para usuarios con rol exclusivo `Vendedor` (y bloquea con `403` el acceso directo por URL a documentos en `InventarioVehiculoController::descargarDocumento`), haciéndolos visibles únicamente cuando Alistamiento los cambia a **`Disponible`**.
+- **Archivos modificados:**
+  - `app/Http/Controllers/ConductorController.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `resources/js/Pages/Conductor/Index.vue`
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado). Sin nuevas migraciones.
+
+
+### 2026-12-04 — Alerta/Bloqueo de Venta por Validación Pendiente y Solicitud Automática de Documentos al Entregar (Conductor → Inventario)
+- **Resumen funcional:**
+  - **Alerta Nivel Alto y bloqueo estricto de venta por Validación de Documentos pendiente:**
+    - Se agregó la regla `'pendiente_validacion_documentos' => true` en `config/alertas_inventario.php` (Nivel Alto) y se expuso `pendiente_validacion_documentos` desde `InventarioConsultaService`.
+    - En `Inventario.vue` y `DetalleVehiculoModal.vue`, cualquier vehículo con expediente en `validacion_documentos` aún no aprobado (`estado_revision !== 'aprobada'`) muestra la alerta crítica **«⚠️ Pendiente aprobar filtros en Validación de Documentos — No habilitado para venta»** y deshabilita el botón de venta.
+    - En `MisVentasController::iniciar()`, se habilitó también el estado `'disponible'` junto a `'en inventario'`, pero se rechaza estrictamente con error de validación cualquier intento de iniciar venta/reserva mientras la validación documental no esté en estado `'aprobada'`.
+  - **Eliminación del módulo manual en `Conductor` + Solicitud Automática en `Inventario`:**
+    - Se retiró `<DetalleCustodiaDocumentos />` de `Conductor/Index.vue`.
+    - Al marcar **"Confirmar entrega a Alistamiento"** en `ConductorController::recibirYEntregar()`, el sistema crea automáticamente las solicitudes pendientes (`estado = 'pendiente_recepcion'`) en `custodia_documentos_vehiculos` (`matricula` y `llaves`) identificando al Conductor que entregó el vehículo y fecha/hora, visibles de inmediato en `Inventario.vue` / `DetalleVehiculoModal.vue` para que Administración confirme la recepción con 1 clic y quede registrado en Kardex.
+- **Archivos modificados:**
+  - `config/alertas_inventario.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Http/Controllers/ConductorController.php`
+  - `resources/js/Pages/Conductor/Index.vue`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado). Sin nuevas migraciones.
+
+
+### 2026-12-04 — Traslado de Asignación de Patio Definitivo de `Conductor` hacia `Alistamiento`
+- **Resumen funcional:**
+  - **En `Conductor` (`Conductor/Index.vue` y `ConductorController.php`):** Se eliminó el selector y campo de patio destino; al confirmar la entrega, el vehículo ingresa al inventario en estado **`En Alistamiento`** con el patio transitorio **`Alistamiento`**.
+  - **En `Alistamiento` (`Alistamiento/Index.vue` y `AlistamientoController.php`):** Se incorporó la lista desplegable obligatoria **🏢 Patio Destino en Inventario** (excluyendo el patio transitorio `Alistamiento`), exigiendo seleccionar un patio real al ejecutar **"Aprobar y Enviar a Inventario"** (`AlistamientoController::finalizar()`), actualizando `vehiculos.id_patio`, pasando el estado a **`Disponible`** y registrando el patio asignado en el Kardex (`movimientos_vehiculos`).
+- **Archivos modificados:**
+  - `app/Http/Controllers/ConductorController.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Pages/Conductor/Index.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado). Sin nuevas migraciones.
+
+
+### 2026-12-04 — Flujo Unificado de Categoría `Nuevos` (`Ingreso → Conductor → Inventario En Alistamiento → Alistamiento + Patio → Disponible`)
+- **Resumen funcional:** Se modificó el flujo de vehículos de categoría **`nuevos`** para que ya no entren directamente a `vehiculos` como disponibles al registrarse:
+  1. **Ingreso (`VehiculoIngresoService::registrarVehiculoNuevo`):** Registra el expediente base en `validacion_documentos` (`categoria_ingreso = 'nuevos'`, `estado_revision = 'aprobada'`) y crea la orden `pendiente_retiro` en el módulo **`Conductor`** (sin insertar todavía en `vehiculos`).
+  2. **Conductor (`ConductorController::recibirYEntregar`):** Al marcar el vehículo nuevo como **entregado**, se crea oficialmente en `vehiculos` con estado **`En Alistamiento`** (patio transitorio `Alistamiento`, visible para Administración pero oculto para `Vendedor`), adjunta sus fotos y expediente base, genera automáticamente las 3 solicitudes de custodia (**Matrícula, Llaves y RV**) para Administración y pasa la unidad a **`Alistamiento`**.
+  3. **Alistamiento (`Alistamiento/Index.vue` + `AlistamientoController`):** Identifica las unidades nuevas con el badge **✨ Nuevo**, exige seleccionar el **Patio destino** definitivo y al finalizar cambia el estado a **`Disponible`** (habilitándolo para Vendedores en Inventario) con registro en Kardex.
+- **Archivos modificados:**
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ConductorController.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado). Sin nuevas migraciones.
+
+
+### 2026-12-04 — Checklist Dinámico de Documentación y Llaves en `Conductor` → Solicitud Selectiva en `Inventario (Administración)`
+- **Resumen funcional:** Se agregó la sección **«Documentación y Llaves Recibidas Físicamente»** dentro del modal de recepción de `Conductor/Index.vue` con verificación explícita de **Matrícula física** (`tiene_matricula`), **Certificado RTV** (`tiene_rtv`), **Llaves del vehículo** (`tiene_llaves` + `cantidad_llaves_recibidas`) y observación breve:
+  - Al confirmar la entrega a Alistamiento en `ConductorController::recibirYEntregar()`, la solicitud automática en `custodia_documentos_vehiculos` (`estado = 'pendiente_recepcion'`) se construye **dinámicamente únicamente con los ítems marcados como recibidos por el Conductor**, anotando en observaciones los no entregados por el proveedor.
+  - Si el Conductor no recibió ninguno de los 3 elementos, **no** se crea ninguna solicitud vacía en custodia y se deja constancia explícita en el Kardex (`movimientos_vehiculos`).
+- **Archivos modificados:**
+  - `app/Models/AlistamientoVehiculo.php` (`checklistDocumentacionPorDefecto`, `normalizarChecklistDocumentacion`)
+  - `app/Http/Controllers/ConductorController.php`
+  - `resources/js/Pages/Conductor/Index.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado). Sin nuevas migraciones.
+
+
+### 2026-12-07 — Nuevo Flujo de Retiro (`Ingreso → Validación "Listo para retirar" → Alistamiento asigna Conductor → Conductor → Alistamiento`)
+- **Resumen funcional:** Se reordenó la coordinación de retiro para las categorías **`empresa`** y **`nuevos`**:
+  1. **Ingreso (`Vehiculos/Ingreso.vue`, `VehiculoIngresoController`, `VehiculoIngresoService`):** Se eliminó el selector de Conductor y la creación inmediata de órdenes en Conductor/Alistamiento. Al guardar un ingreso de `empresa` o `nuevos`, se envía únicamente a **Validación de Documentos** conservando `lugar_retiro` como dato informativo.
+  2. **Validación Documental (`ValidacionDocumentos/Show.vue`, `ValidacionDocumentosController::marcarListoParaRetirar`):** Nuevo bloque/botón exclusivo para **Administración / Administrador** (*«Configurar como Listo para Retirar / Enviar a Alistamiento»*), idempotente (sin duplicados), que crea la orden en `alistamientos_vehiculos` con estado `'listo_para_retirar'`.
+  3. **Alistamiento (`Alistamiento/Index.vue`, `AlistamientoController::asignarConductor`):** Muestra los vehículos en estado `'listo_para_retirar'` con un selector de usuarios con rol **`Conductor`** (`usuariosConductor`) y el botón **«🚚 Asignar Conductor para Retiro»**, que pasa la orden a `'pendiente_retiro'` y la habilita en el módulo del Conductor seleccionado.
+- **Archivos modificados:**
+  - `app/Http/Controllers/VehiculoIngresoController.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `app/Http/Middleware/HandleInertiaRequests.php`
+  - `routes/web.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/AlistamientoFlujoTest.php`
+- **Rutas y permisos nuevos:**
+  - `POST /validacion-documentos/{validacion}/listo-para-retirar` (`validacion-documentos.listo-para-retirar`) — solo `Administrador`, `Administracion`, `Administrativo` o permiso `aprobar o rechazar solicitudes de compra`.
+  - `POST /alistamiento/ordenes/{alistamiento}/asignar-conductor` (`alistamiento.asignar-conductor`) — `role:Alistamiento|Jefe de Alistamiento|Administrador`.
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado). Sin nuevas migraciones.
+
+
+---
+
+## 2026-12-07 — Validación Documental: Control de Firmas/Posesión de Contrato e Índice Lateral Sticky
+
+- **Resumen funcional:**
+  - Se incorporó un nuevo módulo de checklist llamado **"Control de Firmas y Posesión Física del Contrato"** dentro de `ValidacionDocumentos/Show.vue` (disponible en categorías `empresa`, `particular` y `nuevos`) para registrar tres hitos independientes con badges visuales (*Completado* / *Pendiente*) y observación opcional:
+    1. Firma de nosotros (Concesionario) (`firma_nosotros`).
+    2. Firma del proveedor / vendedor (`firma_proveedor`).
+    3. Posesión del contrato físico en nuestra oficina (`contrato_en_oficina`).
+  - Al guardar el checklist, el estado se persiste en `validacion_documentos` junto con trazabilidad de usuario y fecha (`firmas_actualizado_por`, `firmas_actualizado_en`), se sincroniza automáticamente con `documentos_vehiculos` y registra un evento en el Kardex (`movimientos_vehiculos` con tipo `Control de Firmas de Contrato`) cuando el vehículo ya existe en `vehiculos`; además, si el vehículo se aprueba posteriormente, `crearVehiculoDesdeExpediente` propaga estos campos al registro de `documentos_vehiculos`.
+  - Se reorganizó `ValidacionDocumentos/Show.vue` en un layout responsive de 2 columnas en escritorio (`lg:grid-cols-12`): columna izquierda (`lg:col-span-3`) con un **índice lateral sticky** dinámico según los módulos visibles, indicador de estado por sección (verde completado, ámbar pendiente, rojo alerta crítica), desplazamiento suave (`scrollIntoView`) y resaltado automático de la sección visible con `IntersectionObserver`; en móvil/tablet (`< lg`) se muestra una barra horizontal desplazable compacta en la parte superior.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_143500_add_control_firmas_contrato_to_validacion_and_documentos.php` (con verificación `Schema::hasColumn`) que agrega `firma_nosotros`, `firma_proveedor`, `contrato_en_oficina`, `observacion_firmas`, `firmas_actualizado_por` (FK a `users.id` con `nullOnDelete`) y `firmas_actualizado_en` a `validacion_documentos` y `documentos_vehiculos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_143500_add_control_firmas_contrato_to_validacion_and_documentos.php`
+  - `app/Models/ValidacionDocumento.php`
+  - `app/Models/documentos_vehiculo.php`
+  - `routes/web.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Components/ValidacionDocumentos/ControlFirmasContratoCard.vue`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/ValidacionControlFirmasTest.php`
+- **Rutas, permisos y seguridad:**
+  - Nueva ruta autenticada `PATCH /validacion-documentos/{validacion}/control-firmas` (`validacion-documentos.control-firmas.update`) protegida por middleware `auth`. No expone archivos privados ni altera la política de almacenamiento en disco `local`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+---
+
+## 2026-12-07 — Validación Documental: Confirmación Manual Explícita de "Listo para Retirar"
+
+- **Resumen funcional:**
+  - Se eliminó la creación automática de `AlistamientoVehiculo` dentro de `ValidacionDocumentosController::crearVehiculoDesdeExpediente()` para las categorías `empresa` y `nuevos` al subir el comprobante o registrar la forma de pago (`subirComprobante` / `registrarFormaPago`). Ahora subir el comprobante únicamente registra el pago/abono del expediente y aprueba el registro sin enviarlo aún a **Alistamiento**.
+  - En `ValidacionDocumentos/Show.vue`, el bloque de **"Confirmar Listo para Retirar"** (ubicado justo debajo de Aprobación / Rechazo para roles `Administrador` / `Administración` / `Administrativo` en categorías `empresa` y `nuevos`) permanece deshabilitado hasta que el expediente esté aprobado y tenga el comprobante/pago registrado, y requiere un clic manual explícito para enviar el vehículo a **Alistamiento**.
+  - Al confirmar manualmente en `marcarListoParaRetirar()`, se crea la orden en `alistamientos_vehiculos` en estado `listo_para_retirar`, se guarda quién y cuándo confirmó (`listo_retiro_confirmado_por`, `listo_retiro_confirmado_en`), se registra el evento en Kardex (`movimientos_vehiculos`) y la vista reemplaza el botón por el badge informativo *"✓ Confirmado como Listo para Retirar — Enviado a Alistamiento"* con fecha y usuario.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_144600_add_listo_retiro_confirmado_to_validacion_documentos.php` que agrega `listo_retiro_confirmado_por` (FK a `users.id` con `nullOnDelete`) y `listo_retiro_confirmado_en` en `validacion_documentos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_144600_add_listo_retiro_confirmado_to_validacion_documentos.php`
+  - `app/Models/ValidacionDocumento.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/ValidacionListoParaRetirarManualTest.php`
+- **Rutas, permisos y seguridad:**
+  - Reutiliza `POST /validacion-documentos/{validacion}/listo-para-retirar` (`validacion-documentos.listo-para-retirar`) protegido por `auth` y validación de rol (`Administrador`, `Administracion`, `Administración`, `Administrativo` o permiso `aprobar o rechazar solicitudes de compra`).
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+---
+
+## 2026-12-07 — Alistamiento: Visibilidad Informativa Temprana (`pendiente_validacion_documental`) y Desbloqueo Exclusivo al Confirmar "Listo para Retirar"
+
+- **Resumen funcional:**
+  - Al registrar el ingreso de vehículos de categoría `empresa` o `nuevos` (`VehiculoIngresoService::enviarEmpresaARevision` y `registrarVehiculoNuevo`), se crea de inmediato un registro informativo en `alistamientos_vehiculos` con estado `pendiente_validacion_documental` para dar visibilidad anticipada en el módulo de **Alistamiento**.
+  - En `Alistamiento/Index.vue` y `AlistamientoController`, las unidades en estado `pendiente_validacion_documental` se muestran en modo **solo lectura** (badge **"🔒 Pendiente validación documental"**, sin botón de asignar conductor, checklist ni patio, y con bloqueo `409` en backend para `asignarConductor`, `guardar` y `finalizar`).
+  - Al aprobar el expediente o subir el comprobante de pago en `ValidacionDocumentosController::crearVehiculoDesdeExpediente()`, la orden existente se vincula a `id_vehiculo` pero **permanece en `pendiente_validacion_documental`** sin desbloquearse.
+  - Únicamente al hacer clic manual en **"Confirmar Listo para Retirar"** (`ValidacionDocumentosController::marcarListoParaRetirar()`), el mismo registro en `alistamientos_vehiculos` (sin duplicados) pasa de `pendiente_validacion_documental` a `listo_para_retirar`, habilitando la asignación de Conductor y el resto del flujo operativo.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_151000_widen_estado_column_in_alistamientos_vehiculos.php` que amplía `alistamientos_vehiculos.estado` de `VARCHAR(30)` a `VARCHAR(50)` para soportar `pendiente_validacion_documental` (31 caracteres).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_151000_widen_estado_column_in_alistamientos_vehiculos.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/ValidacionListoParaRetirarManualTest.php`
+- **Rutas, permisos y seguridad:**
+  - Sin nuevas rutas; mantiene la protección por roles/middleware existente y añade validación de estado (`409 Conflict`) en `AlistamientoController::asignarConductor`, `guardar` y `finalizar`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+---
+
+## 2026-12-07 — Validación Documental: Regla de Cierre Total (100%) para Historial de Aprobaciones
+
+- **Resumen funcional:**
+  - Se modificó la clasificación entre la bandeja activa (**En proceso / Por revisar**) y el **Historial de aprobaciones** en Validación de Documentos para que un expediente aprobado **permanezca en la bandeja activa** mientras conserve al menos un punto pendiente (comprobante/cuotas de pago, documentación obligatoria, firmas y posesión física del contrato —omitiendo contratos con `requiere_documento = false` o *Firma directa*—, o confirmación manual de *Listo para retirar* en categorías `empresa` y `nuevos`).
+  - Solo cuando `puntos_pendientes` está vacío (`esta_completo_para_historial === true`) el expediente pasa automáticamente al **Historial de aprobaciones**.
+  - En `ValidacionDocumentos/Index.vue` se muestra el badge **"Aprobado — Con puntos pendientes"** junto con el detalle exacto (`Falta: ...`) de los requisitos pendientes por cerrar.
+- **Base de datos:** Sin nuevas migraciones.
+- **Archivos creados o modificados:**
+  - `app/Models/ValidacionDocumento.php` (`getPuntosPendientesAttribute`, `getEstaCompletoParaHistorialAttribute`)
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`index`)
+  - `resources/js/Composables/useValidacionFiltros.js`
+  - `resources/js/Pages/ValidacionDocumentos/Index.vue`
+  - `tests/Feature/ValidacionHistorialCierreTest.php`
+- **Rutas, permisos y seguridad:** Sin cambios en rutas ni permisos; mantiene las políticas vigentes.
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-07 — Alistamiento y Conductor: Priorización de Retiros (`Alta`, `Media`, `Baja`)
+
+- **Resumen funcional:**
+  - Se incorporó un sistema de priorización de retiros (`alta`, `media` por defecto, `baja`) al asignar Conductor en el módulo de **Alistamiento** (`Alistamiento/Index.vue` y `AlistamientoController::asignarConductor`), mostrando un selector visual de 3 niveles y un badge informativo de prioridad mientras la unidad se encuentra en estado **"Pendiente de retirar"**.
+  - En el módulo **Conductor** (`ConductorController::index` y `Conductor/Index.vue`), las órdenes pendientes se ordenan automáticamente por prioridad (**Alta → Media → Baja**) y por antigüedad (`created_at ASC`) dentro de una misma prioridad (en SQL con `CASE prioridad` compatible con MySQL/SQLite y con ordenamiento de respaldo en Vue). Cada fila muestra un badge destacado (`🔴 Prioridad Alta`, `🟡 Prioridad Media`, `🔵 Prioridad Baja`) y resalta el borde izquierdo en rojo para las de prioridad **Alta**.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_154000_add_prioridad_to_alistamientos_vehiculos.php` que agrega la columna `prioridad` (`VARCHAR(20)`, default `'media'`, indexada) en `alistamientos_vehiculos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_154000_add_prioridad_to_alistamientos_vehiculos.php`
+  - `app/Models/AlistamientoVehiculo.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `app/Http/Controllers/ConductorController.php`
+  - `resources/js/Pages/Conductor/Index.vue`
+  - `tests/Feature/AlistamientoPrioridadRetiroTest.php`
+- **Rutas, permisos y seguridad:** Reutiliza `POST /alistamiento/ordenes/{alistamiento}/asignar-conductor` con validación `prioridad => ['nullable', 'string', 'in:alta,media,baja']`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+---
+
+## 2026-12-07 — Módulo Conductor: Refactorización Modular (`Index.vue` + `Show.vue`)
+
+- **Resumen funcional:**
+  - Se separó el módulo **Conductor** siguiendo el patrón `Index.vue` + `Show.vue` del ERP:
+    - `Conductor/Index.vue` quedó como bandeja ligera enfocada únicamente en listar retiros ordenados por prioridad (`Alta → Media → Baja`), con buscador, filtros por estado y prioridad, y enlace `Link` de Inertia hacia `route('conductor.show', orden.id_alistamiento)`.
+    - `Conductor/Show.vue` es la nueva ficha dedicada de inspección y entrega, organizada en 4 secciones claras: (1) Evidencia Fotográfica, (2) Checklist de Documentación y Llaves Recibidas Físicamente (solicitud dinámica a Administración), (3) Checklist Sencillo (accesorios con Palancas condicional para Camioneta/Camión, llanta de emergencia y sistema eléctrico) y (4) Checklist Completo y Observaciones (con alerta automática a Compras), más barra de acción final para guardar avance o confirmar entrega a Alistamiento.
+  - En `ConductorController`, `index()` devuelve un payload liviano, `show()` valida que la orden pertenezca al Conductor (o Administrador, devolviendo `403` si pertenece a otro conductor), y `recibirYEntregar()` redirige a `route('conductor.index')` al confirmar entrega.
+- **Base de datos:** Sin nuevas migraciones.
+- **Archivos creados o modificados:**
+  - `routes/web.php` (`GET /conductor/{alistamiento}` -> `conductor.show`)
+  - `app/Http/Controllers/ConductorController.php` (`index`, `show`, `recibirYEntregar`)
+  - `resources/js/Pages/Conductor/Index.vue`
+  - `resources/js/Pages/Conductor/Show.vue`
+  - `tests/Feature/ConductorShowTest.php`
+- **Rutas, permisos y seguridad:** Nueva ruta `conductor.show` protegida por `middleware(['auth', 'role:Conductor|Administrador'])` más verificación de pertenencia `conductor_user_id` en el controlador.
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-07 — Módulo Conductor: Vista Única en Acordeón Modular (`Components/Conductor/*`)
+
+- **Resumen funcional:**
+  - Se consolidó el módulo **Conductor** en una única vista principal (`Conductor/Index.vue`) con tarjetas desplegables en acordeón ordenadas automáticamente por prioridad (**Alta → Media → Baja**), eliminando la ruta y página separada `conductor.show` / `Conductor/Show.vue` para que toda la gestión ocurra en la misma pantalla sin cambiar de URL.
+  - Se modularizó la tarjeta desplegable en 5 subcomponentes independientes bajo `resources/js/Components/Conductor/`:
+    1. `OrdenConductorCard.vue` (tarjeta acordeón y coordinación de envío/entrega).
+    2. `SeccionFotosRecepcion.vue` (subida, previsualización y eliminación de fotos).
+    3. `ChecklistDocumentacionLlaves.vue` (verificación física de Matrícula, RTV y Llaves con solicitud dinámica a Administración).
+    4. `ChecklistSencilloConductor.vue` (accesorios con Palancas condicionales, llanta de emergencia y sistema eléctrico).
+    5. `ChecklistCompletoConductor.vue` (inspección integral, repuestos con alerta a Compras y observaciones).
+- **Base de datos:** Sin nuevas migraciones.
+- **Archivos creados, modificados o eliminados:**
+  - Eliminados: `resources/js/Pages/Conductor/Show.vue`, `tests/Feature/ConductorShowTest.php`.
+  - Modificados: `routes/web.php`, `app/Http/Controllers/ConductorController.php`, `resources/js/Pages/Conductor/Index.vue`.
+  - Creados: `resources/js/Components/Conductor/OrdenConductorCard.vue`, `SeccionFotosRecepcion.vue`, `ChecklistDocumentacionLlaves.vue`, `ChecklistSencilloConductor.vue`, `ChecklistCompletoConductor.vue`.
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-07 — Inventario: Alerta Automática de Matrícula Caducada por Último Dígito de Placa y Scheduler Mensual
+
+- **Resumen funcional:**
+  - Se implementó una alerta determinista de nivel **`alto`** en el motor de alertas de Inventario (`config/alertas_inventario.php` + `InventarioConsultaService::evaluarMatriculaCaducada`) basada en el calendario oficial de matriculación vehicular de Ecuador (`1→Feb`, `2→Mar`, `3→Abr`, `4→May`, `5→Jun`, `6→Jul`, `7→Ago`, `8→Sep`, `9→Oct`, `0→Nov`).
+  - Aplica únicamente a vehículos **no vendidos** activos en inventario cuya matrícula del año en curso no conste como pagada (`ultimo_anio_matricula_pagada < añoActual`) y cuyo mes límite ya fue superado (`mesActual > mesLimite`), mostrando el badge **`🚨 Matrícula caducada — Hay que pagar`** en `Inventario.vue` y un banner con acción rápida **"✓ Marcar matrícula pagada"** (con costo opcional acumulable al costo del vehículo y registro en Kardex) en `DetalleVehiculoModal.vue`.
+  - Se creó el comando Artisan `php artisan inventario:verificar-matriculas-caducadas` y se programó en `routes/console.php` para ejecutarse automáticamente el día 1 de cada mes a las 08:00 (`->monthlyOn(1, '08:00')`), dejando constancia auditable en Kardex sin duplicar notificaciones en el mismo año.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_161000_add_matricula_anual_to_vehiculos.php` que agrega `ultimo_anio_matricula_pagada`, `matricula_pagada_en` y `matricula_caducada_notificada_anio` a `vehiculos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_161000_add_matricula_anual_to_vehiculos.php`
+  - `app/Models/vehiculo.php`
+  - `config/alertas_inventario.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `routes/web.php` (`POST /vehiculos/{vehiculo}/matricula-pagada` -> `vehiculos.matricula.pagada`)
+  - `app/Console/Commands/VerificarMatriculasCaducadas.php`
+  - `routes/console.php`
+  - `resources/js/Pages/vehiculos/Inventario.vue`
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `tests/Feature/InventarioAlertaMatriculaCaducadaTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force`, `npm run build` (ambos ya ejecutados) y cron del scheduler de Laravel (`php artisan schedule:run`).
+
+
+---
+
+## 2026-12-07 — Inventario: Validación por Fecha de Ingreso en Alerta de Matrícula Caducada
+
+- **Resumen funcional:**
+  - Se agregó la validación de vigencia por fecha de ingreso (`vehiculos.created_at`) en `InventarioConsultaService::evaluarMatriculaCaducada()` (compartida por la vista en tiempo real y el comando mensual `inventario:verificar-matriculas-caducadas`):
+    - Si el vehículo ingresó al inventario en el **año actual** y en un **mes posterior** al mes límite de su placa (`created_at->year === now()->year && created_at->month > $mesLimite`), se omite la alerta durante ese año de ingreso y solo se activará a partir del siguiente año una vez superado su mes límite.
+    - Si ingresó antes de su mes límite en el mismo año o en un año anterior y sigue sin venderse ni registrar pago del año actual, se dispara la alerta de nivel `alto` con el mensaje `"🚨 Matrícula caducada — Hay que pagar (Dígito X venció en [Mes])"`.
+- **Archivos modificados:**
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `tests/Feature/InventarioAlertaMatriculaCaducadaTest.php`
+
+
+---
+
+## 2026-12-07 — Validación Documental: Trámites Opcionales (Transferencia de Dominio y Generar Matrícula)
+
+- **Resumen funcional:**
+  - Se incorporó un módulo opcional en `ValidacionDocumentos/Show.vue` (**"Trámites Opcionales: Transferencia de Dominio y Matriculación"**) e integrado en su índice lateral sticky, con dos interruptores independientes:
+    1. **Añadir transferencia de dominio** (`requiere_transferencia_dominio`).
+    2. **Generar matrícula** (`requiere_generar_matricula`).
+  - Por defecto ambos son opcionales (`false`) y no bloquean el expediente. Al activar cualquiera de ellos, se despliega su formulario obligatorio de **monto ($) + foto/PDF del comprobante** y el trámite cuenta como punto pendiente en `ValidacionDocumento::puntos_pendientes` (impidiendo pasar al *Historial de Aprobaciones* hasta saldarlo o desmarcarlo).
+  - Al saldar un trámite, el comprobante se almacena en el disco privado (`local` / `r2`, nunca `public`), se sirve únicamente vía ruta protegida autenticada con `X-Content-Type-Options: nosniff`, se sincroniza con `documentos_vehiculos`, se suma el monto al `costo_adquisicion` del vehículo (y en caso de *Generar matrícula* marca `ultimo_anio_matricula_pagada`) y se registra el movimiento en el Kardex (`movimientos_vehiculos`).
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_180000_add_tramites_opcionales_to_validacion_and_documentos.php` que añade las 10 columnas de estado, monto, ruta privada y fecha de saldado a `validacion_documentos` y `documentos_vehiculos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_180000_add_tramites_opcionales_to_validacion_and_documentos.php`
+  - `app/Models/ValidacionDocumento.php`
+  - `app/Models/documentos_vehiculo.php`
+  - `routes/web.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Components/ValidacionDocumentos/TramitesOpcionalesCard.vue`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/ValidacionTramitesOpcionalesTest.php`
+- **Rutas, permisos y seguridad:**
+  - `PATCH /validacion-documentos/{validacion}/tramites-opcionales/configurar` (`validacion-documentos.tramites-opcionales.configurar`)
+  - `POST /validacion-documentos/{validacion}/tramites-opcionales/saldar` (`validacion-documentos.tramites-opcionales.saldar`)
+  - `GET /validacion-documentos/{validacion}/tramites-opcionales/{tipo}/comprobante` (`validacion-documentos.tramites-opcionales.comprobante`, protegido por `auth`, disco privado).
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+---
+
+## 2026-12-07 — Validación Documental e Inventario: Cambio Automático a Tipo de Contrato `Propio` y Matrícula Actualizada Opcional
+
+- **Resumen funcional:**
+  - Al saldar el trámite opcional **"Generar matrícula"** en `ValidacionDocumentosController::saldarTramiteOpcional()`, sin importar la categoría ni el tipo de contrato previo, el sistema busca o crea `TipoContrato` con nombre exacto **`Propio`** (`requiere_documento = false`, `cantidad_documentos = 0`), actualiza automáticamente `id_tipo_contrato` en `validacion_documentos`, `vehiculos` y `documentos_vehiculos` (y lo preserva en `crearVehiculoDesdeExpediente()` si el vehículo se crea después), y deja constancia del cambio en el Kardex (`movimientos_vehiculos`).
+  - Se agregó `'Propio'` a `tipos_contrato_sin_archivo` en `config/alertas_inventario.php` para garantizar que no dispare alertas de contrato faltante en Inventario.
+  - En Inventario (`DetalleExpedienteDocumental.vue` dentro de `DetalleVehiculoModal.vue`), cuando `generar_matricula_saldada === true` o `tipo_contrato === 'Propio'`, se habilita el slot estrictamente opcional **"🪪 Matrícula Actualizada (Generada)"** (sin alertas ni bloqueos si no se ha subido), con almacenamiento privado exclusivo en disco `local` (`storage/app/private/documentos/matriculas/{placa}`) y descarga protegida vía `GET /vehiculos/{vehiculo}/matricula-actualizada`.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_181500_add_ruta_matricula_actualizada_to_documentos_vehiculos.php` que agrega `ruta_matricula_actualizada_pdf` (nullable) a `documentos_vehiculos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_181500_add_ruta_matricula_actualizada_to_documentos_vehiculos.php`
+  - `app/Models/documentos_vehiculo.php`
+  - `config/alertas_inventario.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `routes/web.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `resources/js/Components/Vehiculos/DetalleExpedienteDocumental.vue`
+  - `tests/Feature/ValidacionTramitesOpcionalesTest.php`
+- **Rutas, permisos y seguridad:**
+  - `POST /vehiculos/{vehiculo}/matricula-actualizada` (`vehiculos.matricula-actualizada.store`) y `GET /vehiculos/{vehiculo}/matricula-actualizada` (`vehiculos.matricula-actualizada.descargar`), ambas bajo `middleware(['auth'])`, disco privado `local` y cabecera `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+
+---
+
+## 2026-12-07 — Módulo Conductor: Actualización de Sistema Eléctrico y Nueva Sección Sistema Mecánico
+
+- **Resumen funcional:**
+  - En la inspección técnica del módulo **Conductor** (`ChecklistSencilloConductor.vue` y `ModalRecepcionConductor.vue`):
+    1. **Sistema Eléctrico:** Se eliminaron las opciones **Alternador**, **Tablero** y **Sensores**, y se añadió **Alertas tablero** manteniendo el resto del catálogo (`Luces`, `Batería`, `Elevavidrios`, `Aire acondicionado`, `Sistema de arranque`) y la limpieza automática de selecciones al marcar *"Todo está bien"*.
+    2. **Nueva sección Sistema Mecánico:** Ubicada inmediatamente después de **Sistema Eléctrico** con la misma estructura visual e interacción (*"Todo está bien"* / fallos seleccionables / detalle), incorporando los 6 ítems obligatorios: **Aceite**, **Rulimanes**, **Pastillas de frenos**, **Bandas**, **Embrague** y **Caja**.
+  - En backend (`AlistamientoVehiculo`), se persistieron `todo_mecanico_ok`, `fallos_mecanicos` y `fallos_mecanicos_detalle` dentro de la columna JSON existente `alistamientos_vehiculos.checklist_sencillo`, y se integraron los fallos mecánicos en `extraerItemsFaltantesParaCompras()` para generar alertas automáticas a **Compras** (categoría `Sistema Mecánico`).
+  - En **Alistamiento** (`Alistamiento/Index.vue`), se agregó el bloque de resumen de solo lectura **«🔧 Fallos mecánicos reportados»** junto al resumen eléctrico del Conductor.
+- **Base de datos:** Sin nuevas migraciones (se reutiliza la columna JSON `alistamientos_vehiculos.checklist_sencillo`).
+- **Archivos creados o modificados:**
+  - `app/Models/AlistamientoVehiculo.php`
+  - `resources/js/Components/Conductor/ChecklistSencilloConductor.vue`
+  - `resources/js/Components/Conductor/ModalRecepcionConductor.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/ConductorSistemaMecanicoTest.php`
+- **Rutas, permisos y seguridad:** Reutiliza `POST /conductor/{alistamiento}/recibir-y-entregar` (`conductor.recibir-y-entregar`) bajo los roles y permisos vigentes.
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+
+---
+
+## 2026-12-07 — Alistamiento: Resumen Ultra-Compacto del Conductor y Alerta de Checklist Simplificado vs Completo
+
+- **Resumen funcional:**
+  - Se registró explícitamente el tipo de checklist ejecutado por el Conductor (`tipo_checklist`: `'simplificado'` o `'completo'`) al guardar o entregar en `ConductorService::registrarRecepcionYEntrega()`, determinado automáticamente por `AlistamientoVehiculo::determinarTipoChecklist()` (es `'completo'` si se marcó al menos un ítem de `checklist_completo.items` o se ingresaron repuestos requeridos; en caso contrario `'simplificado'`).
+  - Se expusieron `tipo_checklist` (con fallback automático para registros históricos ya entregados) y `checklist_documentacion` en `AlistamientoController::index()`.
+  - En `Alistamiento/Index.vue` se incorporó:
+    - Badge en la bandeja principal: **`⚠️ Checklist Simplificado (No Completo)`** en ámbar o **`✓ Checklist Completo`** en verde.
+    - Nuevo subcomponente `ResumenRecepcionConductor.vue` dentro de la ficha de Alistamiento con banner destacado en ámbar (`"⚠️ Atención: El conductor realizó únicamente el Checklist Simplificado (No el Completo) — Verificar puntos técnicos faltantes en taller"`) o badge verde de Checklist Completo, seguido de un **resumen ultra-compacto de 5 bloques** (Documentación y Llaves, solo novedades/faltantes de Accesorios o `✓ Accesorios completos`, Sistema Eléctrico, Sistema Mecánico, y contador/miniaturas rápidas de Fotos + Observación breve).
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_184500_add_tipo_checklist_to_alistamientos_vehiculos.php` (idempotente con `Schema::hasColumn`) que agrega `tipo_checklist` (`VARCHAR(20)`, nullable) en `alistamientos_vehiculos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_184500_add_tipo_checklist_to_alistamientos_vehiculos.php`
+  - `app/Models/AlistamientoVehiculo.php`
+  - `app/Http/Controllers/ConductorController.php`
+  - `app/Services/Conductor/ConductorService.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Components/Alistamiento/ResumenRecepcionConductor.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/ConductorSistemaMecanicoTest.php`
+- **Rutas, permisos y seguridad:** Sin nuevas rutas ni cambios en la política de almacenamiento privado.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+
+
+---
+
+## 2026-12-07 — Nuevo Módulo Bodega: Inventario de Herramientas por Placa, Solicitudes desde Conductor y Kardex Independiente
+
+- **Resumen funcional:**
+  - Se creó el módulo completo de **Bodega** para controlar las herramientas y accesorios físicos provenientes de cada vehículo (`Gata`, `Llave de ruedas`, `Palancas`, `Tapacubos`, `Llanta de emergencia`, `Extintor`, etc.), vinculados directamente por `id_vehiculo` (placa).
+  - **Conexión automática desde Conductor:** Al confirmar la entrega de un vehículo en `ConductorService::registrarRecepcionYEntrega()`, `AlistamientoVehiculo::extraerItemsPresentesParaBodega()` recopila las herramientas marcadas como presentes y crea/actualiza de forma idempotente una solicitud en `bodega_solicitudes_recepcion` con `estado = 'pendiente'`.
+  - **Recepción, Inventario Manual, Despacho y Kardex:** En `BodegaController` y `Bodega/Index.vue` (organizado en 3 pestañas: *Solicitudes de Recibimiento*, *Inventario por Placa* y *Kardex de Bodega*), el encargado de Bodega puede verificar ítems recibidos (definiendo `estado_fisico` y `ubicacion_bodega`), registrar ingresos manuales o despachar herramientas de vuelta al vehículo (`en_custodia = false`), asentando automáticamente cada entrada o salida en `bodega_kardex`.
+  - **Navegación y contador:** Se añadió el enlace **Bodega** en `AuthenticatedLayout.vue` (escritorio y móvil) con badge contador de solicitudes pendientes (`bodega_pendientes_count` compartido desde `HandleInertiaRequests`).
+- **Base de datos:**
+  - `database/migrations/2026_12_07_190000_create_bodega_solicitudes_recepcion_table.php` (`bodega_solicitudes_recepcion`, PK `id`, FK `id_vehiculo` -> `vehiculos.id_vehiculo`, `orden_alistamiento_id` -> `alistamientos_vehiculos.id_alistamiento`, `conductor_user_id`/`bodeguero_user_id` -> `users.id`).
+  - `database/migrations/2026_12_07_190100_create_bodega_elementos_table.php` (`bodega_elementos`, PK `id`, FK `id_vehiculo` -> `vehiculos.id_vehiculo`, `solicitud_recepcion_id` -> `bodega_solicitudes_recepcion.id`).
+  - `database/migrations/2026_12_07_190200_create_bodega_kardex_table.php` (`bodega_kardex`, PK `id`, FK `bodega_elemento_id` -> `bodega_elementos.id`, `id_vehiculo` -> `vehiculos.id_vehiculo`, `user_id` -> `users.id`).
+  - Seeder `RolesAndPermissionsSeeder`: nuevos permisos `'ver bodega'`, `'recibir herramientas bodega'` y `'gestionar inventario bodega'` asignados a los roles **`Bodega`** y **`Administrador`**.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_190000_create_bodega_solicitudes_recepcion_table.php`
+  - `database/migrations/2026_12_07_190100_create_bodega_elementos_table.php`
+  - `database/migrations/2026_12_07_190200_create_bodega_kardex_table.php`
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `app/Models/BodegaSolicitudRecepcion.php`
+  - `app/Models/BodegaElemento.php`
+  - `app/Models/BodegaKardex.php`
+  - `app/Models/AlistamientoVehiculo.php`
+  - `app/Services/Conductor/ConductorService.php`
+  - `app/Http/Middleware/HandleInertiaRequests.php`
+  - `app/Http/Controllers/BodegaController.php`
+  - `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `resources/js/Pages/Bodega/Index.vue`
+  - `tests/Feature/BodegaFlujoTest.php`
+- **Rutas, permisos y seguridad:**
+  - Grupo bajo `middleware(['auth', 'role:Bodega|Administrador'])`:
+    - `GET /bodega` (`bodega.index`)
+    - `POST /bodega/solicitudes/{solicitud}/recibir` (`bodega.solicitudes.recibir`)
+    - `POST /bodega/elementos` (`bodega.elementos.store`)
+    - `POST /bodega/elementos/{elemento}/despachar` (`bodega.elementos.despachar`)
+- **Comandos requeridos en local:** `php artisan migrate --force`, `php artisan db:seed --class=RolesAndPermissionsSeeder --force` y `npm run build` (todos ya ejecutados).
+
+
+
+---
+
+## 2026-12-07 — Reorganización del Navbar con Dropdowns y Estadísticas como Página Principal
+
+- **Resumen funcional:**
+  - **Estadísticas como página principal (`routes/web.php`):** Al ingresar a `/` autenticado se redirige a `/dashboard`, y `/dashboard` redirige automáticamente a `estadisticas.index` para usuarios con permiso/rol autorizado (`Administrador`, `Administracion`, `Contabilidad`, `Jefe de Patio` o permiso `ver reportes financieros`). Para roles operativos sin acceso a Estadísticas se ofrece redirección limpia a su bandeja principal (`Conductor` → `conductor.index`, `Alistamiento`/`Jefe de Alistamiento` → `alistamiento.index`, `Bodega` → `bodega.index`, `Compras` → `compras.index`) o fallback a `Dashboard`.
+  - **Navbar compacto con dropdowns (`AuthenticatedLayout.vue`):** Se reorganizó la barra superior (escritorio y menú hamburguesa móvil) evitando desbordamientos:
+    1. **Estadísticas** (primer enlace directo, activo en `estadisticas.*` y `dashboard`).
+    2. **Vehículos** (dropdown con *Ingresar Vehículo* e *Inventario de Vehículos*, activo en `vehiculos.*`).
+    3. **Operaciones** (dropdown con *Conductor*, *Alistamiento* y *Bodega*, conservando badges individuales y un badge agregado de pendientes, oculto automáticamente si el usuario no tiene acceso a ninguno de los tres).
+    4. **Validación**, **Mis Ventas**, **Compras** (con badge) y dropdown **Administración** (*Proveedores*, *Usuarios*, *Catálogos*).
+- **Base de datos:** Sin cambios.
+- **Archivos creados o modificados:**
+  - `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `tests/Feature/DashboardRedirectTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+
+---
+
+## 2026-12-07 — Rol `Jefe de Patio` Diferenciado y Entrega-Recepción de Herramientas en Inventario (Bodega → Patio)
+
+- **Resumen funcional:**
+  - **Diferenciación de rol `Jefe de Patio` vs `Vendedor`:** Se ampliaron los permisos operativos del rol **`Jefe de Patio`** en `RolesAndPermissionsSeeder` (`ver inventario vehiculos`, `ver historico vehiculos`, `cambiar ubicacion patio`, `gestionar entrega recepcion patio`, `gestionar clientes` + permisos comerciales, manteniendo restringidos costos/multas/pagos confidenciales). En `InventarioConsultaService` y `DetalleVehiculoModal.vue` se separó claramente: el `Vendedor` conserva únicamente la vista comercial de ventas (solo `Disponible`/`Reservado`, sin transferencia de patio ni gestión de entregas), mientras **`Jefe de Patio`** (y `Administrador`) gestiona transferencias de patio y las actas de entrega-recepción de documentos/llaves y herramientas.
+  - **Nueva sección "Entrega-Recepción de Herramientas y Accesorios (Bodega → Patio)":** Se creó `DetalleCustodiaHerramientas.vue` dentro de `DetalleVehiculoModal.vue` (y badges de estado rápido en la tabla de `Inventario.vue`), replicando el mismo esquema de estados de Documentos/Llaves (`Sin herramientas` / `Sin solicitar` → `Pendiente de recepción` → `Recibido / Confirmado`), conectado directamente a `bodega_elementos` y `bodega_solicitudes_recepcion` por `id_vehiculo` (placa). Al confirmar recepción física mediante checklist individual, se actualiza `bodega_elementos` (`en_custodia = false`, `ubicacion_actual = 'En Vehículo / Patio'`) y se asienta el movimiento tanto en `bodega_kardex` como en `movimientos_vehiculos`.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_07_212000_create_custodia_herramientas_vehiculos_table.php` que crea `custodia_herramientas_vehiculos` (PK `id`, FKs `id_vehiculo` -> `vehiculos.id_vehiculo`, `usuario_entrega_id`/`usuario_recepcion_id` -> `users.id`, `patio_destino_id` -> `patios.id_patio`) y agrega `ubicacion_actual` (`VARCHAR(80)`, default `'En Bodega'`) a `bodega_elementos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_07_212000_create_custodia_herramientas_vehiculos_table.php`
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `app/Models/CustodiaHerramientaVehiculo.php`
+  - `app/Models/BodegaElemento.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `app/Http/Controllers/BodegaController.php`
+  - `routes/web.php`
+  - `resources/js/Components/Vehiculos/DetalleCustodiaHerramientas.vue`
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `resources/js/Pages/vehiculos/Inventario.vue`
+  - `tests/Feature/JefePatioYHerramientasInventarioTest.php`
+- **Rutas, permisos y seguridad:**
+  - `POST /vehiculos/{vehiculo}/herramientas/solicitar` (`vehiculos.herramientas.solicitar`)
+  - `PATCH /vehiculos/{vehiculo}/herramientas/{custodiaHerramienta}/recibir` (`vehiculos.herramientas.recibir`)
+- **Comandos requeridos en local:** `php artisan migrate --force`, `php artisan db:seed --class=RolesAndPermissionsSeeder --force` y `npm run build` (todos ya ejecutados).
