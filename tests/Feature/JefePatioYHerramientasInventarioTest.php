@@ -7,12 +7,14 @@ use App\Models\BodegaKardex;
 use App\Models\Clase_Vehiculo;
 use App\Models\Color_vehiculo;
 use App\Models\CustodiaHerramientaVehiculo;
+use App\Models\Documentos_vehiculo;
 use App\Models\Estado_vehiculo;
 use App\Models\Marca_vehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\Pais;
 use App\Models\Patio;
 use App\Models\Tipo_combustible;
+use App\Models\TipoContrato;
 use App\Models\Transmision;
 use App\Models\User;
 use App\Models\Vehiculo;
@@ -190,5 +192,54 @@ class JefePatioYHerramientasInventarioTest extends TestCase
             2,
             Movimientos_vehiculo::query()->where('id_vehiculo', $vehiculo->id_vehiculo)->count(),
         );
+    }
+
+    public function test_custodia_rechaza_contrato_legalizado_y_expone_control_de_firmas_desde_validacion(): void
+    {
+        $this->seed(RolesAndPermissionsSeeder::class);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('Administrador');
+
+        $tipoContrato = TipoContrato::firstOrCreate(
+            ['nombre' => 'Contrato de compra y venta'],
+            ['requiere_documento' => true, 'cantidad_documentos' => 1],
+        );
+
+        $vehiculo = $this->crearVehiculo('PBA5001', 'Disponible');
+        $vehiculo->update(['id_tipo_contrato' => $tipoContrato->id_tipo_contrato]);
+
+        Documentos_vehiculo::query()->create([
+            'id_vehiculo' => $vehiculo->id_vehiculo,
+            'firma_nosotros' => true,
+            'firma_proveedor' => false,
+            'contrato_en_oficina' => false,
+        ]);
+
+        // 1) Contrato legalizado ya no es aceptado en custodia
+        $this->actingAs($admin)
+            ->post(route('vehiculos.custodia.solicitar', $vehiculo->id_vehiculo), [
+                'items' => ['contrato_legalizado'],
+                'patio_destino_id' => $vehiculo->id_patio,
+            ])
+            ->assertSessionHasErrors(['items.0']);
+
+        // 2) Inventario expone solo matricula, rtv, llaves en custodia_actual y control_firmas_contrato en solo lectura
+        $this->actingAs($admin)
+            ->get(route('vehiculos.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('vehiculos.0.custodia_actual', function ($custodia): bool {
+                    $claves = collect($custodia)->pluck('item')->all();
+
+                    return $claves === ['matricula', 'rtv', 'llaves'];
+                })
+                ->where('vehiculos.0.control_firmas_contrato.requiere_contrato_fisico', true)
+                ->where('vehiculos.0.control_firmas_contrato.firma_nosotros', true)
+                ->where('vehiculos.0.control_firmas_contrato.firma_proveedor', false)
+                ->where('vehiculos.0.control_firmas_contrato.contrato_en_oficina', false)
+                ->where('vehiculos.0.control_firmas_contrato.completo', false)
+                ->where('vehiculos.0.control_firmas_contrato.faltantes', ['Firma del proveedor', 'Posesión en oficina'])
+            );
     }
 }

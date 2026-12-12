@@ -8,6 +8,10 @@ const props = defineProps({
         type: Object,
         required: true,
     },
+    clasesVehiculo: {
+        type: Array,
+        default: () => [],
+    },
     success: {
         type: String,
         default: null,
@@ -42,13 +46,25 @@ const itemsFiltrados = computed(() => {
 
     return items.filter((item) =>
         String(item.nombre || '').toLowerCase().includes(termino)
-        || String(item.descripcion || '').toLowerCase().includes(termino),
+        || String(item.descripcion || '').toLowerCase().includes(termino)
+        || String(item.ruc_ci || '').toLowerCase().includes(termino)
+        || String(item.telefono || '').toLowerCase().includes(termino)
+        || String(item.direccion || '').toLowerCase().includes(termino),
     );
 });
 
 const form = useForm({
     nombre: '',
     descripcion: '',
+    ruc_ci: '',
+    telefono: '',
+    direccion: '',
+    modalidad_cobro: 'por_orden',
+    tarifa_base: '',
+    tarifa_esponja_base: '',
+    tarifa_referencial: '',
+    tarifa_por_pieza: '',
+    tarifas: [],
     activo: true,
     requiere_documento: true,
     cantidad_documentos: 1,
@@ -69,6 +85,10 @@ const abrirCrear = () => {
     form.reset();
     form.clearErrors();
     form.activo = true;
+    form.modalidad_cobro = catalogoActual.value?.clave === 'proveedores_tapiceria' ? 'por_pieza' : 'por_orden';
+    form.tarifa_base = '';
+    form.tarifa_esponja_base = '';
+    form.tarifas = [];
     form.requiere_documento = true;
     form.cantidad_documentos = 1;
     modalAbierto.value = true;
@@ -79,6 +99,33 @@ const abrirEditar = (item) => {
     form.clearErrors();
     form.nombre = item.nombre ?? '';
     form.descripcion = item.descripcion ?? '';
+    form.ruc_ci = item.ruc_ci ?? '';
+    form.telefono = item.telefono ?? '';
+    form.direccion = item.direccion ?? '';
+    form.modalidad_cobro = item.modalidad_cobro ?? 'por_orden';
+    form.tarifa_base = item.tarifa_base !== null && item.tarifa_base !== undefined
+        ? Number(item.tarifa_base)
+        : '';
+    form.tarifa_esponja_base = item.tarifa_esponja_base !== null && item.tarifa_esponja_base !== undefined
+        ? Number(item.tarifa_esponja_base)
+        : '';
+    form.tarifa_referencial = item.tarifa_referencial !== null && item.tarifa_referencial !== undefined
+        ? Number(item.tarifa_referencial)
+        : '';
+    form.tarifa_por_pieza = item.tarifa_por_pieza !== null && item.tarifa_por_pieza !== undefined
+        ? Number(item.tarifa_por_pieza)
+        : '';
+    form.tarifas = Array.isArray(item.tarifas)
+        ? item.tarifas.map((t) => ({
+            id_clase: t.id_clase ?? '',
+            modalidad_cobro: t.modalidad_cobro || 'por_orden',
+            precio_unitario: t.precio_unitario ?? '',
+            precio_esponja: t.precio_esponja !== null && t.precio_esponja !== undefined
+                ? Number(t.precio_esponja)
+                : '',
+            descripcion_item: t.descripcion_item ?? '',
+        }))
+        : [];
     form.activo = Boolean(item.activo ?? true);
     form.requiere_documento = Boolean(item.requiere_documento ?? true);
     form.cantidad_documentos = Number(item.cantidad_documentos ?? (item.requiere_documento ? 1 : 0));
@@ -90,6 +137,20 @@ const abrirEditar = (item) => {
     form.plazo_minimo_meses = Number(item.plazo_minimo_meses ?? 1);
     form.plazo_maximo_meses = Number(item.plazo_maximo_meses ?? 48);
     modalAbierto.value = true;
+};
+
+const agregarFilaTarifa = () => {
+    form.tarifas.push({
+        id_clase: '',
+        modalidad_cobro: form.modalidad_cobro || 'por_orden',
+        precio_unitario: '',
+        precio_esponja: '',
+        descripcion_item: '',
+    });
+};
+
+const eliminarFilaTarifa = (idx) => {
+    form.tarifas.splice(idx, 1);
 };
 
 const cerrarModal = () => {
@@ -127,6 +188,24 @@ const alternarActivo = (item) => {
 };
 
 const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).includes(campo);
+
+const esCatalogoProveedorAlistamiento = (clave) =>
+    [
+        'proveedores_tapiceria',
+        'proveedores_volantes',
+        'proveedores_placas',
+        'proveedores_plasticos',
+        'proveedores_lavanderia',
+        'proveedores_pintura',
+        'proveedores_pulido',
+        'proveedores_limpieza_interiores',
+    ].includes(clave);
+
+const esCatalogoRubroUnificado = (clave) =>
+    ['proveedores_tapiceria', 'proveedores_volantes', 'proveedores_placas', 'proveedores_plasticos'].includes(clave);
+
+const esCatalogoTarifaReferencial = (clave) =>
+    ['proveedores_lavanderia', 'proveedores_pulido', 'proveedores_limpieza_interiores'].includes(clave);
 </script>
 
 <template>
@@ -144,7 +223,7 @@ const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).include
                     </p>
                 </div>
                 <span class="w-fit rounded-full bg-gray-900 px-3 py-1 text-xs font-bold text-yellow-400">
-                    Solo Administrador
+                    Administrador / Administración
                 </span>
             </div>
         </template>
@@ -235,6 +314,7 @@ const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).include
                                             <th v-if="tieneCampo('descripcion')" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Descripción</th>
                                             <th v-if="catalogoActual.clave === 'tipo_contrato'" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Documentos</th>
                                             <th v-if="catalogoActual.clave === 'tasas_interes'" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Tasas y Plazo</th>
+                                            <th v-if="esCatalogoProveedorAlistamiento(catalogoActual.clave)" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Contacto / Tarifa</th>
                                             <th v-if="catalogoActual.soporta_activo" class="px-4 py-2.5 text-center text-[10px] font-bold uppercase tracking-wider">Estado</th>
                                             <th class="px-4 py-2.5 text-right text-[10px] font-bold uppercase tracking-wider">Acciones</th>
                                         </tr>
@@ -278,6 +358,51 @@ const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).include
                                                 </div>
                                                 <div class="text-gray-500">
                                                     Mora: {{ Number(item.tasa_mora || 0).toFixed(2) }}% · Plazo: {{ item.plazo_minimo_meses }}–{{ item.plazo_maximo_meses }} meses
+                                                </div>
+                                            </td>
+                                            <td v-if="esCatalogoProveedorAlistamiento(catalogoActual.clave)" class="px-4 py-3 text-[11px] text-gray-700">
+                                                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                    <span v-if="item.ruc_ci" class="font-mono text-gray-600">RUC/CI: {{ item.ruc_ci }}</span>
+                                                    <span v-if="item.telefono">📞 {{ item.telefono }}</span>
+                                                    <span
+                                                        v-if="esCatalogoRubroUnificado(catalogoActual.clave)"
+                                                        class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                                                    >
+                                                        {{ item.modalidad_cobro === 'por_pieza' ? 'Por pieza' : 'Por orden' }}
+                                                    </span>
+                                                    <span
+                                                        v-if="esCatalogoRubroUnificado(catalogoActual.clave) && item.tarifa_base !== null && item.tarifa_base !== undefined"
+                                                        class="rounded bg-emerald-50 px-1.5 py-0.5 font-bold text-emerald-800"
+                                                    >
+                                                        Base: ${{ Number(item.tarifa_base).toFixed(2) }}
+                                                    </span>
+                                                    <span
+                                                        v-if="catalogoActual.clave === 'proveedores_tapiceria' && item.tarifa_esponja_base !== null && item.tarifa_esponja_base !== undefined"
+                                                        class="rounded bg-sky-50 px-1.5 py-0.5 font-bold text-sky-800"
+                                                    >
+                                                        Esponja: ${{ Number(item.tarifa_esponja_base).toFixed(2) }}
+                                                    </span>
+                                                    <span
+                                                        v-if="esCatalogoTarifaReferencial(catalogoActual.clave) && item.tarifa_referencial !== null && item.tarifa_referencial !== undefined"
+                                                        class="rounded bg-emerald-50 px-1.5 py-0.5 font-bold text-emerald-800"
+                                                    >
+                                                        Ref.: ${{ Number(item.tarifa_referencial).toFixed(2) }}
+                                                    </span>
+                                                    <span
+                                                        v-if="catalogoActual.clave === 'proveedores_pintura' && item.tarifa_por_pieza !== null && item.tarifa_por_pieza !== undefined"
+                                                        class="rounded bg-indigo-50 px-1.5 py-0.5 font-bold text-indigo-800"
+                                                    >
+                                                        ${{ Number(item.tarifa_por_pieza).toFixed(2) }} / pieza
+                                                    </span>
+                                                    <span
+                                                        v-if="(item.tarifas || []).length > 0"
+                                                        class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800"
+                                                    >
+                                                        🏷️ {{ item.tarifas.length }} tarifa(s) por tipo
+                                                    </span>
+                                                </div>
+                                                <div v-if="item.direccion" class="mt-0.5 text-[10px] text-gray-500">
+                                                    📍 {{ item.direccion }}
                                                 </div>
                                             </td>
                                             <td v-if="catalogoActual.soporta_activo" class="whitespace-nowrap px-4 py-3 text-center">
@@ -333,8 +458,11 @@ const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).include
             class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
             @click.self="cerrarModal"
         >
-            <div class="w-full max-w-lg overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
-                <div class="flex items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
+            <div
+                class="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl"
+                :class="esCatalogoProveedorAlistamiento(catalogoActual.clave) ? 'max-w-2xl' : 'max-w-lg'"
+            >
+                <div class="flex shrink-0 items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
                     <div>
                         <h3 class="text-sm font-extrabold text-yellow-400">
                             {{ itemEditando ? 'Editar registro' : 'Nuevo registro' }} · {{ catalogoActual.titulo }}
@@ -349,7 +477,7 @@ const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).include
                     </button>
                 </div>
 
-                <form class="space-y-4 p-5" @submit.prevent="guardarRegistro">
+                <form class="flex-1 space-y-4 overflow-y-auto p-5" @submit.prevent="guardarRegistro">
                     <div v-if="Object.keys(form.errors).length" class="rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800" role="alert">
                         <p v-for="(err, campo) in form.errors" :key="campo">{{ err }}</p>
                     </div>
@@ -421,6 +549,183 @@ const tieneCampo = (campo) => (catalogoActual.value?.campos_extra || []).include
                             <div>
                                 <label class="block text-[11px] font-semibold text-gray-700">Plazo máx.</label>
                                 <input v-model.number="form.plazo_maximo_meses" type="number" min="1" max="120" required class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Campos específicos de proveedores de Alistamiento (Tapicería, Volantes, Placas, Plásticos, Lavandería, Pintura, Pulido, Limpieza Interiores) -->
+                    <div
+                        v-if="esCatalogoProveedorAlistamiento(catalogoActual.clave)"
+                        class="space-y-4"
+                    >
+                        <div class="grid grid-cols-1 gap-3 rounded-md border border-gray-200 bg-gray-50 p-3 sm:grid-cols-2">
+                            <div>
+                                <label class="block text-[11px] font-semibold text-gray-700">RUC / Cédula</label>
+                                <input v-model="form.ruc_ci" type="text" maxlength="30" placeholder="1790000000001" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-semibold text-gray-700">Teléfono</label>
+                                <input v-model="form.telefono" type="text" maxlength="40" placeholder="0999999999" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="block text-[11px] font-semibold text-gray-700">Dirección</label>
+                                <input v-model="form.direccion" type="text" maxlength="255" placeholder="Sector / Calle principal" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+
+                            <!-- Esquema de costos para los 4 nuevos rubros de Etapa 1 -->
+                            <template v-if="esCatalogoRubroUnificado(catalogoActual.clave)">
+                                <div>
+                                    <label class="block text-[11px] font-semibold text-gray-700">Modalidad principal de cobro *</label>
+                                    <select
+                                        v-model="form.modalidad_cobro"
+                                        required
+                                        class="mt-0.5 block w-full rounded-md border-gray-300 text-xs"
+                                    >
+                                        <option value="por_orden">Cobro por Orden (Valor fijo por vehículo)</option>
+                                        <option value="por_pieza">Cobro por Pieza (Cantidad × Tarifa unitaria)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-semibold text-gray-700">
+                                        {{ catalogoActual.clave === 'proveedores_tapiceria' ? 'Tarifa Base Tapicería ($ — respaldo)' : 'Tarifa Base General ($ — respaldo)' }}
+                                    </label>
+                                    <input
+                                        v-model="form.tarifa_base"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        placeholder="Ej. 45.00"
+                                        class="mt-0.5 block w-full rounded-md border-gray-300 text-xs"
+                                    />
+                                </div>
+                                <div v-if="catalogoActual.clave === 'proveedores_tapiceria'" class="sm:col-span-2">
+                                    <label class="block text-[11px] font-semibold text-gray-700">
+                                        Tarifa Base Pieza de Esponja ($ — opcional; si se omite usa tarifa de tapicería)
+                                    </label>
+                                    <input
+                                        v-model="form.tarifa_esponja_base"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        placeholder="Ej. 20.00"
+                                        class="mt-0.5 block w-full rounded-md border-gray-300 text-xs"
+                                    />
+                                </div>
+                            </template>
+
+                            <div v-else-if="esCatalogoTarifaReferencial(catalogoActual.clave)" class="sm:col-span-2">
+                                <label class="block text-[11px] font-semibold text-gray-700">Tarifa referencial del servicio ($)</label>
+                                <input v-model="form.tarifa_referencial" type="number" step="0.01" min="0" placeholder="Ej. 35.00" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+                            <div v-else class="sm:col-span-2">
+                                <label class="block text-[11px] font-semibold text-gray-700">Tarifa por pieza ($ — opcional para cotización automática)</label>
+                                <input v-model="form.tarifa_por_pieza" type="number" step="0.01" min="0" placeholder="Ej. 80.00" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+                        </div>
+
+                        <!-- Tabla Dinámica de Tarifas por Tipo / Clase de Vehículo -->
+                        <div class="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h4 class="text-xs font-extrabold text-indigo-950">
+                                        🏷️ Tarifario Diferenciado por Tipo / Clase de Vehículo
+                                    </h4>
+                                    <p class="text-[10px] text-indigo-800/80">
+                                        Configura precios específicos por clase (Automóvil, SUV, Camioneta, etc.) para cálculo automático en Alistamiento.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="rounded-md bg-indigo-700 px-2.5 py-1 text-[11px] font-bold text-white shadow-2xs hover:bg-indigo-800"
+                                    @click="agregarFilaTarifa"
+                                >
+                                    + Agregar tarifa por tipo de auto
+                                </button>
+                            </div>
+
+                            <div v-if="!form.tarifas.length" class="mt-2.5 rounded border border-dashed border-indigo-200 bg-white/70 px-3 py-2.5 text-center text-[11px] text-gray-500">
+                                Sin tarifas diferenciadas aún. Se usará la Tarifa Base General si aplica.
+                            </div>
+
+                            <div v-else class="mt-2.5 space-y-2">
+                                <div
+                                    v-for="(fila, idx) in form.tarifas"
+                                    :key="idx"
+                                    class="grid grid-cols-1 gap-2 rounded-lg border border-indigo-200 bg-white p-2.5 sm:grid-cols-12"
+                                >
+                                    <div class="sm:col-span-3">
+                                        <label class="block text-[10px] font-bold text-gray-600">Tipo / Clase Auto</label>
+                                        <select
+                                            v-model="fila.id_clase"
+                                            class="mt-0.5 w-full rounded border-gray-300 text-[11px]"
+                                        >
+                                            <option value="">General (Cualquiera)</option>
+                                            <option
+                                                v-for="cl in clasesVehiculo"
+                                                :key="cl.id_clase"
+                                                :value="cl.id_clase"
+                                            >
+                                                {{ cl.nombre }}
+                                            </option>
+                                        </select>
+                                    </div>
+                                    <div class="sm:col-span-3">
+                                        <label class="block text-[10px] font-bold text-gray-600">Modalidad</label>
+                                        <select
+                                            v-model="fila.modalidad_cobro"
+                                            required
+                                            class="mt-0.5 w-full rounded border-gray-300 text-[11px]"
+                                        >
+                                            <option value="por_orden">Por orden</option>
+                                            <option value="por_pieza">Por pieza</option>
+                                        </select>
+                                    </div>
+                                    <div :class="catalogoActual.clave === 'proveedores_tapiceria' ? 'sm:col-span-2' : 'sm:col-span-3'">
+                                        <label class="block text-[10px] font-bold text-gray-600">Concepto (opcional)</label>
+                                        <input
+                                            v-model="fila.descripcion_item"
+                                            type="text"
+                                            maxlength="180"
+                                            placeholder="Ej. Tapizado asiento"
+                                            class="mt-0.5 w-full rounded border-gray-300 text-[11px]"
+                                        />
+                                    </div>
+                                    <div :class="catalogoActual.clave === 'proveedores_tapiceria' ? 'sm:col-span-2' : 'sm:col-span-2'">
+                                        <label class="block text-[10px] font-bold text-gray-600">
+                                            {{ catalogoActual.clave === 'proveedores_tapiceria' ? 'Tapicería ($) *' : 'Costo ($) *' }}
+                                        </label>
+                                        <input
+                                            v-model.number="fila.precio_unitario"
+                                            type="number"
+                                            step="0.01"
+                                            min="0.01"
+                                            required
+                                            placeholder="0.00"
+                                            class="mt-0.5 w-full rounded border-gray-300 text-[11px] font-bold"
+                                        />
+                                    </div>
+                                    <div v-if="catalogoActual.clave === 'proveedores_tapiceria'" class="sm:col-span-2">
+                                        <label class="block text-[10px] font-bold text-sky-700">Esponja ($)</label>
+                                        <input
+                                            v-model="fila.precio_esponja"
+                                            type="number"
+                                            step="0.01"
+                                            min="0.01"
+                                            placeholder="Opcional"
+                                            class="mt-0.5 w-full rounded border-sky-300 text-[11px] font-bold"
+                                        />
+                                    </div>
+                                    <div class="flex items-end justify-end sm:col-span-1">
+                                        <button
+                                            type="button"
+                                            title="Quitar fila"
+                                            class="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                                            @click="eliminarFilaTarifa(idx)"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>

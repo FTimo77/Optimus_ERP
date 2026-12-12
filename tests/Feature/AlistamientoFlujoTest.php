@@ -241,7 +241,7 @@ class AlistamientoFlujoTest extends TestCase
             ->assertSessionHasNoErrors();
 
         $validacion = ValidacionDocumento::where('placa', 'GBA4567')->firstOrFail();
-        $this->assertSame(0, AlistamientoVehiculo::count());
+        $this->assertSame(1, AlistamientoVehiculo::where('estado', 'pendiente_validacion_documental')->count());
 
         // 2. Vendedor NO puede marcar "Listo para retirar" (403)
         $this->actingAs($vendedor)
@@ -333,7 +333,8 @@ class AlistamientoFlujoTest extends TestCase
             ->assertRedirect()
             ->assertSessionHasNoErrors();
 
-        $this->assertSame(1, SolicitudCompraAlistamiento::where('id_alistamiento', $orden->id_alistamiento)->count());
+        // 3 solicitudes individuales creadas (Gata, Llanta de emergencia y Sistema Eléctrico; Palancas no aplica para Sedán)
+        $this->assertSame(3, SolicitudCompraAlistamiento::where('id_alistamiento', $orden->id_alistamiento)->count());
         $this->assertSame(0, CustodiaDocumentoVehiculo::where('id_vehiculo', 'GBA4567')->count());
         $this->assertTrue(
             Movimientos_vehiculo::query()
@@ -387,12 +388,17 @@ class AlistamientoFlujoTest extends TestCase
         $vendedor->assignRole('Vendedor');
 
         $patioDefinitivo = Patio::firstOrCreate(['nombre' => 'Matriz']);
+        $proveedorNuevo = Proveedor::firstOrCreate(
+            ['nombre' => 'Importadora Kia Ecuador'],
+            ['ruc' => '1798887776001'],
+        );
 
         // 1. Registrar vehículo Nuevo -> va a Validación de Documentos (NO entra aún a vehiculos ni Conductor)
         $this->actingAs($admin)
             ->post(route('vehiculos.store'), [
                 'categoria_ingreso' => 'nuevos',
                 'id_vehiculo' => 'PNU7788',
+                'id_proveedor' => $proveedorNuevo->id_proveedor,
                 'marca_nombre' => 'KIA',
                 'modelo' => 'SPORTAGE',
                 'anio' => 2026,
@@ -405,7 +411,7 @@ class AlistamientoFlujoTest extends TestCase
         $this->assertNull(Vehiculo::find('PNU7788'));
         $validacion = ValidacionDocumento::where('placa', 'PNU7788')->firstOrFail();
         $this->assertSame('pendiente', $validacion->estado_revision);
-        $this->assertSame(0, AlistamientoVehiculo::count());
+        $this->assertSame(1, AlistamientoVehiculo::where('estado', 'pendiente_validacion_documental')->count());
 
         // 2. Antes de aprobar y registrar pago, NO permite marcar "Listo para retirar"
         $this->actingAs($administrativo)

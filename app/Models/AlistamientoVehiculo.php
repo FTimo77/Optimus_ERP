@@ -24,6 +24,20 @@ class AlistamientoVehiculo extends Model
         'no_tiene' => 'No tiene / Faltante',
     ];
 
+    public const NIVELES_COMBUSTIBLE = [
+        'reserva' => 'Reserva',
+        '1/4' => '1/4 de tanque',
+        '1/2' => '1/2 tanque',
+        '3/4' => '3/4 de tanque',
+        'lleno' => 'Tanque lleno',
+    ];
+
+    public const NIVELES_COMBUSTIBLE_ALERTA = [
+        'reserva',
+        '1/4',
+        'menos_1/2',
+    ];
+
     protected $table = 'alistamientos_vehiculos';
 
     protected $primaryKey = 'id_alistamiento';
@@ -46,6 +60,13 @@ class AlistamientoVehiculo extends Model
         'checklist_verificacion',
         'checklist_sencillo',
         'checklist_completo',
+        'inspeccion_etapa1',
+        'etapa1_guardada_en',
+        'cantidad_placas',
+        'tipo_trabajo_placa',
+        'piezas_esponja',
+        'nivel_combustible',
+        'alerta_combustible_enviada',
         'fotos_recepcion',
         'observaciones',
         'fecha_inicio',
@@ -61,11 +82,16 @@ class AlistamientoVehiculo extends Model
             'checklist_verificacion' => 'array',
             'checklist_sencillo' => 'array',
             'checklist_completo' => 'array',
+            'inspeccion_etapa1' => 'array',
             'fotos_recepcion' => 'array',
             'fecha_planificada_retiro' => 'datetime',
             'retiro_confirmado_en' => 'datetime',
             'fecha_recepcion_fisica' => 'datetime',
             'entregado_alistamiento_en' => 'datetime',
+            'etapa1_guardada_en' => 'datetime',
+            'cantidad_placas' => 'integer',
+            'piezas_esponja' => 'integer',
+            'alerta_combustible_enviada' => 'boolean',
             'fecha_inicio' => 'datetime',
             'fecha_finalizacion' => 'datetime',
         ];

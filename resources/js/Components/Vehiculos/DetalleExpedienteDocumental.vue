@@ -1,5 +1,6 @@
 <script setup>
-import { useForm } from '@inertiajs/vue3';
+import axios from 'axios';
+import { router, useForm } from '@inertiajs/vue3';
 import { computed, reactive, ref } from 'vue';
 
 const props = defineProps({
@@ -9,9 +10,14 @@ const props = defineProps({
     },
 });
 
+const emit = defineEmits(['placa-actualizada']);
+
 const esVehiculoNuevo = computed(
     () => String(props.vehiculo.metodo_ingreso || '').trim().toLowerCase() === 'nuevos',
 );
+const autocompletarConIa = ref(true);
+const escaneandoMatriculaNuevo = ref(false);
+const advertenciaOcrNuevo = ref('');
 
 const documentosExpediente = computed(() =>
     Array.isArray(props.vehiculo.documentos_expediente)
@@ -98,9 +104,66 @@ const seleccionarArchivo = (clave, event) => {
     mensajeExito.value = '';
 };
 
-const subirDocumentoNuevo = (clave) => {
+const subirDocumentoNuevo = async (clave) => {
     const archivo = archivosSeleccionados[clave];
-    if (!archivo || subirForm.processing) {
+    if (!archivo || subirForm.processing || escaneandoMatriculaNuevo.value) {
+        return;
+    }
+
+    // Flujo exclusivo para Matrícula de vehículos Nuevos: subir en privado + OCR IA + autocompletar ficha y placa
+    if (esVehiculoNuevo.value && clave === 'matricula') {
+        errorPorTipo.matricula = '';
+        mensajeExito.value = '';
+        advertenciaOcrNuevo.value = '';
+        escaneandoMatriculaNuevo.value = true;
+        tipoSubiendo.value = 'matricula';
+
+        try {
+            const fd = new FormData();
+            fd.append('archivo', archivo);
+            fd.append('autocompletar_ia', autocompletarConIa.value ? '1' : '0');
+
+            const { data } = await axios.post(
+                route('vehiculos.matricula-nuevo.store', props.vehiculo.id_vehiculo),
+                fd,
+                {
+                    headers: {
+                        'Content-Type': 'multipart/form-data',
+                        Accept: 'application/json',
+                    },
+                },
+            );
+
+            archivosSeleccionados.matricula = null;
+            if (inputsArchivo.matricula) {
+                inputsArchivo.matricula.value = '';
+            }
+
+            mensajeExito.value = data?.mensaje || 'Matrícula guardada correctamente.';
+            if (data?.ocr_warning) {
+                advertenciaOcrNuevo.value = data.ocr_warning;
+            }
+
+            const nuevaPlaca = data?.placa_actualizada ? data.placa_final : null;
+            router.reload({
+                only: ['vehiculos'],
+                preserveScroll: true,
+                onSuccess: () => {
+                    if (nuevaPlaca) {
+                        emit('placa-actualizada', nuevaPlaca);
+                    }
+                },
+            });
+        } catch (err) {
+            errorPorTipo.matricula =
+                err?.response?.data?.errors?.archivo?.[0]
+                || err?.response?.data?.message
+                || 'No se pudo procesar la matrícula.';
+        } finally {
+            escaneandoMatriculaNuevo.value = false;
+            tipoSubiendo.value = '';
+        }
+
         return;
     }
 
@@ -250,19 +313,39 @@ const documentosFaltantesSubibles = computed(() => {
                         class="block w-full text-[11px] text-gray-700 file:mr-2 file:rounded file:border-0 file:bg-gray-900 file:px-2.5 file:py-1 file:text-[11px] file:font-semibold file:text-white hover:file:bg-gray-700"
                         @change="seleccionarArchivo(doc.clave, $event)"
                     />
+                    <label
+                        v-if="doc.clave === 'matricula'"
+                        class="flex cursor-pointer items-start gap-1.5 rounded bg-indigo-50/70 px-2 py-1.5 text-[10px] leading-snug text-indigo-950"
+                    >
+                        <input
+                            v-model="autocompletarConIa"
+                            type="checkbox"
+                            class="mt-0.5 h-3.5 w-3.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>Rellenar datos técnicos faltantes y actualizar placa automáticamente</span>
+                    </label>
                     <button
                         type="submit"
-                        :disabled="subirForm.processing || !archivosSeleccionados[doc.clave]"
-                        class="w-full rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        :disabled="subirForm.processing || escaneandoMatriculaNuevo || !archivosSeleccionados[doc.clave]"
+                        class="w-full rounded-md px-3 py-1.5 text-xs font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-50"
+                        :class="doc.clave === 'matricula' && autocompletarConIa ? 'bg-gray-900 text-yellow-400 hover:bg-gray-800' : 'bg-emerald-700 hover:bg-emerald-800'"
                     >
                         {{
                             tipoSubiendo === doc.clave
-                                ? 'Subiendo...'
-                                : doc.disponible
-                                    ? `Reemplazar ${doc.nombre.split(' ')[0]}`
-                                    : `Subir ${doc.nombre.split(' ')[0]}`
+                                ? (doc.clave === 'matricula' && autocompletarConIa ? 'Escaneando con IA...' : 'Subiendo...')
+                                : doc.clave === 'matricula' && autocompletarConIa
+                                    ? 'Subir y Autocompletar Ficha con IA'
+                                    : doc.disponible
+                                        ? `Reemplazar ${doc.nombre.split(' ')[0]}`
+                                        : `Subir ${doc.nombre.split(' ')[0]}`
                         }}
                     </button>
+                    <p
+                        v-if="doc.clave === 'matricula' && advertenciaOcrNuevo"
+                        class="text-[10px] font-medium text-amber-800"
+                    >
+                        ⚠ {{ advertenciaOcrNuevo }}
+                    </p>
                     <p
                         v-if="errorPorTipo[doc.clave]"
                         role="alert"

@@ -3,7 +3,6 @@ import { computed, ref } from 'vue';
 export const ITEMS_CUSTODIA = [
     { key: 'matricula', label: 'Documento de matrícula' },
     { key: 'rtv', label: 'Revisión Técnica Vehicular (RTV)' },
-    { key: 'contrato_legalizado', label: 'Contrato legalizado' },
     { key: 'llaves', label: 'Llaves del vehículo' },
 ];
 

@@ -863,6 +863,14 @@ const estaPendienteDocumentacionFisica = computed(
         || props.venta.vehiculo?.estado === 'Pendiente entrega documentación física',
 );
 
+const subpestanaActiva = ref(estaPendienteDocumentacionFisica.value ? 'entrega' : 'proceso');
+
+watch(estaPendienteDocumentacionFisica, (esPendiente, eraPendiente) => {
+    if (esPendiente && !eraPendiente) {
+        subpestanaActiva.value = 'entrega';
+    }
+});
+
 const esVentaCredito = computed(
     () => String(props.venta.forma_pago || '').trim().toLowerCase() === 'credito' || Boolean(props.venta.credito),
 );
@@ -1002,9 +1010,58 @@ const estadoClases = (estado) => ({
                 </div>
 
                 <!-- ================================================================== -->
-                <!-- VISTA SIMPLIFICADA: PENDIENTE ENTREGA DOCUMENTACIÓN FÍSICA         -->
+                <!-- BARRA DE SUBPESTAÑAS SUPERIORES (NAVEGACIÓN LIBRE)                 -->
                 <!-- ================================================================== -->
-                <template v-if="estaPendienteDocumentacionFisica">
+                <div class="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-white p-2 shadow-sm">
+                    <button
+                        type="button"
+                        class="inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-bold transition sm:flex-none"
+                        :class="
+                            subpestanaActiva === 'proceso'
+                                ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                                : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
+                        "
+                        @click="subpestanaActiva = 'proceso'"
+                    >
+                        <span>1. Proceso de Venta y Documentos</span>
+                        <span
+                            v-if="!constanciaUrlActual"
+                            class="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800"
+                        >
+                            Cédula / Pago / Constancia
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-bold transition sm:flex-none"
+                        :class="
+                            subpestanaActiva === 'entrega'
+                                ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                                : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
+                        "
+                        @click="subpestanaActiva = 'entrega'"
+                    >
+                        <span>2. Checklist de Entrega Física</span>
+                        <span
+                            v-if="estaPendienteDocumentacionFisica"
+                            class="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-white"
+                        >
+                            Pendiente
+                        </span>
+                        <span
+                            v-else-if="venta.entrega_documentacion_fisica?.estado === 'recibido_administracion'"
+                            class="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white"
+                        >
+                            ✓ Completado
+                        </span>
+                    </button>
+                </div>
+
+                <!-- ================================================================== -->
+                <!-- SUBPESTAÑA 2: CHECKLIST DE ENTREGA DOCUMENTACIÓN FÍSICA            -->
+                <!-- ================================================================== -->
+                <template v-if="subpestanaActiva === 'entrega'">
                     <!-- BLOQUE 1: RESUMEN CORTO DE LOS DATOS DE VENTA -->
                     <section class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
                         <div class="flex flex-wrap items-center justify-between gap-2 bg-gray-900 px-5 py-3 text-white">
@@ -1058,35 +1115,44 @@ const estadoClases = (estado) => ({
                         </div>
 
                         <!-- Accesos rápidos a los documentos generados -->
-                        <div class="flex flex-wrap items-center gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3">
-                            <a
-                                v-if="constanciaUrlActual"
-                                :href="constanciaUrlActual"
-                                class="inline-flex rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-600"
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 bg-gray-50 px-5 py-3">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <a
+                                    v-if="constanciaUrlActual"
+                                    :href="constanciaUrlActual"
+                                    class="inline-flex rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-600"
+                                >
+                                    Descargar constancia (.docx)
+                                </a>
+                                <a
+                                    v-if="venta.contrato_compra_url"
+                                    :href="venta.contrato_compra_url"
+                                    class="inline-flex rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                                >
+                                    Descargar contrato de compra
+                                </a>
+                                <a
+                                    v-if="pagareUrlActual"
+                                    :href="pagareUrlActual"
+                                    class="inline-flex rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600"
+                                >
+                                    Descargar pagaré (.docx)
+                                </a>
+                                <a
+                                    v-if="cedulaUrlActual"
+                                    :href="cedulaUrlActual"
+                                    class="inline-flex rounded-md bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-600"
+                                >
+                                    Descargar cédula
+                                </a>
+                            </div>
+                            <button
+                                type="button"
+                                class="inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-bold text-gray-800 shadow-xs hover:bg-gray-100"
+                                @click="subpestanaActiva = 'proceso'"
                             >
-                                Descargar constancia (.docx)
-                            </a>
-                            <a
-                                v-if="venta.contrato_compra_url"
-                                :href="venta.contrato_compra_url"
-                                class="inline-flex rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
-                            >
-                                Descargar contrato de compra
-                            </a>
-                            <a
-                                v-if="pagareUrlActual"
-                                :href="pagareUrlActual"
-                                class="inline-flex rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600"
-                            >
-                                Descargar pagaré (.docx)
-                            </a>
-                            <a
-                                v-if="cedulaUrlActual"
-                                :href="cedulaUrlActual"
-                                class="inline-flex rounded-md bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-600"
-                            >
-                                Descargar cédula
-                            </a>
+                                ← Volver a Proceso de Venta y Documentos
+                            </button>
                         </div>
                     </section>
 

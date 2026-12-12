@@ -8,13 +8,14 @@ use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 class RolesAndPermissionsSeeder extends Seeder
 {
     public function run(): void
     {
         // 1. Limpiar caché de permisos de Spatie
-        app()[\Spatie\Permission\PermissionRegistrar::class]->forgetCachedPermissions();
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
         // ==========================================
         // 2. CREACIÓN DE PERMISOS POR DEPARTAMENTO
@@ -38,6 +39,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver multas',
             'ver precio de adquisicion',
             'ver pagos y comprobantes',
+            'ver costos vehiculos',
+            'gestionar costos vehiculos',
 
             // Conductor / Logística de Retiro y Recepción Física
             'ver conductor',
@@ -91,6 +94,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver multas',
             'ver precio de adquisicion',
             'ver pagos y comprobantes',
+            'ver costos vehiculos',
+            'gestionar costos vehiculos',
         ]);
 
         // 3.5 Conductor (Recoge vehículos, levanta fotos/checklist inicial, alerta a Compras y entrega a Alistamiento)
@@ -162,6 +167,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver inventario',
             'ver reportes financieros',
             'ver pagos y comprobantes',
+            'ver costos vehiculos',
+            'gestionar costos vehiculos',
         ]);
 
         // ==========================================

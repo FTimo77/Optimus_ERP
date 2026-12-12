@@ -15,14 +15,19 @@ use App\Models\Tipo_movimiento;
 use App\Models\TipoContrato;
 use App\Models\Vehiculo;
 use App\Models\Venta;
+use App\Services\Costos\CostoVehiculoService;
+use App\Services\Inventario\CompletarFichaMatriculaNuevoService;
 use App\Services\Inventario\CustodiaDocumentosService;
 use App\Services\Inventario\InventarioConsultaService;
 use App\Services\Inventario\MultasPagosVehiculoService;
+use App\Services\NotificacionService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 use RuntimeException;
@@ -35,6 +40,7 @@ class InventarioVehiculoController extends Controller
         private readonly InventarioConsultaService $consultaService,
         private readonly MultasPagosVehiculoService $multasPagosService,
         private readonly CustodiaDocumentosService $custodiaDocumentosService,
+        private readonly CompletarFichaMatriculaNuevoService $completarFichaMatriculaNuevoService,
     ) {}
 
     public function index(Request $request): Response
@@ -100,11 +106,23 @@ class InventarioVehiculoController extends Controller
                 'matricula_pagada_en' => now(),
             ];
 
-            if ($costo > 0) {
-                $updates['costo_adquisicion'] = round((float) $vehiculoBloqueado->costo_adquisicion + $costo, 2);
-            }
-
             $vehiculoBloqueado->update($updates);
+
+            if ($costo > 0) {
+                CostoVehiculoService::registrarDesdeOrigenExterno(
+                    $vehiculoBloqueado,
+                    'Inventario',
+                    $anio,
+                    [
+                        'user_id' => $request->user()->id,
+                        'categoria' => 'Trámites / Matrícula / Multas',
+                        'concepto' => "Pago de matrícula anual {$anio}",
+                        'monto' => $costo,
+                        'fecha_pago' => now()->format('Y-m-d'),
+                        'observaciones' => $observacion,
+                    ],
+                );
+            }
 
             $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Pago de Matrícula Anual']);
             $detalleCosto = $costo > 0
@@ -352,7 +370,7 @@ class InventarioVehiculoController extends Controller
         }
 
         if ($vehiculo->tipoContrato !== null && ! $vehiculo->tipoContrato->requiere_documento) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'contrato' => "El tipo de contrato «{$vehiculo->tipoContrato->nombre}» no requiere ni habilita la carga de documentos.",
             ]);
         }
@@ -370,7 +388,7 @@ class InventarioVehiculoController extends Controller
         $archivo2 = $esDobleContrato ? $request->file('contrato_2') : null;
 
         if ($archivo1 === null && $archivo2 === null) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'contrato' => 'Debes seleccionar al menos un archivo de contrato para subir.',
             ]);
         }
@@ -448,6 +466,36 @@ class InventarioVehiculoController extends Controller
         $etiqueta = $etiquetas[$validated['tipo']] ?? 'Documento';
 
         return back()->with('success', "{$etiqueta} guardada correctamente en almacenamiento privado.");
+    }
+
+    public function subirMatriculaNuevo(Request $request, Vehiculo $vehiculo): JsonResponse|RedirectResponse
+    {
+        $validated = $request->validate([
+            'archivo' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
+            'autocompletar_ia' => ['nullable', 'boolean'],
+        ], [
+            'archivo.required' => 'Debes seleccionar la foto o PDF de la matrícula.',
+        ]);
+
+        $autocompletar = array_key_exists('autocompletar_ia', $validated)
+            ? (bool) $validated['autocompletar_ia']
+            : true;
+
+        $resultado = $this->completarFichaMatriculaNuevoService->procesarMatriculaNuevo(
+            $vehiculo,
+            $request->file('archivo'),
+            $request->user(),
+            $autocompletar,
+        );
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                ...$resultado,
+            ]);
+        }
+
+        return back()->with('success', $resultado['mensaje']);
     }
 
     public function actualizarPrecioVenta(Request $request, Vehiculo $vehiculo): RedirectResponse
@@ -694,7 +742,7 @@ class InventarioVehiculoController extends Controller
                 ->get();
 
             if ($elementos->isEmpty()) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'elementos_ids' => 'Las herramientas seleccionadas ya no están en custodia de Bodega para esta placa.',
                 ]);
             }
@@ -706,7 +754,7 @@ class InventarioVehiculoController extends Controller
                 ->exists();
 
             if ($yaPendiente) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'elementos_ids' => 'Ya existe una solicitud de entrega-recepción de herramientas pendiente para este vehículo.',
                 ]);
             }
@@ -737,6 +785,21 @@ class InventarioVehiculoController extends Controller
                 'fecha_movimiento' => now(),
             ]);
         });
+
+        NotificacionService::enviarAUsuarioYRol(
+            isset($validated['usuario_recepcion_id']) ? (int) $validated['usuario_recepcion_id'] : null,
+            ['Jefe de Patio'],
+            [
+                'categoria' => 'inventario_patio',
+                'prioridad' => 'media',
+                'titulo' => "Entrega-Recepción de herramientas: {$vehiculo->id_vehiculo}",
+                'mensaje' => "{$usuario->name} solicitó la recepción física en Patio de herramientas desde Bodega para la placa {$vehiculo->id_vehiculo}.",
+                'url_accion' => '/vehiculos/inventario',
+                'referencia_placa' => $vehiculo->id_vehiculo,
+                'actor_nombre' => $usuario->name,
+            ],
+            $usuario->id,
+        );
 
         return back()->with('success', "Solicitud de entrega-recepción de herramientas creada para {$vehiculo->id_vehiculo}.");
     }
@@ -779,7 +842,7 @@ class InventarioVehiculoController extends Controller
                 ->firstOrFail();
 
             if ($custodiaBloqueada->estado !== 'pendiente_recepcion') {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'custodia' => 'Esta solicitud de herramientas ya fue confirmada anteriormente.',
                 ]);
             }
@@ -791,7 +854,7 @@ class InventarioVehiculoController extends Controller
             ));
 
             if ($idsConfirmados === []) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'elementos_recibidos_ids' => 'Ninguna de las herramientas marcadas pertenece a esta solicitud.',
                 ]);
             }

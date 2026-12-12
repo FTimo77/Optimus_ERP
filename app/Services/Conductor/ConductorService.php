@@ -21,6 +21,7 @@ use App\Models\Transmision;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
+use App\Services\NotificacionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -424,7 +425,7 @@ class ConductorService
                     );
                 }
 
-                $alertaGenerada = $this->sincronizarAlertaCompras(
+                $resumenCompras = $this->sincronizarAlertaCompras(
                     $usuario,
                     $ordenBloqueada,
                     $sencilloNormalizado,
@@ -432,6 +433,26 @@ class ConductorService
                     $requierePalancas,
                     $observaciones,
                 );
+                $alertaGenerada = $resumenCompras['total'] > 0;
+
+                if ($alertaGenerada) {
+                    $placaAlerta = $ordenBloqueada->id_vehiculo ?? $ordenBloqueada->placa_referencia ?? "#{$ordenBloqueada->id_alistamiento}";
+                    $totalReq = $resumenCompras['total'];
+                    $listaItemsTexto = implode(', ', $resumenCompras['nombres']);
+                    NotificacionService::enviarARol(
+                        ['Compras', 'Administrador'],
+                        [
+                            'categoria' => 'compras_faltantes',
+                            'prioridad' => 'alta',
+                            'titulo' => "Placa {$placaAlerta}: {$totalReq} requerimiento(s) reportados por Conductor",
+                            'mensaje' => "El conductor {$usuario->name} reportó {$totalReq} requerimiento(s) individual(es) para {$placaAlerta}: {$listaItemsTexto}.",
+                            'url_accion' => '/compras',
+                            'referencia_placa' => $placaAlerta,
+                            'actor_nombre' => $usuario->name,
+                        ],
+                        $usuario->id,
+                    );
+                }
 
                 if ($ordenBloqueada->id_vehiculo !== null) {
                     $this->registrarMovimientoKardex(
@@ -619,6 +640,7 @@ class ConductorService
     /**
      * @param  array<string, mixed>  $sencilloNormalizado
      * @param  array<string, mixed>  $completoNormalizado
+     * @return array{total: int, nombres: list<string>}
      */
     private function sincronizarAlertaCompras(
         User $usuario,
@@ -627,46 +649,20 @@ class ConductorService
         array $completoNormalizado,
         bool $requierePalancas,
         ?string $observaciones,
-    ): bool {
+    ): array {
         $itemsFaltantes = AlistamientoVehiculo::extraerItemsFaltantesParaCompras(
             $sencilloNormalizado,
             $completoNormalizado,
             $requierePalancas,
         );
 
-        if ($itemsFaltantes === []) {
-            return false;
-        }
-
-        $placaRef = $ordenBloqueada->id_vehiculo ?? $ordenBloqueada->placa_referencia ?? 'SIN-PLACA';
-
-        $alertaActiva = SolicitudCompraAlistamiento::query()
-            ->where('id_alistamiento', $ordenBloqueada->id_alistamiento)
-            ->whereIn('estado', ['pendiente', 'en_gestion'])
-            ->lockForUpdate()
-            ->first();
-
-        if ($alertaActiva !== null) {
-            $alertaActiva->update([
-                'id_vehiculo' => $ordenBloqueada->id_vehiculo,
-                'placa_referencia' => $placaRef,
-                'solicitante_user_id' => $usuario->id,
-                'items_faltantes' => $itemsFaltantes,
-                'observaciones' => $observaciones,
-            ]);
-        } else {
-            SolicitudCompraAlistamiento::create([
-                'id_vehiculo' => $ordenBloqueada->id_vehiculo,
-                'placa_referencia' => $placaRef,
-                'id_alistamiento' => $ordenBloqueada->id_alistamiento,
-                'solicitante_user_id' => $usuario->id,
-                'items_faltantes' => $itemsFaltantes,
-                'observaciones' => $observaciones,
-                'estado' => 'pendiente',
-            ]);
-        }
-
-        return true;
+        return SolicitudCompraAlistamiento::sincronizarDesdeRecepcion(
+            $usuario,
+            $ordenBloqueada,
+            $itemsFaltantes,
+            'Conductor - Recepción',
+            $observaciones,
+        );
     }
 
     /**
@@ -857,5 +853,20 @@ class ConductorService
             'items_reportados' => $itemsPresentes,
             'observaciones_conductor' => $observaciones,
         ]);
+
+        $resumenHerramientas = implode(', ', array_column($itemsPresentes, 'nombre'));
+        NotificacionService::enviarARol(
+            ['Bodega', 'Administrador'],
+            [
+                'categoria' => 'bodega_recepcion',
+                'prioridad' => 'media',
+                'titulo' => "Solicitud de recibimiento en Bodega: {$ordenBloqueada->id_vehiculo}",
+                'mensaje' => "El conductor {$usuario->name} entrega herramientas ({$resumenHerramientas}) para ingreso en Bodega.",
+                'url_accion' => '/bodega',
+                'referencia_placa' => $ordenBloqueada->id_vehiculo,
+                'actor_nombre' => $usuario->name,
+            ],
+            $usuario->id,
+        );
     }
 }

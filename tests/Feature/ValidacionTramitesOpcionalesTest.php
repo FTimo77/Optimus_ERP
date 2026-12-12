@@ -134,8 +134,9 @@ class ValidacionTramitesOpcionalesTest extends TestCase
         $this->assertSame([], $validacion->puntos_pendientes);
         $this->assertTrue($validacion->esta_completo_para_historial);
 
-        // Costo del vehículo actualizado (12000 + 150.50 + 220.00 = 12370.50), matrícula anual marcada y tipo de contrato = Propio
-        $this->assertSame(12370.5, (float) $vehiculo->costo_adquisicion);
+        // Costo de adquisición puro (12000) + gastos acumulados (150.50 + 220.00 = 370.50 -> costo total = 12370.50)
+        $this->assertSame(12000.0, (float) $vehiculo->costo_adquisicion);
+        $this->assertSame(370.5, (float) $vehiculo->gastos_acumulados);
         $this->assertSame((int) now()->year, $vehiculo->ultimo_anio_matricula_pagada);
 
         $tipoPropio = TipoContrato::query()->where('nombre', 'Propio')->first();

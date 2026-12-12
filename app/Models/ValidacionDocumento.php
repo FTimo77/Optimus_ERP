@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\NotificacionService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -9,6 +10,44 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class ValidacionDocumento extends Model
 {
+    protected static function booted(): void
+    {
+        static::created(static function (self $validacion): void {
+            if ($validacion->estado_revision === 'pendiente') {
+                self::notificarExpedientePendiente($validacion);
+            }
+        });
+
+        static::updated(static function (self $validacion): void {
+            if (
+                $validacion->wasChanged('estado_revision')
+                && $validacion->estado_revision === 'pendiente'
+            ) {
+                self::notificarExpedientePendiente($validacion);
+            }
+        });
+    }
+
+    private static function notificarExpedientePendiente(self $validacion): void
+    {
+        $actorNombre = $validacion->subidor?->name ?? 'Sistema';
+        $placa = $validacion->placa ?: "#{$validacion->id}";
+
+        NotificacionService::enviarARol(
+            ['Administracion', 'Administrador'],
+            [
+                'categoria' => 'validacion_documental',
+                'prioridad' => ((int) $validacion->alertas_criticas) > 0 ? 'alta' : 'media',
+                'titulo' => "Nuevo expediente por validar: {$placa}",
+                'mensaje' => "Se ingresó el expediente #{$validacion->id} ({$placa}) a la cola de Validación Documental.",
+                'url_accion' => "/validacion-documentos/{$validacion->id}",
+                'referencia_placa' => $validacion->placa,
+                'actor_nombre' => $actorNombre,
+            ],
+            $validacion->subido_por ? (int) $validacion->subido_por : null,
+        );
+    }
+
     protected $fillable = [
         'placa',
         'categoria_ingreso',

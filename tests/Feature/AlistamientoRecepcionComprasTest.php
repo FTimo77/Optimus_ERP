@@ -155,12 +155,15 @@ class AlistamientoRecepcionComprasTest extends TestCase
             ->assertOk()
             ->assertHeader('X-Content-Type-Options', 'nosniff');
 
-        // 3. Alerta creada automáticamente en Compras con los 5 ítems detectados
-        $alerta = SolicitudCompraAlistamiento::where('id_alistamiento', $ordenActualizada->id_alistamiento)->firstOrFail();
-        $this->assertSame('pendiente', $alerta->estado);
-        $this->assertCount(5, $alerta->items_faltantes);
+        // 3. Se crean 5 solicitudes individuales en Compras (una por cada ítem faltante/novedad)
+        $alertas = SolicitudCompraAlistamiento::where('id_alistamiento', $ordenActualizada->id_alistamiento)->get();
+        $this->assertCount(5, $alertas);
+        foreach ($alertas as $alertaItem) {
+            $this->assertSame('pendiente', $alertaItem->estado);
+            $this->assertCount(1, $alertaItem->items_faltantes);
+        }
 
-        // 4. Control de acceso en /compras (Vendedor 403, Compras 200 con badge = 1)
+        // 4. Control de acceso en /compras (Vendedor 403, Compras 200 con 5 requerimientos agrupados en PCAM999)
         $this->actingAs($vendedor)
             ->get(route('compras.index'))
             ->assertForbidden();
@@ -170,28 +173,31 @@ class AlistamientoRecepcionComprasTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Compras/Index')
-                ->where('resumen.pendientes', 1)
-                ->where('compras_pendientes_count', 1)
-                ->where('solicitudes.0.placa', 'PCAM999'),
+                ->where('resumen.pendientes', 5)
+                ->where('compras_pendientes_count', 5)
+                ->where('vehiculos.0.placa', 'PCAM999')
+                ->where('vehiculos.0.total_pendientes', 5)
+                ->has('vehiculos.0.solicitudes', 5),
             );
 
-        // 5. Compras actualiza estado a 'comprado' -> contador baja a 0
+        // 5. Compras actualiza una solicitud individual a 'comprado' -> pendientes baja de 5 a 4
+        $primeraAlerta = $alertas->first();
         $this->actingAs($comprasUser)
-            ->patch(route('compras.estado.update', $alerta), [
+            ->patch(route('compras.estado.update', $primeraAlerta), [
                 'estado' => 'comprado',
             ])
             ->assertRedirect()
             ->assertSessionHasNoErrors();
 
-        $this->assertSame('comprado', $alerta->fresh()->estado);
+        $this->assertSame('comprado', $primeraAlerta->fresh()->estado);
 
         $this->actingAs($comprasUser)
             ->get(route('compras.index'))
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
-                ->where('resumen.pendientes', 0)
-                ->where('resumen.comprados', 1)
-                ->where('compras_pendientes_count', 0),
+                ->where('resumen.pendientes', 4)
+                ->where('resumen.saldados', 1)
+                ->where('compras_pendientes_count', 4),
             );
     }
 }

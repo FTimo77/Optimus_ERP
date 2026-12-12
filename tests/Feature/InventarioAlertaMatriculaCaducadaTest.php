@@ -115,7 +115,8 @@ class InventarioAlertaMatriculaCaducadaTest extends TestCase
 
         $autoFebrero->refresh();
         $this->assertSame(2026, $autoFebrero->ultimo_anio_matricula_pagada);
-        $this->assertSame(15250.0, (float) $autoFebrero->costo_adquisicion);
+        $this->assertSame(15000.0, (float) $autoFebrero->costo_adquisicion);
+        $this->assertSame(250.0, (float) $autoFebrero->gastos_acumulados);
 
         // 4. Caso clave: Auto ingresado en Noviembre 2026 con dígito 6 (Julio) -> en Diciembre 2026 NO alerta
         $crearVehiculo('PBA9006', $idDisponible, 'MTR9006', 'CHS9006', Carbon::create(2026, 11, 20));

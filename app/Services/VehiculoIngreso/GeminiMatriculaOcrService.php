@@ -47,7 +47,7 @@ class GeminiMatriculaOcrService
 
         $prompt = 'Analiza este documento de matrícula vehicular de Ecuador. Extrae solo los datos que sean visibles; no inventes ni deduzcas valores. '
             .'Devuelve únicamente un objeto JSON con estas claves exactas: '
-            .'{"placa": "", "chasis": "", "motor": "", "marca": "", "modelo": "", "anio": "", "anio_expedicion": "", "fecha_emision": "", "fecha_caduca": "", "color": "", "clase": "", "servicio": "", "propietario": "", "cedula_propietario": ""}. '
+            .'{"placa": "", "chasis": "", "motor": "", "cilindraje": "", "marca": "", "modelo": "", "anio": "", "anio_expedicion": "", "fecha_emision": "", "fecha_caduca": "", "color": "", "clase": "", "pais": "", "tipo_vehiculo": "", "servicio": "", "propietario": "", "cedula_propietario": ""}. '
             .'En "anio" indica únicamente el año de fabricación/modelo y en "anio_expedicion" el año de emisión o revisión. '
             .'Copia "fecha_emision" y "fecha_caduca" tal como aparecen, sin inferirlas de otras fechas. '
             .'Si un dato no es legible o no aparece, usa una cadena vacía.';
@@ -203,7 +203,7 @@ class GeminiMatriculaOcrService
         ], $httpStatus === 429 ? 503 : 502);
     }
 
-    private function normalizarPlacaEcuatoriana(string $placaRaw): string
+    public function normalizarPlacaEcuatoriana(string $placaRaw): string
     {
         $placa = strtoupper(preg_replace('/[^A-Z0-9]/', '', trim($placaRaw)) ?? '');
 

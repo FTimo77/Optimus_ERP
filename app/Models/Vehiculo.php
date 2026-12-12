@@ -38,6 +38,7 @@ class Vehiculo extends Model
         'cilindraje',
         'kilometraje',
         'costo_adquisicion',
+        'gastos_acumulados',
         'precio_venta',
         'precio_final',
         'ruta_matricula',
@@ -63,6 +64,10 @@ class Vehiculo extends Model
     protected function casts(): array
     {
         return [
+            'costo_adquisicion' => 'decimal:2',
+            'gastos_acumulados' => 'decimal:2',
+            'precio_venta' => 'decimal:2',
+            'precio_final' => 'decimal:2',
             'ultimo_anio_matricula_pagada' => 'integer',
             'matricula_pagada_en' => 'datetime',
             'matricula_caducada_notificada_anio' => 'integer',
@@ -192,5 +197,15 @@ class Vehiculo extends Model
     public function usuarioConductor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'usuario_conductor_id');
+    }
+
+    public function costos(): HasMany
+    {
+        return $this->hasMany(CostoVehiculo::class, 'id_vehiculo', 'id_vehiculo');
+    }
+
+    public function ventas(): HasMany
+    {
+        return $this->hasMany(Venta::class, 'id_vehiculo', 'id_vehiculo');
     }
 }

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import ApplicationLogo from '@/Components/ApplicationLogo.vue';
+import CampanaNotificaciones from '@/Components/CampanaNotificaciones.vue';
 import Dropdown from '@/Components/Dropdown.vue';
 import DropdownLink from '@/Components/DropdownLink.vue';
 import NavLink from '@/Components/NavLink.vue';
@@ -88,8 +89,15 @@ const puedeVerProveedores = computed(
         esAdministrador.value ||
         roles.value.includes('Administracion'),
 );
+const puedeVerCostosVehiculos = computed(
+    () =>
+        esAdministrador.value ||
+        roles.value.includes('Administracion') ||
+        roles.value.includes('Contabilidad') ||
+        permissions.value.includes('ver costos vehiculos'),
+);
 const puedeVerAdministracion = computed(
-    () => puedeVerProveedores.value || esAdministrador.value,
+    () => puedeVerProveedores.value || puedeVerCostosVehiculos.value || esAdministrador.value,
 );
 
 // Estados activos de secciones
@@ -105,6 +113,7 @@ const operacionesActiva = computed(
 );
 const administracionActiva = computed(
     () =>
+        route().current('costos-vehiculos.*') ||
         route().current('proveedores.*') ||
         route().current('usuarios.*') ||
         route().current('admin.catalogos.*'),
@@ -343,6 +352,13 @@ const administracionActiva = computed(
 
                                         <template #content>
                                             <DropdownLink
+                                                v-if="puedeVerCostosVehiculos"
+                                                :href="route('costos-vehiculos.index')"
+                                                :class="route().current('costos-vehiculos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                            >
+                                                Pagos y Costos
+                                            </DropdownLink>
+                                            <DropdownLink
                                                 v-if="puedeVerProveedores"
                                                 :href="route('proveedores.index')"
                                                 :class="route().current('proveedores.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
@@ -357,7 +373,7 @@ const administracionActiva = computed(
                                                 Usuarios
                                             </DropdownLink>
                                             <DropdownLink
-                                                v-if="esAdministrador"
+                                                v-if="esAdministrador || roles.includes('Administracion')"
                                                 :href="route('admin.catalogos.index')"
                                                 :class="route().current('admin.catalogos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
                                             >
@@ -369,9 +385,11 @@ const administracionActiva = computed(
                             </div>
                         </div>
 
-                        <div class="hidden sm:ms-4 sm:flex sm:items-center">
+                        <div class="hidden sm:ms-4 sm:flex sm:items-center sm:gap-2">
+                            <CampanaNotificaciones />
+
                             <!-- Settings Dropdown -->
-                            <div class="relative ms-2">
+                            <div class="relative">
                                 <Dropdown align="right" width="48">
                                     <template #trigger>
                                         <span class="inline-flex rounded-md">
@@ -413,8 +431,9 @@ const administracionActiva = computed(
                             </div>
                         </div>
 
-                        <!-- Hamburger -->
-                        <div class="-me-2 flex items-center sm:hidden">
+                        <!-- Hamburger + Campana móvil -->
+                        <div class="-me-2 flex items-center gap-1 sm:hidden">
+                            <CampanaNotificaciones />
                             <button
                                 @click="showingNavigationDropdown = !showingNavigationDropdown"
                                 class="inline-flex items-center justify-center rounded-md p-2 text-gray-400 transition duration-150 ease-in-out hover:bg-gray-100 hover:text-gray-500 focus:bg-gray-100 focus:text-gray-500 focus:outline-none"
@@ -657,6 +676,13 @@ const administracionActiva = computed(
                             </button>
                             <div v-show="showingAdminResponsive" class="space-y-1 bg-gray-50/70 ps-4">
                                 <ResponsiveNavLink
+                                    v-if="puedeVerCostosVehiculos"
+                                    :href="route('costos-vehiculos.index')"
+                                    :active="route().current('costos-vehiculos.*')"
+                                >
+                                    Pagos y Costos
+                                </ResponsiveNavLink>
+                                <ResponsiveNavLink
                                     v-if="puedeVerProveedores"
                                     :href="route('proveedores.index')"
                                     :active="route().current('proveedores.*')"
@@ -671,7 +697,7 @@ const administracionActiva = computed(
                                     Usuarios
                                 </ResponsiveNavLink>
                                 <ResponsiveNavLink
-                                    v-if="esAdministrador"
+                                    v-if="esAdministrador || roles.includes('Administracion')"
                                     :href="route('admin.catalogos.index')"
                                     :active="route().current('admin.catalogos.*')"
                                 >

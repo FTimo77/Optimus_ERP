@@ -3,18 +3,25 @@
 namespace App\Http\Controllers;
 
 use App\Models\AlistamientoVehiculo;
+use App\Models\Cliente;
 use App\Models\Credito;
 use App\Models\Documentos_vehiculo;
 use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\Imagen_vehiculo as ImagenVehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\PagoVehiculo;
+use App\Models\Patio;
 use App\Models\Servicio;
 use App\Models\Tipo_movimiento;
+use App\Models\TipoCliente;
 use App\Models\TipoContrato;
 use App\Models\TipoVehiculo;
+use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
+use App\Services\Costos\CostoVehiculoService;
+use App\Services\NotificacionService;
+use App\Services\VehiculoIngreso\AuditoriaBridgeClient;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
 use App\Services\VehiculoIngreso\AxisCloudService;
 use Illuminate\Http\Client\ConnectionException;
@@ -443,7 +450,7 @@ class ValidacionDocumentosController extends Controller
 
     protected function ejecutarAuditoriaCompleta(string $placa, string $archivoTemp, string $cedula): int
     {
-        $bridge = app(\App\Services\VehiculoIngreso\AuditoriaBridgeClient::class);
+        $bridge = app(AuditoriaBridgeClient::class);
         if ($bridge->estaConfigurado()) {
             return $bridge->ejecutarAuditoriaCompleta($placa, $archivoTemp, $cedula);
         }
@@ -790,11 +797,7 @@ class ValidacionDocumentosController extends Controller
                         $payload,
                     );
 
-                    $delta = round($monto - $montoAnterior, 2);
                     $updatesVehiculo = [];
-                    if (abs($delta) >= 0.01) {
-                        $updatesVehiculo['costo_adquisicion'] = round((float) $vehiculo->costo_adquisicion + $delta, 2);
-                    }
                     if ($tipo === 'generar_matricula') {
                         $updatesVehiculo['ultimo_anio_matricula_pagada'] = (int) $ahora->year;
                         $updatesVehiculo['matricula_pagada_en'] = $ahora;
@@ -803,6 +806,20 @@ class ValidacionDocumentosController extends Controller
                     if ($updatesVehiculo !== []) {
                         $vehiculo->update($updatesVehiculo);
                     }
+
+                    CostoVehiculoService::registrarDesdeOrigenExterno(
+                        $vehiculo,
+                        'Validación Documental',
+                        CostoVehiculoService::referenciaTramiteValidacion($bloqueada->id, $tipo),
+                        [
+                            'user_id' => $usuario->id,
+                            'categoria' => 'Trámites / Matrícula / Multas',
+                            'concepto' => "{$etiquetaTramite} (Validación Documental)",
+                            'monto' => $monto,
+                            'fecha_pago' => $ahora->format('Y-m-d'),
+                            'ruta_comprobante' => $rutaNueva,
+                        ],
+                    );
 
                     $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => $nombreMovimiento]);
                     $detalleCambioPropio = $tipo === 'generar_matricula'
@@ -813,7 +830,7 @@ class ValidacionDocumentosController extends Controller
                         'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                         'id_usuario' => $usuario->id,
                         'descripcion' => sprintf(
-                            '%s saldada por %s · Monto: $%s (sumado al costo del vehículo con comprobante privado)%s',
+                            '%s saldada por %s · Monto: $%s (registrado en gastos acumulados del vehículo con comprobante privado)%s',
                             $etiquetaTramite,
                             $usuario->name,
                             number_format($monto, 2, '.', ','),
@@ -2561,7 +2578,7 @@ class ValidacionDocumentosController extends Controller
         ]);
 
         // Sincroniza al cliente vendedor en `clientes` (Vendedor / Ambos) y lo enlaza al vehículo
-        $clienteVendedor = \App\Models\Cliente::sincronizarConRol(
+        $clienteVendedor = Cliente::sincronizarConRol(
             $cedula,
             [
                 'nombre_completo' => $nombreCompleto,
@@ -2569,7 +2586,7 @@ class ValidacionDocumentosController extends Controller
                 'direccion' => $direccion,
                 'ruta_cedula' => is_string($validacion->ruta_cedula_cliente) ? $validacion->ruta_cedula_cliente : '',
             ],
-            \App\Models\TipoCliente::VENDEDOR,
+            TipoCliente::VENDEDOR,
         );
 
         Vehiculo::query()
@@ -2630,13 +2647,13 @@ class ValidacionDocumentosController extends Controller
         );
     }
 
-    private function puedeAprobarORechazar(\App\Models\User $user): bool
+    private function puedeAprobarORechazar(User $user): bool
     {
         return $user->hasAnyRole(['Administracion', 'Administrador'])
             || $user->can('aprobar o rechazar solicitudes de compra');
     }
 
-    private function puedeMarcarListoParaRetirar(\App\Models\User $user): bool
+    private function puedeMarcarListoParaRetirar(User $user): bool
     {
         return $user->hasAnyRole([
             'Administrador',
@@ -2733,6 +2750,22 @@ class ValidacionDocumentosController extends Controller
                 ]);
             }
         });
+
+        if (! $yaExistia) {
+            NotificacionService::enviarARol(
+                ['Alistamiento', 'Jefe de Alistamiento'],
+                [
+                    'categoria' => 'alistamiento_retiro',
+                    'prioridad' => 'alta',
+                    'titulo' => "Vehículo listo para retirar ({$validacion->placa})",
+                    'mensaje' => "El expediente #{$validacion->id} fue confirmado como Listo para retirar. Asigna un Conductor en Alistamiento.",
+                    'url_accion' => '/alistamiento',
+                    'referencia_placa' => $validacion->placa,
+                    'actor_nombre' => $request->user()->name,
+                ],
+                $request->user()->id,
+            );
+        }
 
         return back()->with(
             'success',
@@ -3062,7 +3095,7 @@ class ValidacionDocumentosController extends Controller
             ?? ($validacion->datos_cedula_cliente['cedula'] ?? '')
         ));
         if ($vendedorCedula !== '') {
-            $clienteVendedor = \App\Models\Cliente::sincronizarConRol(
+            $clienteVendedor = Cliente::sincronizarConRol(
                 $vendedorCedula,
                 [
                     'nombre_completo' => $datosValidados['vendedor_nombre']
@@ -3072,13 +3105,17 @@ class ValidacionDocumentosController extends Controller
                     'correo' => $datosValidados['vendedor_correo'] ?? '',
                     'ruta_cedula' => is_string($validacion->ruta_cedula_cliente) ? $validacion->ruta_cedula_cliente : '',
                 ],
-                \App\Models\TipoCliente::VENDEDOR,
+                TipoCliente::VENDEDOR,
             );
             $atributosVehiculo['id_cliente_vendedor'] = $clienteVendedor->id_cliente;
         }
         $metodoIngreso = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) ?: 'particular';
         $estadoInicial = $metodoIngreso === 'nuevos' ? 'Disponible' : 'En Alistamiento';
         $atributosVehiculo['id_estado'] = EstadoVehiculo::firstOrCreate(['nombre' => $estadoInicial])->id_estado;
+        if ($metodoIngreso === 'particular') {
+            $patioAlistamiento = Patio::firstOrCreate(['nombre' => 'Alistamiento']);
+            $atributosVehiculo['id_patio'] = $patioAlistamiento->id_patio;
+        }
         $atributosVehiculo['id_tipo_vehiculo'] = $tipoVehiculo === null
             ? null
             : TipoVehiculo::firstOrCreate(['nombre' => $tipoVehiculo])->id_tipo_vehiculo;
@@ -3123,20 +3160,9 @@ class ValidacionDocumentosController extends Controller
             $atributosVehiculo['cantidad_llaves_fisicas'] = 0;
         }
 
-        $gastosTramitesOpcionales = 0.0;
-        if ((bool) $validacion->transferencia_dominio_saldada && $validacion->monto_transferencia_dominio !== null) {
-            $gastosTramitesOpcionales += (float) $validacion->monto_transferencia_dominio;
-        }
         if ((bool) $validacion->generar_matricula_saldada && $validacion->monto_generar_matricula !== null) {
-            $gastosTramitesOpcionales += (float) $validacion->monto_generar_matricula;
             $atributosVehiculo['ultimo_anio_matricula_pagada'] = (int) ($validacion->generar_matricula_saldada_en?->year ?? now()->year);
             $atributosVehiculo['matricula_pagada_en'] = $validacion->generar_matricula_saldada_en ?? now();
-        }
-        if ($gastosTramitesOpcionales > 0) {
-            $atributosVehiculo['costo_adquisicion'] = round(
-                (float) ($atributosVehiculo['costo_adquisicion'] ?? 0) + $gastosTramitesOpcionales,
-                2,
-            );
         }
 
         $vehiculoExistente = Vehiculo::query()->find($atributosVehiculo['id_vehiculo']);
@@ -3147,6 +3173,38 @@ class ValidacionDocumentosController extends Controller
             $vehiculo = $vehiculoExistente->fresh();
         } else {
             $vehiculo = Vehiculo::create($atributosVehiculo);
+        }
+
+        // Sincronizar trámites opcionales ya saldados en Validación Documental hacia costos_vehiculos (gastos_acumulados)
+        if ((bool) $validacion->transferencia_dominio_saldada && (float) ($validacion->monto_transferencia_dominio ?? 0) > 0) {
+            CostoVehiculoService::registrarDesdeOrigenExterno(
+                $vehiculo,
+                'Validación Documental',
+                CostoVehiculoService::referenciaTramiteValidacion($validacion->id, 'transferencia_dominio'),
+                [
+                    'user_id' => $validacion->revisado_por ?? $validacion->subido_por,
+                    'categoria' => 'Trámites / Matrícula / Multas',
+                    'concepto' => 'Transferencia de dominio (Validación Documental)',
+                    'monto' => (float) $validacion->monto_transferencia_dominio,
+                    'fecha_pago' => $validacion->transferencia_dominio_saldada_en?->format('Y-m-d') ?? now()->format('Y-m-d'),
+                    'ruta_comprobante' => $validacion->ruta_comprobante_transferencia_dominio,
+                ],
+            );
+        }
+        if ((bool) $validacion->generar_matricula_saldada && (float) ($validacion->monto_generar_matricula ?? 0) > 0) {
+            CostoVehiculoService::registrarDesdeOrigenExterno(
+                $vehiculo,
+                'Validación Documental',
+                CostoVehiculoService::referenciaTramiteValidacion($validacion->id, 'generar_matricula'),
+                [
+                    'user_id' => $validacion->revisado_por ?? $validacion->subido_por,
+                    'categoria' => 'Trámites / Matrícula / Multas',
+                    'concepto' => 'Generación de matrícula (Validación Documental)',
+                    'monto' => (float) $validacion->monto_generar_matricula,
+                    'fecha_pago' => $validacion->generar_matricula_saldada_en?->format('Y-m-d') ?? now()->format('Y-m-d'),
+                    'ruta_comprobante' => $validacion->ruta_comprobante_generar_matricula,
+                ],
+            );
         }
 
         $ordenAlistamientoPrevia = AlistamientoVehiculo::query()
@@ -3185,18 +3243,34 @@ class ValidacionDocumentosController extends Controller
                 }
             }
         } elseif ($estadoInicial === 'En Alistamiento' && ! in_array($metodoIngreso, ['empresa', 'nuevos'], true)) {
-            AlistamientoVehiculo::firstOrCreate(
+            $ordenParticular = AlistamientoVehiculo::firstOrCreate(
                 ['id_vehiculo' => $vehiculo->id_vehiculo],
                 [
                     'validacion_documento_id' => $validacion->id,
                     'placa_referencia' => $vehiculo->id_vehiculo,
-                    'conductor_user_id' => $atributosVehiculo['usuario_conductor_id'],
+                    'conductor_user_id' => null,
                     'user_id' => $atributosVehiculo['usuario_alistamiento_id'],
-                    'lugar_retiro' => $atributosVehiculo['lugar_retiro'],
+                    'lugar_retiro' => null,
                     'estado' => 'pendiente',
                     'fecha_inicio' => now(),
                 ],
             );
+
+            if ($ordenParticular->wasRecentlyCreated) {
+                NotificacionService::enviarARol(
+                    ['Alistamiento', 'Jefe de Alistamiento'],
+                    [
+                        'categoria' => 'alistamiento_retiro',
+                        'prioridad' => 'media',
+                        'titulo' => "Vehículo particular en Alistamiento: {$vehiculo->id_vehiculo}",
+                        'mensaje' => "La unidad particular {$vehiculo->id_vehiculo} aprobó Validación Documental y ya está en instalaciones. Define su patio destino y finaliza alistamiento.",
+                        'url_accion' => '/alistamiento',
+                        'referencia_placa' => $vehiculo->id_vehiculo,
+                        'actor_nombre' => auth()->user()?->name ?? 'Sistema',
+                    ],
+                    auth()->id(),
+                );
+            }
         }
 
         $documentosVehiculo = ['id_vehiculo' => $vehiculo->id_vehiculo];

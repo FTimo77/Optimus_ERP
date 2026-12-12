@@ -15,6 +15,7 @@ use App\Models\PagoVenta;
 use App\Models\TasaInteres;
 use App\Models\Tipo_movimiento;
 use App\Models\Tipo_transaccion as TipoTransaccion;
+use App\Models\TipoCliente;
 use App\Models\Transacciones_caja as TransaccionCaja;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
@@ -44,6 +45,7 @@ class MisVentasController extends Controller
         private readonly PagareGeneratorService $pagareGeneratorService,
         private readonly ConstanciaVentaGeneratorService $constanciaVentaGeneratorService,
     ) {}
+
     /**
      * Por ahora habilitado cuando el estado actual es 'En Inventario'.
      * Preparado para migrar o añadir 'Disponible' en una futura actualización.
@@ -1900,7 +1902,7 @@ class MisVentasController extends Controller
             $clienteVendedor = Cliente::sincronizarConRol(
                 $cedulaVendedor,
                 ['nombre_completo' => $nombreVendedor],
-                \App\Models\TipoCliente::VENDEDOR,
+                TipoCliente::VENDEDOR,
             );
             if ($venta->vehiculo->id_cliente_vendedor !== $clienteVendedor->id_cliente) {
                 $venta->vehiculo->update(['id_cliente_vendedor' => $clienteVendedor->id_cliente]);
@@ -1928,6 +1930,7 @@ class MisVentasController extends Controller
         }
 
         $rutaAnterior = $venta->ruta_constancia_generada;
+        $estadoAnterior = $venta->estado;
         $esReserva = ($venta->tipo_operacion ?? 'venta') === 'reserva';
         $nuevoEstadoVenta = $venta->estado === 'aprobada'
             ? 'aprobada'
@@ -1940,7 +1943,7 @@ class MisVentasController extends Controller
             'estado' => $nuevoEstadoVenta,
         ]);
 
-        if ($nuevoEstadoVenta === 'pendiente_documentacion_fisica') {
+        if ($nuevoEstadoVenta === 'pendiente_documentacion_fisica' && $estadoAnterior !== 'pendiente_documentacion_fisica') {
             $estadoPendienteDoc = EstadoVehiculo::firstOrCreate([
                 'nombre' => 'Pendiente entrega documentación física',
             ]);
@@ -2906,7 +2909,7 @@ class MisVentasController extends Controller
                     'telefono' => $telefono,
                     'ruta_cedula' => is_string($venta->ruta_cedula_comprador) ? $venta->ruta_cedula_comprador : '',
                 ],
-                \App\Models\TipoCliente::COMPRADOR,
+                TipoCliente::COMPRADOR,
             );
         } catch (Throwable $exception) {
             Log::warning('No se pudo sincronizar automáticamente el registro en clientes.', [

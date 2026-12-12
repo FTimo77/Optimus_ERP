@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ProveedorAlistamiento;
+use App\Models\ProveedorAlistamientoTarifa;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +23,7 @@ class AdminCatalogosController extends Controller
      *     titulo: string,
      *     grupo: string,
      *     descripcion: string,
+     *     rubro?: string,
      *     campos_extra?: list<string>
      * }>
      */
@@ -120,11 +123,114 @@ class AdminCatalogosController extends Controller
             'grupo' => 'Vehículos y Operación',
             'descripcion' => 'Estados operativos en el flujo de inventario y ventas.',
         ],
+        'proveedores_tapiceria' => [
+            'tabla' => 'proveedores_alistamiento',
+            'pk' => 'id',
+            'rubro' => 'tapiceria',
+            'titulo' => 'Proveedores de Tapicería',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Talleres de tapicería automotriz con cobro por pieza (tapicería / esponja) o por orden y tarifas por tipo de vehículo (Etapa 1).',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'modalidad_cobro', 'tarifa_base', 'tarifa_esponja_base'],
+        ],
+        'proveedores_volantes' => [
+            'tabla' => 'proveedores_alistamiento',
+            'pk' => 'id',
+            'rubro' => 'volantes',
+            'titulo' => 'Proveedores de Volantes',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Especialistas en tapizado y reparación de volantes con tarifario por tipo de vehículo (Etapa 1).',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'modalidad_cobro', 'tarifa_base'],
+        ],
+        'proveedores_placas' => [
+            'tabla' => 'proveedores_alistamiento',
+            'pk' => 'id',
+            'rubro' => 'placas',
+            'titulo' => 'Proveedores de Placas',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Proveedores para duplicado, reposición o restauración de placas vehiculares (Etapa 1).',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'modalidad_cobro', 'tarifa_base'],
+        ],
+        'proveedores_plasticos' => [
+            'tabla' => 'proveedores_alistamiento',
+            'pk' => 'id',
+            'rubro' => 'plasticos',
+            'titulo' => 'Proveedores de Plásticos',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Talleres de reparación o reposición de plásticos interiores/exteriores por pieza u orden (Etapa 1).',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'modalidad_cobro', 'tarifa_base'],
+        ],
+        'proveedores_lavanderia' => [
+            'tabla' => 'proveedores_lavanderia',
+            'pk' => 'id',
+            'titulo' => 'Proveedores de Lavandería',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Locales de lavado, pulido y detallado para la Etapa 2 de Alistamiento.',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'tarifa_referencial'],
+        ],
+        'proveedores_pintura' => [
+            'tabla' => 'proveedores_pintura',
+            'pk' => 'id',
+            'titulo' => 'Proveedores de Pintura',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Talleres de enderezada y pintura con tarifa opcional por pieza para Etapa 2.',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'tarifa_por_pieza'],
+        ],
+        'proveedores_pulido' => [
+            'tabla' => 'proveedores_pulido',
+            'pk' => 'id',
+            'titulo' => 'Proveedores de Pulido',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Talleres de pulido, corrección de barniz y detallado exterior para la Etapa 3 de Alistamiento.',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'tarifa_referencial'],
+        ],
+        'proveedores_limpieza_interiores' => [
+            'tabla' => 'proveedores_limpieza_interiores',
+            'pk' => 'id',
+            'titulo' => 'Proveedores de Limpieza de Interiores',
+            'grupo' => 'Alistamiento y Talleres',
+            'descripcion' => 'Locales de limpieza profunda de interiores, techo, asientos y ductos para la Etapa 3 de Alistamiento.',
+            'campos_extra' => ['ruc_ci', 'telefono', 'direccion', 'tarifa_referencial'],
+        ],
+    ];
+
+    /**
+     * Mapeo de clave de catálogo a `proveedor_tipo` en `proveedor_alistamiento_tarifas`.
+     *
+     * @var array<string, string>
+     */
+    private const RUBRO_TARIFA_MAP = [
+        'proveedores_tapiceria' => 'tapiceria',
+        'proveedores_volantes' => 'volantes',
+        'proveedores_placas' => 'placas',
+        'proveedores_plasticos' => 'plasticos',
+        'proveedores_lavanderia' => 'lavanderia',
+        'proveedores_pintura' => 'pintura',
+        'proveedores_pulido' => 'pulido',
+        'proveedores_limpieza_interiores' => 'limpieza_interiores',
     ];
 
     public function index(): Response
     {
         $catalogos = [];
+
+        $tarifasAgrupadas = Schema::hasTable('proveedor_alistamiento_tarifas')
+            ? ProveedorAlistamientoTarifa::query()
+                ->with('claseVehiculo:id_clase,nombre')
+                ->orderBy('id')
+                ->get()
+                ->groupBy(static fn (ProveedorAlistamientoTarifa $t): string => "{$t->proveedor_tipo}:{$t->proveedor_id}")
+            : collect();
+
+        $clasesVehiculo = Schema::hasTable('clase_vehiculos')
+            ? DB::table('clase_vehiculos')
+                ->orderBy('nombre')
+                ->get(['id_clase', 'nombre'])
+                ->map(static fn (object $c): array => [
+                    'id_clase' => (int) $c->id_clase,
+                    'nombre' => (string) $c->nombre,
+                ])
+                ->values()
+            : collect();
 
         foreach (self::CATALOGOS as $clave => $meta) {
             if (! Schema::hasTable($meta['tabla'])) {
@@ -132,12 +238,19 @@ class AdminCatalogosController extends Controller
             }
 
             $tieneActivo = Schema::hasColumn($meta['tabla'], 'activo');
-            $registros = DB::table($meta['tabla'])
-                ->orderBy($meta['pk'])
+            $rubroTarifa = self::RUBRO_TARIFA_MAP[$clave] ?? null;
+
+            $query = DB::table($meta['tabla'])->orderBy($meta['pk']);
+            if (isset($meta['rubro'])) {
+                $query->where('rubro', $meta['rubro']);
+            }
+
+            $registros = $query
                 ->get()
-                ->map(function (object $fila) use ($meta, $tieneActivo): array {
+                ->map(function (object $fila) use ($meta, $tieneActivo, $rubroTarifa, $tarifasAgrupadas): array {
+                    $idRegistro = (int) $fila->{$meta['pk']};
                     $item = [
-                        'id' => (int) $fila->{$meta['pk']},
+                        'id' => $idRegistro,
                         'nombre' => (string) $fila->nombre,
                         'activo' => $tieneActivo ? (bool) $fila->activo : true,
                     ];
@@ -153,6 +266,21 @@ class AdminCatalogosController extends Controller
                         $item['tasa_efectiva_anual'] = $fila->tasa_efectiva_anual ?? 0;
                     }
 
+                    if ($rubroTarifa !== null) {
+                        $item['tarifas'] = ($tarifasAgrupadas->get("{$rubroTarifa}:{$idRegistro}") ?? collect())
+                            ->map(static fn (ProveedorAlistamientoTarifa $t): array => [
+                                'id' => $t->id,
+                                'id_clase' => $t->id_clase !== null ? (int) $t->id_clase : null,
+                                'clase_nombre' => $t->claseVehiculo?->nombre,
+                                'modalidad_cobro' => $t->modalidad_cobro,
+                                'precio_unitario' => round((float) $t->precio_unitario, 2),
+                                'precio_esponja' => $t->precio_esponja !== null ? round((float) $t->precio_esponja, 2) : null,
+                                'descripcion_item' => $t->descripcion_item ?? '',
+                            ])
+                            ->values()
+                            ->all();
+                    }
+
                     return $item;
                 })
                 ->values();
@@ -164,12 +292,15 @@ class AdminCatalogosController extends Controller
                 'descripcion' => $meta['descripcion'],
                 'campos_extra' => $meta['campos_extra'] ?? [],
                 'soporta_activo' => $tieneActivo,
+                'soporta_tarifas_clase' => $rubroTarifa !== null,
+                'es_rubro_alistamiento_unificado' => isset($meta['rubro']),
                 'items' => $registros,
             ];
         }
 
         return Inertia::render('Admin/Catalogos/Index', [
             'catalogos' => $catalogos,
+            'clasesVehiculo' => $clasesVehiculo,
             'success' => session('success'),
         ]);
     }
@@ -177,17 +308,24 @@ class AdminCatalogosController extends Controller
     public function store(Request $request, string $catalogo): RedirectResponse
     {
         $meta = $this->resolverCatalogo($catalogo);
-        $datos = $this->validarYConstruirDatos($request, $catalogo, $meta);
+        [$datos, $tarifas] = $this->validarYConstruirDatos($request, $catalogo, $meta);
+        $rubroTarifa = self::RUBRO_TARIFA_MAP[$catalogo] ?? null;
 
-        $ahora = now();
-        if (Schema::hasColumn($meta['tabla'], 'created_at')) {
-            $datos['created_at'] = $ahora;
-        }
-        if (Schema::hasColumn($meta['tabla'], 'updated_at')) {
-            $datos['updated_at'] = $ahora;
-        }
+        DB::transaction(function () use ($meta, $datos, $tarifas, $rubroTarifa): void {
+            $ahora = now();
+            if (Schema::hasColumn($meta['tabla'], 'created_at')) {
+                $datos['created_at'] = $ahora;
+            }
+            if (Schema::hasColumn($meta['tabla'], 'updated_at')) {
+                $datos['updated_at'] = $ahora;
+            }
 
-        DB::table($meta['tabla'])->insert($datos);
+            $nuevoId = (int) DB::table($meta['tabla'])->insertGetId($datos);
+
+            if ($rubroTarifa !== null && $tarifas !== null) {
+                $this->sincronizarTarifasProveedor($rubroTarifa, $nuevoId, $tarifas);
+            }
+        });
 
         return back()->with('success', "Registro creado correctamente en {$meta['titulo']}.");
     }
@@ -195,17 +333,29 @@ class AdminCatalogosController extends Controller
     public function update(Request $request, string $catalogo, int $id): RedirectResponse
     {
         $meta = $this->resolverCatalogo($catalogo);
-        $existe = DB::table($meta['tabla'])->where($meta['pk'], $id)->exists();
-        abort_unless($existe, 404);
-
-        $datos = $this->validarYConstruirDatos($request, $catalogo, $meta, $id);
-        if (Schema::hasColumn($meta['tabla'], 'updated_at')) {
-            $datos['updated_at'] = now();
+        $queryExiste = DB::table($meta['tabla'])->where($meta['pk'], $id);
+        if (isset($meta['rubro'])) {
+            $queryExiste->where('rubro', $meta['rubro']);
         }
+        abort_unless($queryExiste->exists(), 404);
 
-        DB::table($meta['tabla'])
-            ->where($meta['pk'], $id)
-            ->update($datos);
+        [$datos, $tarifas] = $this->validarYConstruirDatos($request, $catalogo, $meta, $id);
+        $rubroTarifa = self::RUBRO_TARIFA_MAP[$catalogo] ?? null;
+
+        DB::transaction(function () use ($meta, $id, $datos, $tarifas, $rubroTarifa): void {
+            if (Schema::hasColumn($meta['tabla'], 'updated_at')) {
+                $datos['updated_at'] = now();
+            }
+
+            DB::table($meta['tabla'])
+                ->where($meta['pk'], $id)
+                ->when(isset($meta['rubro']), static fn ($q) => $q->where('rubro', $meta['rubro']))
+                ->update($datos);
+
+            if ($rubroTarifa !== null && $tarifas !== null) {
+                $this->sincronizarTarifasProveedor($rubroTarifa, $id, $tarifas);
+            }
+        });
 
         return back()->with('success', "Registro actualizado correctamente en {$meta['titulo']}.");
     }
@@ -215,7 +365,10 @@ class AdminCatalogosController extends Controller
         $meta = $this->resolverCatalogo($catalogo);
         abort_unless(Schema::hasColumn($meta['tabla'], 'activo'), 400, 'Este catálogo no soporta activación/desactivación.');
 
-        $fila = DB::table($meta['tabla'])->where($meta['pk'], $id)->first();
+        $fila = DB::table($meta['tabla'])
+            ->where($meta['pk'], $id)
+            ->when(isset($meta['rubro']), static fn ($q) => $q->where('rubro', $meta['rubro']))
+            ->first();
         abort_unless($fila !== null, 404);
 
         $nuevoEstado = ! (bool) $fila->activo;
@@ -226,6 +379,7 @@ class AdminCatalogosController extends Controller
 
         DB::table($meta['tabla'])
             ->where($meta['pk'], $id)
+            ->when(isset($meta['rubro']), static fn ($q) => $q->where('rubro', $meta['rubro']))
             ->update($update);
 
         $etiqueta = $nuevoEstado ? 'activado' : 'desactivado';
@@ -234,7 +388,7 @@ class AdminCatalogosController extends Controller
     }
 
     /**
-     * @return array{tabla: string, pk: string, titulo: string, grupo: string, descripcion: string, campos_extra?: list<string>}
+     * @return array{tabla: string, pk: string, titulo: string, grupo: string, descripcion: string, rubro?: string, campos_extra?: list<string>}
      */
     private function resolverCatalogo(string $catalogo): array
     {
@@ -246,8 +400,8 @@ class AdminCatalogosController extends Controller
     }
 
     /**
-     * @param  array{tabla: string, pk: string, titulo: string, grupo: string, descripcion: string, campos_extra?: list<string>}  $meta
-     * @return array<string, mixed>
+     * @param  array{tabla: string, pk: string, titulo: string, grupo: string, descripcion: string, rubro?: string, campos_extra?: list<string>}  $meta
+     * @return array{0: array<string, mixed>, 1: ?list<array<string, mixed>>}
      */
     private function validarYConstruirDatos(Request $request, string $catalogo, array $meta, ?int $ignorarId = null): array
     {
@@ -256,6 +410,9 @@ class AdminCatalogosController extends Controller
         ]);
 
         $reglaUnica = Rule::unique($meta['tabla'], 'nombre');
+        if (isset($meta['rubro'])) {
+            $reglaUnica->where(static fn ($q) => $q->where('rubro', $meta['rubro']));
+        }
         if ($ignorarId !== null) {
             $reglaUnica->ignore($ignorarId, $meta['pk']);
         }
@@ -285,11 +442,49 @@ class AdminCatalogosController extends Controller
             $reglas['plazo_maximo_meses'] = ['required', 'integer', 'gte:plazo_minimo_meses', 'max:120'];
         }
 
+        $esProveedorAlistamiento = isset(self::RUBRO_TARIFA_MAP[$catalogo]);
+        $esRubroUnificado = isset($meta['rubro']);
+
+        if ($esProveedorAlistamiento) {
+            $reglas['ruc_ci'] = ['nullable', 'string', 'max:30'];
+            $reglas['telefono'] = ['nullable', 'string', 'max:40'];
+            $reglas['direccion'] = ['nullable', 'string', 'max:255'];
+
+            if ($esRubroUnificado) {
+                $reglas['modalidad_cobro'] = ['required', 'string', Rule::in([
+                    ProveedorAlistamiento::MODALIDAD_POR_ORDEN,
+                    ProveedorAlistamiento::MODALIDAD_POR_PIEZA,
+                ])];
+                $reglas['tarifa_base'] = ['nullable', 'numeric', 'min:0', 'max:99999.99'];
+                if ($catalogo === 'proveedores_tapiceria') {
+                    $reglas['tarifa_esponja_base'] = ['nullable', 'numeric', 'min:0', 'max:99999.99'];
+                }
+            } elseif ($catalogo === 'proveedores_pintura') {
+                $reglas['tarifa_por_pieza'] = ['nullable', 'numeric', 'min:0', 'max:99999.99'];
+            } else {
+                $reglas['tarifa_referencial'] = ['nullable', 'numeric', 'min:0', 'max:99999.99'];
+            }
+
+            $reglas['tarifas'] = ['nullable', 'array', 'max:50'];
+            $reglas['tarifas.*.id_clase'] = ['nullable', 'integer', 'exists:clase_vehiculos,id_clase'];
+            $reglas['tarifas.*.modalidad_cobro'] = ['required_with:tarifas', 'string', Rule::in([
+                ProveedorAlistamiento::MODALIDAD_POR_ORDEN,
+                ProveedorAlistamiento::MODALIDAD_POR_PIEZA,
+            ])];
+            $reglas['tarifas.*.precio_unitario'] = ['required_with:tarifas', 'numeric', 'min:0.01', 'max:99999.99'];
+            $reglas['tarifas.*.precio_esponja'] = ['nullable', 'numeric', 'min:0.01', 'max:99999.99'];
+            $reglas['tarifas.*.descripcion_item'] = ['nullable', 'string', 'max:180'];
+        }
+
         $validated = $request->validate($reglas);
 
         $datos = [
             'nombre' => $validated['nombre'],
         ];
+
+        if ($esRubroUnificado) {
+            $datos['rubro'] = $meta['rubro'];
+        }
 
         if (Schema::hasColumn($meta['tabla'], 'activo')) {
             $datos['activo'] = array_key_exists('activo', $validated) ? (bool) $validated['activo'] : true;
@@ -332,6 +527,86 @@ class AdminCatalogosController extends Controller
             $datos['plazo_maximo_meses'] = (int) $validated['plazo_maximo_meses'];
         }
 
-        return $datos;
+        $tarifasNormalizadas = null;
+        if ($esProveedorAlistamiento) {
+            $ruc = trim((string) ($validated['ruc_ci'] ?? ''));
+            $tel = trim((string) ($validated['telefono'] ?? ''));
+            $dir = trim((string) ($validated['direccion'] ?? ''));
+            $datos['ruc_ci'] = $ruc === '' ? null : $ruc;
+            $datos['telefono'] = $tel === '' ? null : $tel;
+            $datos['direccion'] = $dir === '' ? null : $dir;
+
+            if ($esRubroUnificado) {
+                $datos['modalidad_cobro'] = (string) $validated['modalidad_cobro'];
+                $datos['tarifa_base'] = isset($validated['tarifa_base']) && $validated['tarifa_base'] !== ''
+                    ? round((float) $validated['tarifa_base'], 2)
+                    : null;
+                if ($catalogo === 'proveedores_tapiceria' && Schema::hasColumn($meta['tabla'], 'tarifa_esponja_base')) {
+                    $datos['tarifa_esponja_base'] = isset($validated['tarifa_esponja_base']) && $validated['tarifa_esponja_base'] !== ''
+                        ? round((float) $validated['tarifa_esponja_base'], 2)
+                        : null;
+                }
+            } elseif ($catalogo === 'proveedores_pintura') {
+                $datos['tarifa_por_pieza'] = isset($validated['tarifa_por_pieza']) && $validated['tarifa_por_pieza'] !== ''
+                    ? round((float) $validated['tarifa_por_pieza'], 2)
+                    : null;
+            } else {
+                $datos['tarifa_referencial'] = isset($validated['tarifa_referencial']) && $validated['tarifa_referencial'] !== ''
+                    ? round((float) $validated['tarifa_referencial'], 2)
+                    : null;
+            }
+
+            if ($request->has('tarifas')) {
+                $tarifasNormalizadas = [];
+                foreach ((array) ($validated['tarifas'] ?? []) as $filaTarifa) {
+                    $descItem = trim((string) ($filaTarifa['descripcion_item'] ?? ''));
+                    $tarifasNormalizadas[] = [
+                        'id_clase' => isset($filaTarifa['id_clase']) && $filaTarifa['id_clase'] !== ''
+                            ? (int) $filaTarifa['id_clase']
+                            : null,
+                        'modalidad_cobro' => (string) $filaTarifa['modalidad_cobro'],
+                        'precio_unitario' => round((float) $filaTarifa['precio_unitario'], 2),
+                        'precio_esponja' => isset($filaTarifa['precio_esponja']) && $filaTarifa['precio_esponja'] !== ''
+                            ? round((float) $filaTarifa['precio_esponja'], 2)
+                            : null,
+                        'descripcion_item' => $descItem === '' ? null : $descItem,
+                    ];
+                }
+            }
+        }
+
+        return [$datos, $tarifasNormalizadas];
+    }
+
+    /**
+     * Reemplaza de forma atómica el tarifario por clase de vehículo de un proveedor de Alistamiento.
+     *
+     * @param  list<array{id_clase: ?int, modalidad_cobro: string, precio_unitario: float, descripcion_item: ?string}>  $tarifas
+     */
+    private function sincronizarTarifasProveedor(string $rubro, int $proveedorId, array $tarifas): void
+    {
+        if (! Schema::hasTable('proveedor_alistamiento_tarifas')) {
+            return;
+        }
+
+        ProveedorAlistamientoTarifa::query()
+            ->where('proveedor_tipo', $rubro)
+            ->where('proveedor_id', $proveedorId)
+            ->delete();
+
+        foreach ($tarifas as $fila) {
+            $payloadTarifa = [
+                'proveedor_tipo' => $rubro,
+                'proveedor_id' => $proveedorId,
+                'id_clase' => $fila['id_clase'],
+                'modalidad_cobro' => $fila['modalidad_cobro'],
+                'precio_unitario' => $fila['precio_unitario'],
+                'descripcion_item' => $fila['descripcion_item'],
+            ];
+            if (Schema::hasColumn('proveedor_alistamiento_tarifas', 'precio_esponja')) {
+                $payloadTarifa['precio_esponja'] = $fila['precio_esponja'] ?? null;
+            }
+            ProveedorAlistamientoTarifa::query()->create($payloadTarifa);
+        }
     }
 }

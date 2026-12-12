@@ -20,7 +20,6 @@ use App\Models\TipoCliente;
 use App\Models\TipoContrato;
 use App\Models\TipoVehiculo;
 use App\Models\Transmision;
-use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use Illuminate\Http\RedirectResponse;
@@ -761,7 +760,7 @@ class VehiculoIngresoService
         $this->resolverCatalogosRapidosDesdeTexto($request);
 
         $validated = $request->validate([
-            'id_vehiculo' => ['nullable', 'string', 'max:20', 'unique:vehiculos,id_vehiculo'],
+            'id_vehiculo' => ['nullable', 'string', 'max:10', 'unique:vehiculos,id_vehiculo'],
             'marca_nombre' => ['required', 'string', 'max:100'],
             'modelo' => ['required', 'string', 'max:100'],
             'anio' => ['required', 'integer', 'min:1980', 'max:'.((int) date('Y') + 1)],
@@ -776,9 +775,13 @@ class VehiculoIngresoService
             'servicio' => ['nullable', 'string', 'max:100'],
             'tipo_vehiculo' => ['nullable', 'string', 'max:100'],
             'fecha_caducidad_revision' => ['nullable', 'date_format:Y-m-d'],
-            'lugar_retiro' => ['nullable', 'string', 'max:255'],
+            'id_proveedor' => ['required', 'integer', 'exists:proveedores,id_proveedor'],
+            'lugar_retiro' => ['required', 'string', 'max:255'],
             'usuario_conductor_id' => ['nullable', 'integer', 'exists:users,id'],
             'usuario_alistamiento_id' => ['nullable', 'integer', 'exists:users,id'],
+        ], [
+            'id_proveedor.required' => 'Debes seleccionar el proveedor para vehículos en categoría Nuevos.',
+            'lugar_retiro.required' => 'Debes indicar el lugar de retiro para vehículos en categoría Nuevos.',
         ]);
 
         $images = $validated['imagenes'] ?? [];
@@ -833,14 +836,14 @@ class VehiculoIngresoService
                     ? trim($validated['cilindraje'])
                     : 'POR DEFINIR';
 
-                $lugarRetiro = isset($validated['lugar_retiro']) && trim((string) $validated['lugar_retiro']) !== ''
-                    ? trim((string) $validated['lugar_retiro'])
-                    : null;
+                $lugarRetiro = trim((string) $validated['lugar_retiro']);
+                $idProveedor = (int) $validated['id_proveedor'];
                 $usuarioConductorId = $validated['usuario_conductor_id'] ?? null;
                 $modeloNormalizado = mb_strtoupper($validated['modelo'], 'UTF-8');
 
                 $datosIngreso = [
                     'id_vehiculo' => $placaFinal,
+                    'id_proveedor' => $idProveedor,
                     'id_marca' => $marca->id_marca,
                     'marca_nombre' => $marca->nombre,
                     'id_clase' => $idClase,
@@ -939,9 +942,22 @@ class VehiculoIngresoService
 
     private function generarPlacaTemporalUnica(): string
     {
+        for ($intento = 0; $intento < 50; $intento++) {
+            $candidata = 'NVO'.str_pad((string) random_int(0, 9999), 4, '0', STR_PAD_LEFT);
+            if (
+                ! Vehiculo::query()->where('id_vehiculo', $candidata)->exists()
+                && ! ValidacionDocumento::query()->where('placa', $candidata)->exists()
+            ) {
+                return $candidata;
+            }
+        }
+
         do {
-            $candidata = 'NUEVO-'.strtoupper(bin2hex(random_bytes(4)));
-        } while (Vehiculo::query()->where('id_vehiculo', $candidata)->exists());
+            $candidata = 'NVO'.strtoupper(bin2hex(random_bytes(2)));
+        } while (
+            Vehiculo::query()->where('id_vehiculo', $candidata)->exists()
+            || ValidacionDocumento::query()->where('placa', $candidata)->exists()
+        );
 
         return $candidata;
     }

@@ -539,15 +539,20 @@ class CustodiaDocumentosService
         abort_unless(array_key_exists($tipo, $mapaRutas), 404);
 
         $ruta = $mapaRutas[$tipo];
-        abort_unless(
-            is_string($ruta)
-                && trim($ruta) !== ''
-                && Storage::disk(config('filesystems.default', 'r2'))->exists($ruta),
-            404,
-        );
+        abort_unless(is_string($ruta) && trim($ruta) !== '', 404);
+
+        $diskName = 'local';
+        if (! Storage::disk('local')->exists($ruta)) {
+            $defaultDisk = (string) config('filesystems.default', 'r2');
+            if ($defaultDisk !== 'public' && Storage::disk($defaultDisk)->exists($ruta)) {
+                $diskName = $defaultDisk;
+            } else {
+                abort(404);
+            }
+        }
 
         if ($inline) {
-            return Storage::disk(config('filesystems.default', 'r2'))->response($ruta, null, [
+            return Storage::disk($diskName)->response($ruta, null, [
                 'X-Content-Type-Options' => 'nosniff',
             ]);
         }
@@ -557,7 +562,7 @@ class CustodiaDocumentosService
             ? "{$tipo}-{$vehiculo->id_vehiculo}.{$extension}"
             : "{$tipo}-{$vehiculo->id_vehiculo}";
 
-        return Storage::disk(config('filesystems.default', 'r2'))->download(
+        return Storage::disk($diskName)->download(
             $ruta,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],

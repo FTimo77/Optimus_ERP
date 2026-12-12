@@ -53,6 +53,17 @@ const todosDocumentosRecibidos = computed(() => {
     return lista.length > 0 && lista.every((registro) => registro.estado === 'recibido');
 });
 
+const controlFirmas = computed(() => props.vehiculo?.control_firmas_contrato ?? {
+    tipo_contrato_nombre: props.vehiculo?.tipo_contrato_nombre || null,
+    requiere_contrato_fisico: true,
+    firma_nosotros: false,
+    firma_proveedor: false,
+    contrato_en_oficina: false,
+    observacion_firmas: '',
+    completo: false,
+    faltantes: ['Firma de nosotros', 'Firma del proveedor', 'Posesión en oficina'],
+});
+
 const seleccionarPaqueteCompleto = () => {
     const disponibles = (props.vehiculo?.custodia_actual || [])
         .filter((c) => c.estado !== 'pendiente_recepcion')
@@ -221,6 +232,59 @@ const estadoCustodiaClases = (estado) => ({
             </table>
         </div>
 
+        <!-- Estado informativo de solo lectura del Contrato (fuente única: Validación Documental) -->
+        <div class="border-t border-gray-200 bg-slate-50/80 px-4 py-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-bold uppercase tracking-wide text-gray-700">
+                        📄 Estado del Contrato (Validación Documental · Solo lectura):
+                    </span>
+                    <span
+                        v-if="!controlFirmas.requiere_contrato_fisico"
+                        class="inline-flex items-center rounded-full border border-sky-300 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-900"
+                    >
+                        No requiere contrato físico ({{ controlFirmas.tipo_contrato_nombre || 'Firma directa / Propio' }})
+                    </span>
+                    <span
+                        v-else-if="controlFirmas.completo"
+                        class="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
+                    >
+                        ✓ Contrato Legalizado y en Posesión de Oficina
+                    </span>
+                    <span
+                        v-else
+                        class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-950"
+                    >
+                        ⚠ Contrato pendiente en Validación Documental: Falta {{ (controlFirmas.faltantes || []).join(', ') }}
+                    </span>
+                </div>
+            </div>
+
+            <div v-if="controlFirmas.requiere_contrato_fisico" class="mt-2 flex flex-wrap items-center gap-1.5">
+                <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                    :class="controlFirmas.firma_nosotros ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
+                >
+                    {{ controlFirmas.firma_nosotros ? '✓' : '✕' }} Firma de nosotros (Concesionario)
+                </span>
+                <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                    :class="controlFirmas.firma_proveedor ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
+                >
+                    {{ controlFirmas.firma_proveedor ? '✓' : '✕' }} Firma del proveedor
+                </span>
+                <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                    :class="controlFirmas.contrato_en_oficina ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
+                >
+                    {{ controlFirmas.contrato_en_oficina ? '✓' : '✕' }} Posesión del contrato en oficina
+                </span>
+                <span v-if="controlFirmas.observacion_firmas" class="text-[11px] italic text-gray-600">
+                    — {{ controlFirmas.observacion_firmas }}
+                </span>
+            </div>
+        </div>
+
         <div
             v-if="todosDocumentosRecibidos"
             class="border-t border-green-200 bg-green-50 px-4 py-3 text-xs font-semibold text-green-800"
@@ -266,7 +330,7 @@ const estadoCustodiaClases = (estado) => ({
                 </span>
             </label>
 
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <label
                     v-for="item in ITEMS_CUSTODIA"
                     :key="item.key"

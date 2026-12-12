@@ -35,13 +35,17 @@ const props = defineProps({
         type: Object,
         default: () => ({}),
     },
+    seccionInicial: {
+        type: String,
+        default: null,
+    },
     success: {
         type: String,
         default: null,
     },
 });
 
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'placa-actualizada']);
 const page = usePage();
 
 const rtvInfo = computed(() => estadoCaducidadRtv(props.vehiculo.fecha_caducidad_revision));
@@ -410,6 +414,9 @@ onMounted(async () => {
     }
     await nextTick();
     iniciarObserver();
+    if (props.seccionInicial && seccionesNavegacion.value.some((s) => s.id === props.seccionInicial)) {
+        irASeccion(props.seccionInicial);
+    }
 });
 
 onUnmounted(() => {
@@ -682,7 +689,10 @@ onUnmounted(() => {
                     </section>
 
                     <div id="sec-documentos" class="scroll-mt-4">
-                        <DetalleExpedienteDocumental :vehiculo="vehiculo" />
+                        <DetalleExpedienteDocumental
+                            :vehiculo="vehiculo"
+                            @placa-actualizada="(nuevaPlaca) => emit('placa-actualizada', nuevaPlaca)"
+                        />
                     </div>
 
                     <div v-if="esMetodoEmpresaONuevo" id="sec-llaves" class="scroll-mt-4">

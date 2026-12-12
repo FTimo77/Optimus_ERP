@@ -84,12 +84,37 @@ class HandleInertiaRequests extends Middleware
                 ->count()
             : 0;
 
+        $notificacionesData = [
+            'no_leidas_count' => 0,
+            'recientes' => [],
+        ];
+
+        if ($user !== null && Schema::hasTable('notifications')) {
+            $notificacionesData = [
+                'no_leidas_count' => $user->unreadNotifications()->count(),
+                'recientes' => $user->notifications()
+                    ->orderByDesc('created_at')
+                    ->limit(10)
+                    ->get()
+                    ->map(static fn ($n): array => [
+                        'id' => $n->id,
+                        'data' => is_array($n->data) ? $n->data : [],
+                        'read_at' => $n->read_at?->toIso8601String(),
+                        'created_at_relativo' => $n->created_at?->locale('es')->diffForHumans() ?? '',
+                        'created_at_fecha' => $n->created_at?->format('d/m/Y H:i') ?? '',
+                    ])
+                    ->values()
+                    ->all(),
+            ];
+        }
+
         return [
             ...parent::share($request),
             'auth' => [
                 'user' => $user,
                 'roles' => $roles,
                 'permissions' => $user?->getAllPermissions()->pluck('name')->values()->all() ?? [],
+                'notificaciones' => $notificacionesData,
             ],
             'conductor_pendientes_count' => $conductorPendientesCount,
             'alistamiento_pendientes_count' => $alistamientoPendientesCount,

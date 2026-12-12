@@ -123,19 +123,96 @@ class ConductorSistemaMecanicoTest extends TestCase
             $sencillo['fallos_mecanicos_detalle'],
         );
 
-        $solicitud = SolicitudCompraAlistamiento::query()
+        $solicitudes = SolicitudCompraAlistamiento::query()
             ->where('id_alistamiento', $orden->id_alistamiento)
-            ->first();
+            ->get();
 
-        $this->assertNotNull($solicitud);
-        $categorias = collect($solicitud->items_faltantes)->pluck('categoria')->all();
+        // Dos solicitudes individuales separadas: una para Sistema Eléctrico y otra para Sistema Mecánico
+        $this->assertCount(2, $solicitudes);
+        $categorias = $solicitudes->pluck('categoria_item')->all();
         $this->assertContains('Sistema Eléctrico', $categorias);
         $this->assertContains('Sistema Mecánico', $categorias);
 
-        $itemMecanico = collect($solicitud->items_faltantes)
-            ->firstWhere('categoria', 'Sistema Mecánico');
-        $this->assertStringContainsString('Aceite, Rulimanes, Pastillas de frenos', $itemMecanico['detalle']);
+        $solMecanica = $solicitudes->firstWhere('categoria_item', 'Sistema Mecánico');
+        $this->assertNotNull($solMecanica);
+        $this->assertCount(1, $solMecanica->items_faltantes);
+        $this->assertStringContainsString('Aceite, Rulimanes, Pastillas de frenos', $solMecanica->items_faltantes[0]['detalle']);
         $this->assertSame('simplificado', $orden->tipo_checklist);
+    }
+
+    public function test_conductor_genera_solicitudes_individuales_por_cada_herramienta_faltante_sin_duplicar(): void
+    {
+        $this->seed(RolesAndPermissionsSeeder::class);
+
+        $conductor = User::factory()->create(['name' => 'Pedro Conductor']);
+        $conductor->assignRole('Conductor');
+
+        $comprasUser = User::factory()->create(['name' => 'Sofía Compras']);
+        $comprasUser->assignRole('Compras');
+
+        $orden = AlistamientoVehiculo::query()->create([
+            'placa_referencia' => 'PBA7788',
+            'conductor_user_id' => $conductor->id,
+            'estado' => 'en_traslado',
+            'prioridad' => 'alta',
+            'fecha_inicio' => now(),
+        ]);
+
+        $payload = [
+            'tipo_checklist' => 'simplificado',
+            'checklist_sencillo' => [
+                'gata' => 'faltante',
+                'llave_ruedas' => 'faltante',
+                'tapacubos' => 'faltante',
+                'estado_llanta_emergencia' => 'buen_estado',
+                'todo_electrico_ok' => true,
+                'todo_mecanico_ok' => true,
+            ],
+            'entregar_a_alistamiento' => false,
+        ];
+
+        // 1. Enviar recepción con 3 herramientas faltantes
+        $this->actingAs($conductor)
+            ->post(route('conductor.recibir-y-entregar', $orden), $payload)
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        // 2. Reenviar la misma orden NO debe duplicar solicitudes
+        $this->actingAs($conductor)
+            ->post(route('conductor.recibir-y-entregar', $orden), $payload)
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $solicitudes = SolicitudCompraAlistamiento::query()
+            ->where('id_alistamiento', $orden->id_alistamiento)
+            ->get();
+
+        $this->assertCount(3, $solicitudes);
+        $itemsCreados = $solicitudes->map(fn ($s) => $s->items_faltantes[0]['item'] ?? null)->sort()->values()->all();
+        $this->assertSame(['Gata hidráulica / mecánica', 'Llave de ruedas', 'Tapacubos'], $itemsCreados);
+
+        foreach ($solicitudes as $sol) {
+            $this->assertSame('Conductor - Recepción', $sol->origen);
+            $this->assertSame('Herramienta / Accesorio', $sol->categoria_item);
+            $this->assertSame('pendiente', $sol->estado);
+            $this->assertCount(1, $sol->items_faltantes);
+        }
+
+        // 3. Notificación al rol Compras refleja la placa y los 3 requerimientos
+        $notif = $comprasUser->unreadNotifications()->first();
+        $this->assertNotNull($notif);
+        $this->assertStringContainsString('PBA7788', $notif->data['titulo']);
+        $this->assertStringContainsString('3 requerimiento(s)', $notif->data['titulo']);
+
+        // 4. Compras muestra 1 tarjeta agrupada para PBA7788 con 3 requerimientos individuales
+        $this->actingAs($comprasUser)
+            ->get(route('compras.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Compras/Index')
+                ->where('vehiculos.0.placa', 'PBA7788')
+                ->where('vehiculos.0.total_pendientes', 3)
+                ->has('vehiculos.0.solicitudes', 3));
     }
 
     public function test_alistamiento_muestra_tipo_checklist_simplificado_y_completo_y_documentacion(): void

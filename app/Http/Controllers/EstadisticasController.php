@@ -119,7 +119,9 @@ class EstadisticasController extends Controller
             $vehiculo = $venta->vehiculo;
             $ingresoVenta = $this->resolverIngresoVenta($venta);
             $costoAdquisicion = round((float) ($vehiculo?->costo_adquisicion ?? 0), 2);
-            $gastosAcumulados = round((float) ($vehiculo?->total_multas_pagadas ?? 0), 2);
+            $gastosRegistrados = round((float) ($vehiculo?->gastos_acumulados ?? 0), 2);
+            $multasPagadas = round((float) ($vehiculo?->total_multas_pagadas ?? 0), 2);
+            $gastosAcumulados = $gastosRegistrados > 0 ? $gastosRegistrados : $multasPagadas;
             $costoTotal = round($costoAdquisicion + $gastosAcumulados, 2);
             $gananciaNeta = round($ingresoVenta - $costoTotal, 2);
             $margenPorcentaje = $ingresoVenta > 0

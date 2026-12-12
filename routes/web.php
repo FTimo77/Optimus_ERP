@@ -4,16 +4,20 @@ use App\Http\Controllers\AdminCatalogosController;
 use App\Http\Controllers\AlistamientoController;
 use App\Http\Controllers\BodegaController;
 use App\Http\Controllers\ComprasController;
+use App\Http\Controllers\ComprobanteOcrController;
 use App\Http\Controllers\ConductorController;
+use App\Http\Controllers\CostosVehiculoController;
 use App\Http\Controllers\EstadisticasController;
 use App\Http\Controllers\InventarioVehiculoController;
 use App\Http\Controllers\MisVentasController;
+use App\Http\Controllers\NotificacionController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ProveedorController;
 use App\Http\Controllers\UsuarioController;
 use App\Http\Controllers\ValidacionDocumentosController;
 use App\Http\Controllers\VehiculoIngresoController;
 use Illuminate\Foundation\Application;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
@@ -30,7 +34,7 @@ Route::get('/', function () {
     ]);
 });
 
-Route::get('/dashboard', function (\Illuminate\Http\Request $request) {
+Route::get('/dashboard', function (Request $request) {
     $usuario = $request->user();
 
     if (
@@ -90,6 +94,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.documentos.descargar');
     Route::post('/vehiculos/{vehiculo}/documentos-nuevo', [InventarioVehiculoController::class, 'subirDocumentoVehiculoNuevo'])
         ->name('vehiculos.documentos.nuevo.store');
+    Route::post('/vehiculos/{vehiculo}/matricula-nuevo', [InventarioVehiculoController::class, 'subirMatriculaNuevo'])
+        ->name('vehiculos.matricula-nuevo.store');
     Route::patch('/vehiculos/{vehiculo}/precio-venta', [InventarioVehiculoController::class, 'actualizarPrecioVenta'])
         ->name('vehiculos.precio-venta.update');
     Route::patch('/vehiculos/{vehiculo}/llaves/recibir', [InventarioVehiculoController::class, 'confirmarRecepcionLlaves'])
@@ -192,8 +198,8 @@ Route::middleware(['auth'])->group(function () {
     Route::patch('/usuarios/{user}/rol', [UsuarioController::class, 'actualizarRol'])
         ->name('usuarios.rol.update');
 
-    // 4.1 CONFIGURACIÓN DE CATÁLOGOS MAESTROS (Solo Administrador)
-    Route::middleware(['role:Administrador'])->prefix('admin/catalogos')->name('admin.catalogos.')->group(function () {
+    // 4.1 CONFIGURACIÓN DE CATÁLOGOS MAESTROS (Administrador / Administración)
+    Route::middleware(['role:Administrador|Administracion'])->prefix('admin/catalogos')->name('admin.catalogos.')->group(function () {
         Route::get('/', [AdminCatalogosController::class, 'index'])->name('index');
         Route::post('/{catalogo}', [AdminCatalogosController::class, 'store'])->name('store');
         Route::put('/{catalogo}/{id}', [AdminCatalogosController::class, 'update'])->name('update');
@@ -226,9 +232,33 @@ Route::middleware(['auth'])->group(function () {
             ->name('alistamiento.recepcion.store');
         Route::post('/alistamiento/{vehiculo}/guardar', [AlistamientoController::class, 'guardar'])
             ->name('alistamiento.guardar');
+        Route::post('/alistamiento/{vehiculo}/etapa1', [AlistamientoController::class, 'guardarEtapa1'])
+            ->name('alistamiento.etapa1.guardar');
+        Route::post('/alistamiento/{vehiculo}/etapa2/configurar', [AlistamientoController::class, 'configurarEtapa2Servicio'])
+            ->name('alistamiento.etapa2.configurar');
+        Route::post('/alistamiento/{vehiculo}/etapa2/saldar', [AlistamientoController::class, 'saldarEtapa2Servicio'])
+            ->name('alistamiento.etapa2.saldar');
+        Route::post('/alistamiento/{vehiculo}/etapa3/configurar', [AlistamientoController::class, 'configurarEtapa3Servicio'])
+            ->name('alistamiento.etapa3.configurar');
+        Route::post('/alistamiento/{vehiculo}/etapa3/saldar', [AlistamientoController::class, 'saldarEtapa3Servicio'])
+            ->name('alistamiento.etapa3.saldar');
+        Route::post('/alistamiento/{vehiculo}/etapa3/combustible', [AlistamientoController::class, 'guardarCombustibleEtapa3'])
+            ->name('alistamiento.etapa3.combustible');
+        Route::post('/alistamiento/catalogo-repuestos', [AlistamientoController::class, 'crearItemCatalogo'])
+            ->name('alistamiento.catalogo-repuestos.store');
         Route::post('/alistamiento/{vehiculo}/finalizar', [AlistamientoController::class, 'finalizar'])
             ->name('alistamiento.finalizar');
     });
+
+    Route::get('/alistamiento/etapa2/servicios/{servicio}/archivo/{tipo}', [AlistamientoController::class, 'verArchivoEtapa2'])
+        ->middleware(['role:Alistamiento|Jefe de Alistamiento|Administrador|Administracion|Contabilidad'])
+        ->whereIn('tipo', ['factura', 'comprobante'])
+        ->name('alistamiento.etapa2.archivo.ver');
+
+    Route::get('/alistamiento/etapa3/servicios/{servicio}/archivo/{tipo}', [AlistamientoController::class, 'verArchivoEtapa3'])
+        ->middleware(['role:Alistamiento|Jefe de Alistamiento|Administrador|Administracion|Contabilidad'])
+        ->whereIn('tipo', ['factura', 'comprobante'])
+        ->name('alistamiento.etapa3.archivo.ver');
 
     Route::get('/alistamiento/ordenes/{alistamiento}/fotos/{indice}', [AlistamientoController::class, 'verFotoRecepcion'])
         ->middleware(['role:Conductor|Alistamiento|Jefe de Alistamiento|Compras|Administrador'])
@@ -240,6 +270,11 @@ Route::middleware(['auth'])->group(function () {
             ->name('compras.index');
         Route::patch('/compras/{solicitud}/estado', [ComprasController::class, 'actualizarEstado'])
             ->name('compras.estado.update');
+        Route::post('/compras/{solicitud}/saldar', [ComprasController::class, 'saldar'])
+            ->name('compras.saldar');
+        Route::get('/compras/{solicitud}/archivo/{tipo}', [ComprasController::class, 'descargarArchivo'])
+            ->whereIn('tipo', ['factura', 'comprobante'])
+            ->name('compras.archivo.ver');
     });
 
     // 3.7 MÓDULO DE BODEGA (Herramientas y Accesorios Vehiculares por Placa + Kardex)
@@ -252,6 +287,32 @@ Route::middleware(['auth'])->group(function () {
             ->name('bodega.elementos.store');
         Route::post('/bodega/elementos/{elemento}/despachar', [BodegaController::class, 'despacharElemento'])
             ->name('bodega.elementos.despachar');
+    });
+
+    // 3.8 CENTRO DE NOTIFICACIONES (Todos los usuarios autenticados)
+    Route::get('/notificaciones', [NotificacionController::class, 'index'])
+        ->name('notificaciones.index');
+    Route::post('/notificaciones/leer-todas', [NotificacionController::class, 'marcarTodasLeidas'])
+        ->name('notificaciones.leer-todas');
+    Route::post('/notificaciones/{id}/leer', [NotificacionController::class, 'marcarLeida'])
+        ->name('notificaciones.leer');
+    Route::patch('/notificaciones/preferencia-correo', [NotificacionController::class, 'actualizarPreferenciaCorreo'])
+        ->name('notificaciones.preferencia-correo');
+
+    // 3.9 OCR UNIVERSAL DE COMPROBANTES DE PAGO (Reutilizable por cualquier módulo)
+    Route::post('/ocr/comprobante', [ComprobanteOcrController::class, 'analizar'])
+        ->name('ocr.comprobante');
+
+    // 3.10 MÓDULO DE PAGOS Y COSTOS POR VEHÍCULO (Administración / Contabilidad / Administrador)
+    Route::middleware(['role:Administrador|Administracion|Contabilidad'])->prefix('costos-vehiculos')->name('costos-vehiculos.')->group(function () {
+        Route::get('/', [CostosVehiculoController::class, 'index'])->name('index');
+        Route::get('/{vehiculo}', [CostosVehiculoController::class, 'show'])->name('show');
+        Route::post('/{vehiculo}', [CostosVehiculoController::class, 'store'])->name('store');
+        Route::put('/{vehiculo}/{costo}', [CostosVehiculoController::class, 'update'])->name('update');
+        Route::delete('/{vehiculo}/{costo}', [CostosVehiculoController::class, 'destroy'])->name('destroy');
+        Route::get('/{vehiculo}/{costo}/archivo/{tipo}', [CostosVehiculoController::class, 'verArchivo'])
+            ->whereIn('tipo', ['comprobante', 'factura'])
+            ->name('archivo.ver');
     });
 
     // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Administrador)

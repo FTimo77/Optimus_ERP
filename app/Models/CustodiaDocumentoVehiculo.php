@@ -14,7 +14,6 @@ class CustodiaDocumentoVehiculo extends Model
     public const ITEMS = [
         'matricula' => 'Documento de matrícula',
         'rtv' => 'Revisión Técnica Vehicular (RTV)',
-        'contrato_legalizado' => 'Contrato legalizado',
         'llaves' => 'Llaves del vehículo',
     ];
 

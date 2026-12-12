@@ -10,6 +10,7 @@ use App\Models\Tipo_movimiento;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
+use App\Services\Costos\CostoVehiculoService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -53,6 +54,25 @@ class MultasPagosVehiculoService
                     'pagado_por' => $usuario->id,
                     'pagado_en' => now(),
                 ]);
+
+                if ((float) $multaBloqueada->valor > 0) {
+                    $vehiculoRel = Vehiculo::query()->whereKey($multaBloqueada->id_vehiculo)->lockForUpdate()->first();
+                    if ($vehiculoRel !== null) {
+                        CostoVehiculoService::registrarDesdeOrigenExterno(
+                            $vehiculoRel,
+                            'Inventario',
+                            1000000 + (int) $multaBloqueada->id_multa,
+                            [
+                                'user_id' => $usuario->id,
+                                'categoria' => 'Trámites / Matrícula / Multas',
+                                'concepto' => 'Multa pagada: '.($multaBloqueada->concepto ?: 'Infracción de tránsito'),
+                                'monto' => (float) $multaBloqueada->valor,
+                                'fecha_pago' => now()->format('Y-m-d'),
+                                'ruta_comprobante' => $rutaComprobante,
+                            ],
+                        );
+                    }
+                }
             });
         } catch (Throwable $exception) {
             if (! Storage::disk(config('filesystems.default', 'r2'))->delete($rutaComprobante)) {
