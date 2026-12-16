@@ -8,6 +8,10 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    recepcionesPendientesCompra: {
+        type: Array,
+        default: () => [],
+    },
     elementos: {
         type: Array,
         default: () => [],
@@ -28,6 +32,7 @@ const props = defineProps({
         type: Object,
         default: () => ({
             solicitudes_pendientes: 0,
+            recepciones_compra_pendientes: 0,
             en_custodia: 0,
             despachados: 0,
             movimientos_kardex: 0,
@@ -39,13 +44,55 @@ const props = defineProps({
     },
 });
 
-const pestanaActiva = ref('solicitudes');
+const pestanaActiva = ref(
+    (props.resumen?.recepciones_compra_pendientes || 0) > 0 && (props.resumen?.solicitudes_pendientes || 0) === 0
+        ? 'recepciones_compra'
+        : 'solicitudes',
+);
 
 // Filtros
 const filtroSolicitudes = ref('pendiente');
+const filtroRecepcionesCompra = ref('pendientes');
 const busquedaInventario = ref('');
 const filtroCustodia = ref('en_custodia');
 const busquedaKardex = ref('');
+
+const recepcionesCompraFiltradas = computed(() => {
+    if (filtroRecepcionesCompra.value === 'todas') {
+        return props.recepcionesPendientesCompra;
+    }
+    if (filtroRecepcionesCompra.value === 'recibidas') {
+        return props.recepcionesPendientesCompra.filter((r) => r.recibido_bodega);
+    }
+    return props.recepcionesPendientesCompra.filter((r) => r.pendiente_recepcion_bodega);
+});
+
+const recepcionCompraActiva = ref(null);
+const confirmarCompraForm = useForm({
+    ubicacion_bodega: '',
+    observacion_bodega: '',
+});
+
+const abrirModalConfirmarCompra = (item) => {
+    recepcionCompraActiva.value = item;
+    confirmarCompraForm.reset();
+    confirmarCompraForm.clearErrors();
+};
+
+const cerrarModalConfirmarCompra = () => {
+    if (confirmarCompraForm.processing) return;
+    recepcionCompraActiva.value = null;
+};
+
+const enviarConfirmacionCompra = () => {
+    if (!recepcionCompraActiva.value || confirmarCompraForm.processing) return;
+    confirmarCompraForm.post(route('bodega.recepciones-compra.confirmar', recepcionCompraActiva.value.id), {
+        preserveScroll: true,
+        onSuccess: () => {
+            recepcionCompraActiva.value = null;
+        },
+    });
+};
 
 const solicitudesFiltradas = computed(() => {
     if (filtroSolicitudes.value === 'todas') {
@@ -304,6 +351,24 @@ const badgeEstadoFisico = (estado) => {
                     </button>
                     <button
                         type="button"
+                        @click="pestanaActiva = 'recepciones_compra'"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="
+                            pestanaActiva === 'recepciones_compra'
+                                ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                                : 'bg-white text-gray-700 hover:bg-gray-100'
+                        "
+                    >
+                        <span>🛒 Recepción de Repuestos Comprados</span>
+                        <span
+                            v-if="(resumen.recepciones_compra_pendientes || 0) > 0"
+                            class="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white"
+                        >
+                            {{ resumen.recepciones_compra_pendientes }}
+                        </span>
+                    </button>
+                    <button
+                        type="button"
                         @click="pestanaActiva = 'inventario'"
                         class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
                         :class="
@@ -428,6 +493,116 @@ const badgeEstadoFisico = (estado) => {
                                     📦 Verificar y Confirmar Recepción
                                 </button>
                             </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- PESTAÑA 1B: RECEPCIÓN DE REPUESTOS COMPRADOS -->
+                <div v-if="pestanaActiva === 'recepciones_compra'" class="space-y-4">
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            v-for="op in [
+                                { v: 'pendientes', label: 'Pendientes de Recibir' },
+                                { v: 'recibidas', label: 'Recibidas Físicamente' },
+                                { v: 'todas', label: 'Todas' },
+                            ]"
+                            :key="op.v"
+                            type="button"
+                            @click="filtroRecepcionesCompra = op.v"
+                            class="rounded-full border px-3 py-1 text-xs font-bold transition"
+                            :class="
+                                filtroRecepcionesCompra === op.v
+                                    ? 'border-gray-900 bg-gray-900 text-yellow-400'
+                                    : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                            "
+                        >
+                            {{ op.label }}
+                        </button>
+                    </div>
+
+                    <div
+                        v-if="recepcionesCompraFiltradas.length === 0"
+                        class="rounded-xl border border-dashed border-gray-300 bg-white p-10 text-center text-sm text-gray-500"
+                    >
+                        No hay repuestos o herramientas compradas pendientes de recepción en este filtro.
+                    </div>
+
+                    <div v-else class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full divide-y divide-gray-200 text-left text-xs">
+                                <thead class="bg-gray-900 text-[11px] uppercase tracking-wider text-gray-200">
+                                    <tr>
+                                        <th class="px-4 py-3 font-bold">Vehículo Destino</th>
+                                        <th class="px-4 py-3 font-bold">Repuesto / Herramienta Comprada</th>
+                                        <th class="px-4 py-3 font-bold">Cantidad</th>
+                                        <th class="px-4 py-3 font-bold">Compra / Proveedor</th>
+                                        <th class="px-4 py-3 font-bold">Estado Recepción</th>
+                                        <th class="px-4 py-3 text-right font-bold">Acción</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-gray-100">
+                                    <tr v-for="rc in recepcionesCompraFiltradas" :key="rc.id" class="hover:bg-gray-50">
+                                        <td class="px-4 py-3">
+                                            <span class="rounded bg-gray-900 px-2 py-0.5 font-mono text-[11px] font-bold text-yellow-400">
+                                                {{ rc.id_vehiculo }}
+                                            </span>
+                                            <p class="mt-0.5 text-[11px] font-semibold text-gray-700">
+                                                {{ rc.marca }} {{ rc.modelo }}<span v-if="rc.anio"> ({{ rc.anio }})</span>
+                                            </p>
+                                        </td>
+                                        <td class="px-4 py-3">
+                                            <p class="font-bold text-gray-900">{{ rc.item_nombre }}</p>
+                                            <span class="inline-flex rounded-full border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
+                                                {{ rc.categoria_item }}
+                                            </span>
+                                        </td>
+                                        <td class="px-4 py-3 font-bold text-gray-900">
+                                            x{{ rc.cantidad }}
+                                        </td>
+                                        <td class="px-4 py-3 text-gray-700">
+                                            <p class="font-semibold">{{ rc.proveedor_nombre }}</p>
+                                            <p class="text-[11px] text-gray-500">
+                                                Comprado por {{ rc.comprado_por }} · {{ rc.fecha_compra || 'Reciente' }}
+                                            </p>
+                                            <p v-if="rc.numero_factura" class="text-[11px] text-gray-500">
+                                                Fact: {{ rc.numero_factura }}
+                                            </p>
+                                        </td>
+                                        <td class="px-4 py-3">
+                                            <template v-if="rc.recibido_bodega">
+                                                <span class="inline-flex rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                                                    ✓ Recibido en Bodega
+                                                </span>
+                                                <p class="mt-0.5 text-[11px] text-gray-500">
+                                                    Por {{ rc.recibido_bodega_por }} · {{ rc.recibido_bodega_at }}
+                                                </p>
+                                                <p v-if="rc.observacion_bodega" class="text-[11px] italic text-gray-500">
+                                                    {{ rc.observacion_bodega }}
+                                                </p>
+                                            </template>
+                                            <span
+                                                v-else
+                                                class="inline-flex rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900"
+                                            >
+                                                ⏳ Pendiente recepción física
+                                            </span>
+                                        </td>
+                                        <td class="px-4 py-3 text-right">
+                                            <button
+                                                v-if="rc.pendiente_recepcion_bodega"
+                                                type="button"
+                                                @click="abrirModalConfirmarCompra(rc)"
+                                                class="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800"
+                                            >
+                                                ✓ Confirmar Recepción Física
+                                            </button>
+                                            <span v-else class="text-[11px] font-semibold text-emerald-700">
+                                                Ingresado
+                                            </span>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
@@ -872,6 +1047,70 @@ const badgeEstadoFisico = (estado) => {
                             class="rounded-lg bg-gray-900 px-4 py-2 font-bold text-yellow-400 hover:bg-gray-800 disabled:opacity-50"
                         >
                             {{ despachoForm.processing ? 'Despachando...' : 'Confirmar Despacho' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Modal Confirmar Recepción Física de Repuesto Comprado -->
+        <div
+            v-if="recepcionCompraActiva"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+            @click.self="cerrarModalConfirmarCompra"
+        >
+            <div class="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
+                <div class="flex items-center justify-between bg-gray-900 px-5 py-4 text-white">
+                    <div>
+                        <h3 class="text-base font-bold">✓ Confirmar Recepción Física en Bodega</h3>
+                        <p class="mt-0.5 text-xs text-yellow-400">
+                            {{ recepcionCompraActiva.id_vehiculo }} · {{ recepcionCompraActiva.item_nombre }} (x{{ recepcionCompraActiva.cantidad }})
+                        </p>
+                    </div>
+                    <button type="button" @click="cerrarModalConfirmarCompra" class="text-gray-400 hover:text-white">✕</button>
+                </div>
+                <form @submit.prevent="enviarConfirmacionCompra" class="space-y-3 p-5 text-xs">
+                    <p class="text-gray-700">
+                        Se registrará el ingreso físico del ítem comprado para el vehículo
+                        <span class="rounded bg-gray-900 px-1.5 py-0.5 font-mono font-bold text-yellow-400">
+                            {{ recepcionCompraActiva.id_vehiculo }}
+                        </span>
+                        en el inventario y Kardex de Bodega, y se notificará a Alistamiento.
+                    </p>
+                    <div>
+                        <label class="block font-bold text-gray-700">Ubicación / Estante en Bodega (opcional)</label>
+                        <input
+                            v-model="confirmarCompraForm.ubicacion_bodega"
+                            type="text"
+                            maxlength="100"
+                            placeholder="Ej. Estante B-04 / Gaveta 2"
+                            class="mt-1 w-full rounded-lg border-gray-300 text-xs shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                    </div>
+                    <div>
+                        <label class="block font-bold text-gray-700">Observación de recepción (opcional)</label>
+                        <textarea
+                            v-model="confirmarCompraForm.observacion_bodega"
+                            rows="2"
+                            maxlength="1000"
+                            placeholder="Ej. Caja sellada, verificado en físico..."
+                            class="mt-1 w-full rounded-lg border-gray-300 text-xs shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                    </div>
+                    <div class="flex justify-end gap-2 pt-2">
+                        <button
+                            type="button"
+                            @click="cerrarModalConfirmarCompra"
+                            class="rounded-lg border border-gray-300 bg-white px-4 py-2 font-bold text-gray-700 hover:bg-gray-100"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="confirmarCompraForm.processing"
+                            class="rounded-lg bg-emerald-700 px-4 py-2 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                            {{ confirmarCompraForm.processing ? 'Confirmando...' : '✓ Confirmar Recepción Física' }}
                         </button>
                     </div>
                 </form>

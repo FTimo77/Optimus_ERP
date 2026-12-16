@@ -34,7 +34,7 @@ class AlistamientoProgresoService
 
         // 0. Ponderación inicial de recepción / llegada a instalaciones (20 pts)
         $puntajeRecepcion = 0;
-        if ($categoriaIngreso === 'particular' || $enInstalaciones) {
+        if ($enInstalaciones) {
             $puntajeRecepcion = 20;
         } elseif ($estadoAlistamiento === 'pendiente_retiro') {
             $puntajeRecepcion = 10;

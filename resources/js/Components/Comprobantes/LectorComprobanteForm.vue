@@ -72,6 +72,9 @@ const onSeleccionarArchivo = async (event) => {
         if (d.nombre_pagador) {
             props.form.nombre_pagador = d.nombre_pagador;
         }
+        if (d.beneficiario) {
+            props.form.beneficiario = d.beneficiario;
+        }
         if (d.numero_comprobante) {
             props.form.numero_comprobante = d.numero_comprobante;
         }
@@ -97,7 +100,7 @@ const onSeleccionarArchivo = async (event) => {
         emit('datos-extraidos', data);
     } catch {
         requiereRevisionManual.value = true;
-        camposDudosos.value = ['fecha_comprobante', 'nombre_pagador', 'numero_comprobante', 'monto'];
+        camposDudosos.value = ['fecha_comprobante', 'nombre_pagador', 'beneficiario', 'numero_comprobante', 'monto'];
         props.form.lectura_manual_forzada = true;
         errorRed.value = 'No se pudo analizar automáticamente el comprobante. Completa los campos manualmente.';
         escaneoCompletado.value = true;
@@ -119,7 +122,7 @@ const textoEstadoOk = computed(
                 🧾 Comprobante de Pago / Transferencia (PDF o imagen) {{ requerido ? '*' : '' }}
             </label>
             <p class="mt-0.5 text-[11px] text-gray-500">
-                Al subir el archivo, Gemini Vision extraerá automáticamente fecha, ordenante, referencia y monto.
+                Al subir el archivo, Gemini Vision extraerá automáticamente fecha, ordenante, beneficiario, referencia y monto.
             </p>
             <input
                 type="file"
@@ -219,8 +222,26 @@ const textoEstadoOk = computed(
                 />
             </div>
 
-            <!-- Monto -->
+            <!-- Beneficiario / Receptor -->
             <div>
+                <div class="flex items-center justify-between gap-1">
+                    <label class="font-bold text-gray-700">Beneficiario (Receptor del pago)</label>
+                    <span v-if="esDudoso('beneficiario')" class="text-[10px] font-extrabold text-amber-800">
+                        ⚠ Verificar / Llenar manual
+                    </span>
+                </div>
+                <input
+                    v-model="form.beneficiario"
+                    type="text"
+                    maxlength="180"
+                    placeholder="Nombre completo o empresa que recibe el dinero"
+                    class="mt-1 w-full rounded-lg text-xs shadow-2xs"
+                    :class="claseInput('beneficiario')"
+                />
+            </div>
+
+            <!-- Monto -->
+            <div class="sm:col-span-2">
                 <div class="flex items-center justify-between gap-1">
                     <label class="font-bold text-gray-700">Monto real pagado ($) *</label>
                     <span v-if="esDudoso('monto')" class="text-[10px] font-extrabold text-amber-800">

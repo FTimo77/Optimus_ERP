@@ -225,20 +225,33 @@ class ProveedoresAlistamientoTarifarioFlujoTest extends TestCase
         $this->assertSame(2, $solPlas->cantidad_piezas);
         $this->assertEquals(45.00, (float) $solPlas->monto_estimado);
 
-        // 3. Verificar en Compras y saldar Tapicería + Placa usando proveedor_alistamiento_id
+        // 3. Verificar que los servicios externos NO aparecen en Compras y SÍ en Alistamiento -> Servicios Externos, y liquidarlos
         $this->actingAs($comprador)
             ->get(route('compras.index'))
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Compras/Index')
                 ->has('proveedoresAlistamiento', 4)
-                ->where('vehiculos.0.total_pendientes', 4)
+                ->has('vehiculos', 0)
             );
 
-        $this->actingAs($comprador)
-            ->post(route('compras.saldar', $solTap->id), [
+        $this->actingAs($alistador)
+            ->get(route('alistamiento.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Alistamiento/Index')
+                ->where('resumenServicios.pendientes', 4)
+                ->has('serviciosExternos', 4)
+            );
+
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.servicios.checklist-electrico', $solTap->id), ['todo_electrico_ok' => true])
+            ->assertRedirect();
+
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.servicios.completar', $solTap->id), [
                 'proveedor_alistamiento_id' => $provTap->id,
-                'monto_final' => 165.00,
+                'valor_servicio' => 165.00,
                 'numero_factura' => '001-005-000100',
                 'archivo_factura' => UploadedFile::fake()->create('fact_tap.pdf', 100, 'application/pdf'),
                 'archivo_comprobante' => UploadedFile::fake()->image('comp_tap.jpg'),
@@ -246,10 +259,14 @@ class ProveedoresAlistamientoTarifarioFlujoTest extends TestCase
             ])
             ->assertRedirect();
 
-        $this->actingAs($comprador)
-            ->post(route('compras.saldar', $solPla->id), [
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.servicios.checklist-electrico', $solPla->id), ['todo_electrico_ok' => true])
+            ->assertRedirect();
+
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.servicios.completar', $solPla->id), [
                 'proveedor_alistamiento_id' => $provPla->id,
-                'monto_final' => 40.00,
+                'valor_servicio' => 40.00,
                 'numero_factura' => '001-005-000101',
                 'archivo_factura' => UploadedFile::fake()->create('fact_pla.pdf', 100, 'application/pdf'),
                 'archivo_comprobante' => UploadedFile::fake()->image('comp_pla.jpg'),
@@ -336,9 +353,17 @@ class ProveedoresAlistamientoTarifarioFlujoTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Compras/Index')
-                ->where('vehiculos.0.solicitudes.0.cantidad_placas', 2)
-                ->where('vehiculos.0.solicitudes.0.tipo_trabajo_placa', '1_restauracion_1_fabricacion')
-                ->where('vehiculos.0.solicitudes.0.tipo_trabajo_placa_etiqueta', '1 Restauración + 1 Fabricación desde cero')
+                ->has('vehiculos', 0)
+            );
+
+        $this->actingAs($alistador)
+            ->get(route('alistamiento.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Alistamiento/Index')
+                ->where('serviciosExternos.0.cantidad_placas', 2)
+                ->where('serviciosExternos.0.tipo_trabajo_placa', '1_restauracion_1_fabricacion')
+                ->where('serviciosExternos.0.tipo_trabajo_placa_etiqueta', '1 Restauración + 1 Fabricación desde cero')
             );
     }
 
@@ -411,20 +436,32 @@ class ProveedoresAlistamientoTarifarioFlujoTest extends TestCase
             $solTap->items_faltantes[0]['item'] ?? null,
         );
 
-        // 3. Verificar exposición en Compras y saldar hacia Pagos y Costos
+        // 3. Verificar exposición en Servicios Externos de Alistamiento y liquidar hacia Pagos y Costos
         $this->actingAs($comprador)
             ->get(route('compras.index'))
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Compras/Index')
-                ->where('vehiculos.0.solicitudes.0.cantidad_piezas', 3)
-                ->where('vehiculos.0.solicitudes.0.piezas_esponja', 2)
+                ->has('vehiculos', 0)
             );
 
-        $this->actingAs($comprador)
-            ->post(route('compras.saldar', $solTap->id), [
+        $this->actingAs($alistador)
+            ->get(route('alistamiento.index'))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Alistamiento/Index')
+                ->where('serviciosExternos.0.cantidad_piezas', 3)
+                ->where('serviciosExternos.0.piezas_esponja', 2)
+            );
+
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.servicios.checklist-electrico', $solTap->id), ['todo_electrico_ok' => true])
+            ->assertRedirect();
+
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.servicios.completar', $solTap->id), [
                 'proveedor_alistamiento_id' => $provTap->id,
-                'monto_final' => 205.00,
+                'valor_servicio' => 205.00,
                 'numero_factura' => '001-009-000303',
                 'archivo_factura' => UploadedFile::fake()->create('fact_esponja.pdf', 100, 'application/pdf'),
                 'archivo_comprobante' => UploadedFile::fake()->image('comp_esponja.jpg'),

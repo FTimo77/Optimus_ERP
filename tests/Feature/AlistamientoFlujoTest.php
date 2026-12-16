@@ -144,7 +144,7 @@ class AlistamientoFlujoTest extends TestCase
 
         $vehiculo = Vehiculo::with(['estado', 'alistamiento'])->findOrFail('PBA1234');
         $this->assertSame('En Alistamiento', $vehiculo->estado?->nombre);
-        $this->assertSame('pendiente', $vehiculo->alistamiento?->estado);
+        $this->assertSame('listo_para_retirar', $vehiculo->alistamiento?->estado);
 
         $this->actingAs($alistador)
             ->get(route('alistamiento.index'))
@@ -155,6 +155,13 @@ class AlistamientoFlujoTest extends TestCase
                 ->where('vehiculos.0.placa', 'PBA1234')
                 ->where('alistamiento_pendientes_count', 1),
             );
+
+        $this->actingAs($alistador)
+            ->post(route('alistamiento.asignar-conductor', $vehiculo->alistamiento->id_alistamiento), [
+                'ya_en_concesionario' => true,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors();
 
         $this->actingAs($alistador)
             ->post(route('alistamiento.finalizar', $vehiculo), [

@@ -77,6 +77,9 @@ const form = useForm({
     servicio: '',
     tipo_vehiculo: '',
     costo_adquisicion: '',
+    tiene_descuento_multas: false,
+    descuento_multas: '',
+    forma_pago: '',
     imagenes: [],
 });
 
@@ -181,6 +184,18 @@ const fuentesMultasDirectas = computed(() => {
     ];
 });
 
+const esNoRegistradoAmt = (fuente) => {
+    if (fuente?.key !== 'amt' || !fuente?.data) {
+        return false;
+    }
+    if (fuente.data.no_registrado_amt === true) {
+        return true;
+    }
+    const msg = String(fuente.data.message || fuente.data.mensaje || fuente.data.error || '');
+    return String(fuente.data.codRetorno || '') === '0002'
+        || /no se encontr[oó] veh[ií]culo/i.test(msg);
+};
+
 // 5. Función que consulta la placa en segundo plano
 const buscarPorPlaca = async () => {
     if (!form.id_vehiculo.trim()) {
@@ -250,8 +265,24 @@ const buscarPorPlaca = async () => {
     }
 };
 
+const excedeCostoAdquisicion = computed(() => (
+    categoriaSeleccionada.value === 'particular'
+    && Boolean(form.tiene_descuento_multas)
+    && form.descuento_multas !== ''
+    && form.descuento_multas !== null
+    && Number(form.descuento_multas) > Number(form.costo_adquisicion || 0)
+));
+
 // 6. Envío del formulario a MySQL
 const enviarFormulario = () => {
+    if (excedeCostoAdquisicion.value) {
+        form.setError(
+            'descuento_multas',
+            `El descuento por multas no puede ser mayor al costo de adquisición ($${Number(form.costo_adquisicion || 0).toFixed(2)}).`,
+        );
+        return;
+    }
+
     form.categoria_ingreso = categoriaSeleccionada.value || 'particular';
     form.post(route('vehiculos.store'), {
         onSuccess: () => {
@@ -321,6 +352,11 @@ watch(categoriaSeleccionada, (nuevaCategoria) => {
     form.categoria_ingreso = nuevaCategoria;
     form.validacion_id = null;
     form.documento_matricula = null;
+    if (nuevaCategoria !== 'particular') {
+        form.forma_pago = '';
+        form.tiene_descuento_multas = false;
+        form.descuento_multas = '';
+    }
     form.clearErrors();
     errorAuditoria.value = '';
     resultadoAuditoria.value = null;
@@ -329,6 +365,20 @@ watch(categoriaSeleccionada, (nuevaCategoria) => {
     camposAxisPendientes.value = [];
     mensajePlaca.value = '';
 });
+
+watch(
+    () => form.tiene_descuento_multas,
+    (activo) => {
+        if (!activo) {
+            form.descuento_multas = '';
+            return;
+        }
+        const totalDeudasDetectadas = Number(resultadoAuditoria.value?.total_deudas || 0);
+        if (totalDeudasDetectadas > 0 && (!form.descuento_multas || Number(form.descuento_multas) <= 0)) {
+            form.descuento_multas = totalDeudasDetectadas.toFixed(2);
+        }
+    },
+);
 
 const onArchivoMatriculaSeleccionado = () => {
     errorAuditoria.value = '';
@@ -527,6 +577,10 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 <p>
                                     Emisión: {{ resultadoAuditoria.datos_documento.fecha_emision || 'No detectada' }}
                                     · Caducidad: {{ resultadoAuditoria.datos_documento.fecha_caduca || 'No detectada' }}
+                                    <template v-if="resultadoAuditoria.datos_documento?.lugar_matricula">
+                                        · Lugar de matriculación:
+                                        <strong class="text-white">{{ resultadoAuditoria.datos_documento.lugar_matricula }}</strong>
+                                    </template>
                                 </p>
                                 <p>
                                     Última revisión en AxisCloud:
@@ -826,11 +880,13 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     tabindex="0"
                                     :title="`Haz clic para abrir el portal oficial de ${fuente.titulo}`"
                                     class="cursor-pointer rounded-lg border p-4 transition"
-                                    :class="!fuente.data?.ok
-                                        ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
-                                        : fuente.data?.tiene_multas
-                                            ? 'border-red-500 bg-red-950/50 hover:ring-2 hover:ring-red-400'
-                                            : 'border-green-600 bg-green-950/40 hover:ring-1 hover:ring-green-400'"
+                                    :class="esNoRegistradoAmt(fuente)
+                                        ? 'border-slate-500/80 bg-slate-800/60 hover:ring-1 hover:ring-sky-400'
+                                        : !fuente.data?.ok
+                                            ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
+                                            : fuente.data?.tiene_multas
+                                                ? 'border-red-500 bg-red-950/50 hover:ring-2 hover:ring-red-400'
+                                                : 'border-green-600 bg-green-950/40 hover:ring-1 hover:ring-green-400'"
                                     @click="abrirPortalVerificacion(fuente.key)"
                                     @keydown.enter.prevent="abrirPortalVerificacion(fuente.key)"
                                     @keydown.space.prevent="abrirPortalVerificacion(fuente.key)"
@@ -839,24 +895,30 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                         <div class="min-w-0">
                                             <h5
                                                 class="text-xs font-extrabold uppercase tracking-wider"
-                                                :class="!fuente.data?.ok
-                                                    ? 'text-amber-400'
-                                                    : fuente.data?.tiene_multas
-                                                        ? 'text-red-400'
-                                                        : 'text-green-400'"
+                                                :class="esNoRegistradoAmt(fuente)
+                                                    ? 'text-sky-300'
+                                                    : !fuente.data?.ok
+                                                        ? 'text-amber-400'
+                                                        : fuente.data?.tiene_multas
+                                                            ? 'text-red-400'
+                                                            : 'text-green-400'"
                                             >
-                                                {{ !fuente.data?.ok
-                                                    ? `⚠️ ${fuente.titulo} no disponible`
-                                                    : fuente.data?.tiene_multas
-                                                        ? `🚨 ${fuente.data.cantidad} Multa(s) (${fuente.titulo})`
-                                                        : `✅ Sin Multas (${fuente.titulo})` }}
+                                                {{ esNoRegistradoAmt(fuente)
+                                                    ? 'ℹ️ Vehículo no registrado en AMT'
+                                                    : !fuente.data?.ok
+                                                        ? `⚠️ ${fuente.titulo} no disponible`
+                                                        : fuente.data?.tiene_multas
+                                                            ? `🚨 ${fuente.data.cantidad} Multa(s) (${fuente.titulo})`
+                                                            : `✅ Sin Multas (${fuente.titulo})` }}
                                             </h5>
                                             <p class="mt-0.5 text-[11px] text-gray-300">
-                                                {{ !fuente.data?.ok
-                                                    ? (fuente.data?.error || fuente.data?.mensaje || 'No se pudo consultar esta entidad.')
-                                                    : fuente.data?.tiene_multas && Number(fuente.data?.total || 0) <= 0
-                                                        ? 'Multa detectada con valor $0.00: es necesaria revisión manual.'
-                                                        : (fuente.data?.mensaje || `Fuente directa: ${fuente.titulo}`) }}
+                                                {{ esNoRegistradoAmt(fuente)
+                                                    ? 'Esta placa no figura registrada en el portal de la AMT (Quito).'
+                                                    : !fuente.data?.ok
+                                                        ? (fuente.data?.error || fuente.data?.mensaje || 'No se pudo consultar esta entidad.')
+                                                        : fuente.data?.tiene_multas && Number(fuente.data?.total || 0) <= 0
+                                                            ? 'Multa detectada con valor $0.00: es necesaria revisión manual.'
+                                                            : (fuente.data?.mensaje || `Fuente directa: ${fuente.titulo}`) }}
                                             </p>
                                             <p
                                                 v-if="fuente.key === 'cte' && fuente.data?.ok && (fuente.data?.historico_pagadas > 0 || fuente.data?.historico_anuladas > 0)"
@@ -865,7 +927,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                                 Histórico CTE: {{ fuente.data.historico_pagadas }} pagada(s) · {{ fuente.data.historico_anuladas }} anulada(s)
                                             </p>
                                             <p
-                                                v-if="fuente.key === 'amt' && fuente.data?.ok && fuente.data?.propietario_detectado"
+                                                v-if="fuente.key === 'amt' && !esNoRegistradoAmt(fuente) && fuente.data?.ok && fuente.data?.propietario_detectado"
                                                 class="mt-1 text-[10px] text-gray-400"
                                             >
                                                 Titular AMT: {{ fuente.data.propietario_detectado }}
@@ -874,7 +936,13 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
 
                                         <div class="flex shrink-0 flex-col items-end gap-1.5">
                                             <span
-                                                v-if="!fuente.data?.ok"
+                                                v-if="esNoRegistradoAmt(fuente)"
+                                                class="rounded bg-slate-700/80 px-2.5 py-1 text-xs font-bold uppercase text-sky-200"
+                                            >
+                                                No registrado
+                                            </span>
+                                            <span
+                                                v-else-if="!fuente.data?.ok"
                                                 class="rounded bg-amber-900/70 px-2.5 py-1 text-xs font-bold uppercase text-amber-300"
                                             >
                                                 No disponible
@@ -894,13 +962,13 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                             </span>
                                             <span
                                                 class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
-                                                :class="fuente.data?.ok && fuente.data?.tiene_multas
+                                                :class="!esNoRegistradoAmt(fuente) && fuente.data?.ok && fuente.data?.tiene_multas
                                                     ? 'bg-red-600 text-white shadow-xs'
-                                                    : !fuente.data?.ok
+                                                    : !esNoRegistradoAmt(fuente) && !fuente.data?.ok
                                                         ? 'bg-amber-600 text-white shadow-xs'
                                                         : 'bg-white/10 text-gray-200'"
                                             >
-                                                {{ !fuente.data?.ok || fuente.data?.tiene_multas
+                                                {{ !esNoRegistradoAmt(fuente) && (!fuente.data?.ok || fuente.data?.tiene_multas)
                                                     ? 'Verificar en sitio oficial ↗'
                                                     : 'Consultar fuente ↗' }}
                                             </span>
@@ -908,7 +976,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     </div>
 
                                     <ul
-                                        v-if="fuente.data?.ok && fuente.data?.tiene_multas && fuente.data?.listado?.length"
+                                        v-if="!esNoRegistradoAmt(fuente) && fuente.data?.ok && fuente.data?.tiene_multas && fuente.data?.listado?.length"
                                         class="mt-3 max-h-40 cursor-text space-y-1.5 overflow-y-auto border-t border-red-800/60 pt-2 text-[11px]"
                                         @click.stop
                                     >
@@ -968,6 +1036,24 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     >
                                         {{ resultadoAuditoria.propietarios?.total_traspasos || 0 }} Traspaso(s)
                                     </span>
+                                </div>
+
+                                <div
+                                    v-if="(resultadoAuditoria.propietarios?.fechas_transferencias || []).length > 0"
+                                    class="mt-3 border-t border-gray-700/80 pt-2.5"
+                                >
+                                    <p class="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                                        Fechas de transferencias de dominio (SRI):
+                                    </p>
+                                    <div class="flex flex-wrap gap-1.5">
+                                        <span
+                                            v-for="(fecha, idx) in resultadoAuditoria.propietarios.fechas_transferencias"
+                                            :key="idx"
+                                            class="inline-flex items-center gap-1 rounded-md border border-blue-700/60 bg-blue-950/70 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-200"
+                                        >
+                                            📅 {{ fecha }}
+                                        </span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1536,6 +1622,62 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     <input id="costo-auditoria" v-model="form.costo_adquisicion" type="number" min="0" step="0.01" required class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm" />
                                     <p v-if="form.errors.costo_adquisicion" class="mt-1 text-xs text-red-300">{{ form.errors.costo_adquisicion }}</p>
                                 </div>
+                                <div v-if="categoriaSeleccionada === 'particular'" class="rounded-md border border-gray-700 bg-gray-800/70 p-3">
+                                    <label for="tiene-descuento-multas-auditoria" class="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-gray-200">
+                                        <input
+                                            id="tiene-descuento-multas-auditoria"
+                                            v-model="form.tiene_descuento_multas"
+                                            type="checkbox"
+                                            class="h-4 w-4 rounded border-gray-500 bg-gray-900 text-yellow-500 focus:ring-yellow-500"
+                                        />
+                                        <span>¿Existe descuento por multas?</span>
+                                    </label>
+                                    <div v-if="form.tiene_descuento_multas" class="mt-2.5">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <label for="descuento-multas-auditoria" class="block text-xs font-medium text-gray-300">
+                                                Valor del descuento por multas ($) *
+                                            </label>
+                                            <button
+                                                v-if="Number(resultadoAuditoria?.total_deudas || 0) > 0"
+                                                type="button"
+                                                class="text-[11px] font-semibold text-amber-300 underline hover:text-amber-200"
+                                                @click="form.descuento_multas = Number(resultadoAuditoria.total_deudas).toFixed(2)"
+                                            >
+                                                Usar detectado (${{ Number(resultadoAuditoria.total_deudas).toFixed(2) }})
+                                            </button>
+                                        </div>
+                                        <input
+                                            id="descuento-multas-auditoria"
+                                            v-model="form.descuento_multas"
+                                            type="number"
+                                            min="0"
+                                            :max="form.costo_adquisicion || undefined"
+                                            step="0.01"
+                                            required
+                                            placeholder="0.00"
+                                            class="mt-1 block w-full rounded-md border-gray-600 bg-gray-900 text-white shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                        />
+                                        <p v-if="excedeCostoAdquisicion" role="alert" class="mt-1 text-xs font-semibold text-red-400">
+                                            El descuento por multas no puede ser mayor al costo de adquisición (${{ Number(form.costo_adquisicion || 0).toFixed(2) }}).
+                                        </p>
+                                        <p v-else-if="form.errors.descuento_multas" class="mt-1 text-xs text-red-300">{{ form.errors.descuento_multas }}</p>
+                                    </div>
+                                </div>
+                                <div v-if="categoriaSeleccionada === 'particular'">
+                                    <label for="forma-pago-auditoria" class="block text-sm font-medium text-gray-200">Forma de Pago *</label>
+                                    <select
+                                        id="forma-pago-auditoria"
+                                        v-model="form.forma_pago"
+                                        required
+                                        class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                    >
+                                        <option value="" disabled>Seleccione forma de pago...</option>
+                                        <option value="contado">De contado</option>
+                                        <option value="credito">Crédito</option>
+                                        <option value="cuotas_contado">Cuotas de contado</option>
+                                    </select>
+                                    <p v-if="form.errors.forma_pago" class="mt-1 text-xs text-red-300">{{ form.errors.forma_pago }}</p>
+                                </div>
                             </div>
 
                             <div>
@@ -1556,7 +1698,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                             <div class="flex justify-end">
                                 <button
                                     type="submit"
-                                    :disabled="form.processing"
+                                    :disabled="form.processing || excedeCostoAdquisicion"
                                     class="rounded-md bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     {{ form.processing ? 'Enviando a revisión...' : 'Enviar a revisión manual' }}
@@ -2233,6 +2375,52 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 <label class="block text-sm font-medium text-gray-700">Costo Adquisición ($)</label>
                                 <input v-model="form.costo_adquisicion" type="number" step="0.01" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required />
                             </div>
+                            <div v-if="categoriaSeleccionada === 'particular'" class="rounded-md border border-gray-200 bg-gray-50 p-3">
+                                <label for="tiene-descuento-multas-manual" class="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-gray-700">
+                                    <input
+                                        id="tiene-descuento-multas-manual"
+                                        v-model="form.tiene_descuento_multas"
+                                        type="checkbox"
+                                        class="h-4 w-4 rounded border-gray-300 text-yellow-600 focus:ring-yellow-500"
+                                    />
+                                    <span>¿Existe descuento por multas?</span>
+                                </label>
+                                <div v-if="form.tiene_descuento_multas" class="mt-2.5">
+                                    <label for="descuento-multas-manual" class="block text-xs font-medium text-gray-700">
+                                        Valor del descuento por multas ($) *
+                                    </label>
+                                    <input
+                                        id="descuento-multas-manual"
+                                        v-model="form.descuento_multas"
+                                        type="number"
+                                        min="0"
+                                        :max="form.costo_adquisicion || undefined"
+                                        step="0.01"
+                                        required
+                                        placeholder="0.00"
+                                        class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                    />
+                                    <p v-if="excedeCostoAdquisicion" role="alert" class="mt-1 text-xs font-semibold text-red-600">
+                                        El descuento por multas no puede ser mayor al costo de adquisición (${{ Number(form.costo_adquisicion || 0).toFixed(2) }}).
+                                    </p>
+                                    <p v-else-if="form.errors.descuento_multas" class="mt-1 text-xs text-red-600">{{ form.errors.descuento_multas }}</p>
+                                </div>
+                            </div>
+                            <div v-if="categoriaSeleccionada === 'particular'">
+                                <label for="forma-pago-manual" class="block text-sm font-medium text-gray-700">Forma de Pago *</label>
+                                <select
+                                    id="forma-pago-manual"
+                                    v-model="form.forma_pago"
+                                    required
+                                    class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                >
+                                    <option value="" disabled>Seleccione forma de pago...</option>
+                                    <option value="contado">De contado</option>
+                                    <option value="credito">Crédito</option>
+                                    <option value="cuotas_contado">Cuotas de contado</option>
+                                </select>
+                                <p v-if="form.errors.forma_pago" class="mt-1 text-xs text-red-600">{{ form.errors.forma_pago }}</p>
+                            </div>
                             <div v-if="categoriaSeleccionada === 'empresa'">
                                 <label class="block text-sm font-medium text-gray-700">Comentario para revisión (opcional)</label>
                                 <input v-model="form.comentario_solicitud" type="text" maxlength="2000" placeholder="Observaciones para quien revisa..." class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" />
@@ -2243,7 +2431,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                     <div class="flex justify-end">
                         <button
                             type="submit"
-                            :disabled="form.processing"
+                            :disabled="form.processing || excedeCostoAdquisicion"
                             class="rounded-md bg-indigo-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                             {{ form.processing

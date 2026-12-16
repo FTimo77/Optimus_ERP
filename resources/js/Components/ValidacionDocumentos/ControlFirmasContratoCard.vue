@@ -17,6 +17,7 @@ const props = defineProps({
 const controlActual = computed(() => props.validacion.control_firmas || {});
 
 const form = useForm({
+    generacion_actas: Boolean(controlActual.value.generacion_actas),
     firma_nosotros: Boolean(controlActual.value.firma_nosotros),
     firma_proveedor: Boolean(controlActual.value.firma_proveedor),
     contrato_en_oficina: Boolean(controlActual.value.contrato_en_oficina),
@@ -29,6 +30,7 @@ watch(
         if (!nuevo) {
             return;
         }
+        form.generacion_actas = Boolean(nuevo.generacion_actas);
         form.firma_nosotros = Boolean(nuevo.firma_nosotros);
         form.firma_proveedor = Boolean(nuevo.firma_proveedor);
         form.contrato_en_oficina = Boolean(nuevo.contrato_en_oficina);
@@ -39,28 +41,34 @@ watch(
 
 const totalCompletados = computed(
     () =>
-        Number(Boolean(form.firma_nosotros)) +
+        Number(Boolean(form.generacion_actas)) +
         Number(Boolean(form.firma_proveedor)) +
+        Number(Boolean(form.firma_nosotros)) +
         Number(Boolean(form.contrato_en_oficina)),
 );
 
-const todoCompletado = computed(() => totalCompletados.value === 3);
+const todoCompletado = computed(() => totalCompletados.value === 4);
 
 const items = [
+    {
+        campo: 'generacion_actas',
+        titulo: 'Generación de actas',
+        descripcion: 'Las actas y constancias iniciales del contrato han sido generadas.',
+    },
+    {
+        campo: 'firma_proveedor',
+        titulo: 'Enviado al proveedor / En posesión de notaría',
+        descripcion: 'El contrato fue enviado al proveedor o se encuentra en notaría para legalización.',
+    },
     {
         campo: 'firma_nosotros',
         titulo: 'Firma de nosotros (Concesionario)',
         descripcion: 'El contrato ya cuenta con la firma autorizada del concesionario.',
     },
     {
-        campo: 'firma_proveedor',
-        titulo: 'Firma del proveedor / vendedor',
-        descripcion: 'El proveedor o vendedor ya suscribió el contrato correspondiente.',
-    },
-    {
         campo: 'contrato_en_oficina',
-        titulo: 'Posesión del contrato físico en nuestra oficina',
-        descripcion: 'El documento original firmado reposa físicamente en nuestra oficina.',
+        titulo: 'Contrato en posesión de nosotros',
+        descripcion: 'El documento original firmado reposa físicamente en nuestra posesión.',
     },
 ];
 
@@ -103,12 +111,12 @@ const guardarControlFirmas = () => {
                     class="h-2 w-2 rounded-full"
                     :class="todoCompletado ? 'bg-emerald-600' : 'bg-amber-500'"
                 />
-                {{ todoCompletado ? 'Completado (3/3)' : `Pendiente (${totalCompletados}/3)` }}
+                {{ todoCompletado ? 'Completado (4/4)' : `Pendiente (${totalCompletados}/4)` }}
             </span>
         </div>
 
         <form class="space-y-4 p-5" @submit.prevent="guardarControlFirmas">
-            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
                 <label
                     v-for="item in items"
                     :key="item.campo"
@@ -131,6 +139,23 @@ const guardarControlFirmas = () => {
                             </p>
                             <p class="mt-1 text-xs text-gray-600">
                                 {{ item.descripcion }}
+                            </p>
+                            <p
+                                v-if="
+                                    item.campo === 'contrato_en_oficina'
+                                        && form.contrato_en_oficina
+                                        && controlActual.contrato_en_oficina
+                                        && (controlActual.contrato_posesion_fecha || controlActual.contrato_posesion_usuario)
+                                "
+                                class="mt-2 rounded border border-emerald-200 bg-emerald-100/80 px-2 py-1 text-[11px] font-semibold text-emerald-900"
+                            >
+                                ✓ Confirmado en posesión nuestra
+                                <span v-if="controlActual.contrato_posesion_fecha">
+                                    el {{ controlActual.contrato_posesion_fecha }}
+                                </span>
+                                <span v-if="controlActual.contrato_posesion_usuario">
+                                    por {{ controlActual.contrato_posesion_usuario }}
+                                </span>
                             </p>
                         </div>
                     </div>

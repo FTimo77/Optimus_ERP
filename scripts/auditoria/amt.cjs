@@ -122,6 +122,34 @@ async function consultarMultasAMT(placaBuscada) {
             };
         }
 
+        const mensajeRaw = String(json?.message || '');
+        const noRegistrado =
+            json?.ok === false &&
+            (String(json?.codRetorno || '') === '0002' ||
+                /no se encontr[oó] veh[ií]culo/i.test(mensajeRaw));
+
+        if (noRegistrado) {
+            return {
+                ok: true,
+                fuente: 'AMT',
+                placa: placaBuscada,
+                no_registrado_amt: true,
+                codRetorno: json?.codRetorno || '0002',
+                mensaje: 'No se encontró vehículo registrado en AMT',
+                tiene_multas: false,
+                mostrar_multas: false,
+                cantidad: 0,
+                cantidad_multas: 0,
+                total: null,
+                total_multas: null,
+                propietario_detectado: null,
+                cedula_detectada: null,
+                listado: [],
+                multas: [],
+                error: null
+            };
+        }
+
         const desencriptado = json?.retorno ? desencriptarRetornoAMT(json.retorno) : null;
         if (desencriptado?.error_decrypt) {
             return {
@@ -179,12 +207,17 @@ async function consultarMultasAMT(placaBuscada) {
             ok: true,
             fuente: 'AMT',
             placa: placaBuscada,
+            no_registrado_amt: false,
+            mostrar_multas: true,
             tiene_multas: listado.length > 0 || totalFinal > 0,
             cantidad: listado.length,
+            cantidad_multas: listado.length,
             total: totalFinal,
+            total_multas: totalFinal,
             propietario_detectado: (listado[0]?.propietario || desencriptado?.infoVehicle?.razonSocial || desencriptado?.nombres || '').trim() || null,
             cedula_detectada: listado[0]?.identificacion || desencriptado?.identificacion || null,
             listado,
+            multas: listado,
             error: null,
             debug_retorno: listado.length === 0 ? desencriptado : undefined
         };

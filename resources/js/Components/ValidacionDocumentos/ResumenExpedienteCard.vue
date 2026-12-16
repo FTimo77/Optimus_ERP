@@ -69,9 +69,10 @@ defineProps({
             <a
                 v-if="contratoUrlActual"
                 :href="contratoUrlActual"
+                :download="`Constancia_de_compra_${validacion.placa}.docx`"
                 class="inline-flex rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-600"
             >
-                Descargar contrato (.docx)
+                Descargar Constancia de compra (.docx)
             </a>
         </div>
     </section>

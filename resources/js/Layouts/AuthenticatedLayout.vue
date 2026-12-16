@@ -17,11 +17,17 @@ const showingAdminResponsive = ref(false);
 const roles = computed(() => page.props.auth?.roles ?? []);
 const permissions = computed(() => page.props.auth?.permissions ?? []);
 const esAdministrador = computed(() => roles.value.includes('Administrador'));
+const esAdministracion = computed(
+    () =>
+        roles.value.includes('Administracion') ||
+        roles.value.includes('Administración') ||
+        roles.value.includes('Administrativo'),
+);
 
 const puedeVerEstadisticas = computed(
     () =>
         esAdministrador.value ||
-        roles.value.includes('Administracion') ||
+        esAdministracion.value ||
         roles.value.includes('Contabilidad') ||
         roles.value.includes('Jefe de Patio') ||
         permissions.value.includes('ver reportes financieros'),
@@ -32,7 +38,6 @@ const puedeVerMisVentas = computed(
         roles.value.includes('Vendedor') ||
         roles.value.includes('Jefe de Patio') ||
         esAdministrador.value ||
-        roles.value.includes('Administracion') ||
         permissions.value.includes('vender vehiculo'),
 );
 
@@ -87,18 +92,154 @@ const puedeVerProveedores = computed(
     () =>
         roles.value.includes('Compras') ||
         esAdministrador.value ||
-        roles.value.includes('Administracion'),
+        esAdministracion.value,
 );
 const puedeVerCostosVehiculos = computed(
     () =>
         esAdministrador.value ||
-        roles.value.includes('Administracion') ||
+        esAdministracion.value ||
         roles.value.includes('Contabilidad') ||
         permissions.value.includes('ver costos vehiculos'),
 );
-const puedeVerAdministracion = computed(
-    () => puedeVerProveedores.value || puedeVerCostosVehiculos.value || esAdministrador.value,
+const puedeVerCatalogos = computed(
+    () => esAdministrador.value || esAdministracion.value,
 );
+const puedeVerAdministracion = computed(
+    () =>
+        puedeVerProveedores.value ||
+        puedeVerCostosVehiculos.value ||
+        puedeVerCatalogos.value ||
+        esAdministrador.value,
+);
+
+// Lista plana ordenada de todos los módulos individuales accesibles (excluyendo Inicio/Estadísticas)
+const modulosSecundariosVisibles = computed(() => {
+    const lista = [
+        {
+            key: 'vehiculos-create',
+            label: 'Ingresar Vehículo',
+            href: route('vehiculos.create'),
+            active: route().current('vehiculos.create'),
+            badgeCount: 0,
+            badgeClass: '',
+        },
+        {
+            key: 'vehiculos-index',
+            label: 'Inventario',
+            href: route('vehiculos.index'),
+            active: route().current('vehiculos.index'),
+            badgeCount: 0,
+            badgeClass: '',
+        },
+    ];
+
+    if (puedeVerConductor.value) {
+        lista.push({
+            key: 'conductor',
+            label: 'Conductor',
+            href: route('conductor.index'),
+            active: route().current('conductor.*'),
+            badgeCount: conductorPendientesCount.value,
+            badgeClass: 'bg-violet-600',
+        });
+    }
+    if (puedeVerAlistamiento.value) {
+        lista.push({
+            key: 'alistamiento',
+            label: 'Alistamiento',
+            href: route('alistamiento.index'),
+            active: route().current('alistamiento.*'),
+            badgeCount: alistamientoPendientesCount.value,
+            badgeClass: 'bg-amber-500',
+        });
+    }
+    if (puedeVerBodega.value) {
+        lista.push({
+            key: 'bodega',
+            label: 'Bodega',
+            href: route('bodega.index'),
+            active: route().current('bodega.*'),
+            badgeCount: bodegaPendientesCount.value,
+            badgeClass: 'bg-amber-600',
+        });
+    }
+
+    lista.push({
+        key: 'validacion-documentos',
+        label: 'Documentos',
+        href: route('validacion-documentos.index'),
+        active: route().current('validacion-documentos.*'),
+        badgeCount: 0,
+        badgeClass: '',
+    });
+
+    if (puedeVerMisVentas.value) {
+        lista.push({
+            key: 'mis-ventas',
+            label: 'Mis Ventas',
+            href: route('mis-ventas.index'),
+            active: route().current('mis-ventas.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
+    if (puedeVerCompras.value) {
+        lista.push({
+            key: 'compras',
+            label: 'Compras',
+            href: route('compras.index'),
+            active: route().current('compras.*'),
+            badgeCount: comprasPendientesCount.value,
+            badgeClass: 'bg-red-600',
+        });
+    }
+    if (puedeVerCostosVehiculos.value) {
+        lista.push({
+            key: 'costos-vehiculos',
+            label: 'Pagos y Costos',
+            href: route('costos-vehiculos.index'),
+            active: route().current('costos-vehiculos.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
+    if (puedeVerProveedores.value) {
+        lista.push({
+            key: 'proveedores',
+            label: 'Proveedores',
+            href: route('proveedores.index'),
+            active: route().current('proveedores.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
+    if (esAdministrador.value) {
+        lista.push({
+            key: 'usuarios',
+            label: 'Usuarios',
+            href: route('usuarios.index'),
+            active: route().current('usuarios.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
+    if (puedeVerCatalogos.value) {
+        lista.push({
+            key: 'catalogos',
+            label: 'Catálogos',
+            href: route('admin.catalogos.index'),
+            active: route().current('admin.catalogos.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
+
+    return lista;
+});
+
+// Si el usuario tiene <= 6 módulos adicionales (ej. Administración, Vendedor, Alistamiento, Conductor, Bodega, Compras),
+// renderizar pestañas independientes directas sin comprimirlas en dropdowns por categorías.
+const usarMenuAgrupado = computed(() => modulosSecundariosVisibles.value.length > 6);
 
 // Estados activos de secciones
 const estadisticasActiva = computed(
@@ -138,7 +279,10 @@ const administracionActiva = computed(
                             </div>
 
                             <!-- Navigation Links (Desktop) -->
-                            <div class="hidden h-16 items-stretch space-x-5 sm:-my-px sm:ms-8 sm:flex">
+                            <div
+                                class="hidden h-16 items-stretch sm:-my-px sm:ms-6 sm:flex"
+                                :class="usarMenuAgrupado ? 'space-x-5' : 'space-x-3 lg:space-x-5'"
+                            >
                                 <!-- 1. Página Principal: Estadísticas (o Inicio si no tiene acceso a Estadísticas) -->
                                 <NavLink
                                     v-if="puedeVerEstadisticas"
@@ -157,8 +301,30 @@ const administracionActiva = computed(
                                     Inicio
                                 </NavLink>
 
-                                <!-- 2. Dropdown: Vehículos -->
-                                <div class="inline-flex items-center">
+                                <!-- MODO PLANO: roles con pocos módulos (<= 6 adicionales) muestran pestañas independientes sin dropdowns -->
+                                <template v-if="!usarMenuAgrupado">
+                                    <NavLink
+                                        v-for="mod in modulosSecundariosVisibles"
+                                        :key="mod.key"
+                                        :href="mod.href"
+                                        :active="mod.active"
+                                        class="gap-1.5 whitespace-nowrap"
+                                    >
+                                        <span>{{ mod.label }}</span>
+                                        <span
+                                            v-if="mod.badgeCount > 0"
+                                            class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+                                            :class="mod.badgeClass"
+                                        >
+                                            {{ mod.badgeCount }}
+                                        </span>
+                                    </NavLink>
+                                </template>
+
+                                <!-- MODO AGRUPADO: roles con muchos módulos (> 6 adicionales, ej. Administrador) mantienen dropdowns por categoría -->
+                                <template v-else>
+                                    <!-- 2. Dropdown: Vehículos -->
+                                    <div class="inline-flex items-center">
                                     <Dropdown align="left" width="48">
                                         <template #trigger>
                                             <button
@@ -372,16 +538,17 @@ const administracionActiva = computed(
                                             >
                                                 Usuarios
                                             </DropdownLink>
-                                            <DropdownLink
-                                                v-if="esAdministrador || roles.includes('Administracion')"
-                                                :href="route('admin.catalogos.index')"
-                                                :class="route().current('admin.catalogos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
-                                            >
-                                                Catálogos
-                                            </DropdownLink>
-                                        </template>
-                                    </Dropdown>
-                                </div>
+                                                <DropdownLink
+                                                    v-if="puedeVerCatalogos"
+                                                    :href="route('admin.catalogos.index')"
+                                                    :class="route().current('admin.catalogos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                                >
+                                                    Catálogos
+                                                </DropdownLink>
+                                            </template>
+                                        </Dropdown>
+                                    </div>
+                                </template>
                             </div>
                         </div>
 
@@ -490,8 +657,31 @@ const administracionActiva = computed(
                             Inicio
                         </ResponsiveNavLink>
 
-                        <!-- Sección Vehículos -->
-                        <div class="border-t border-gray-100 pt-1">
+                        <!-- MODO PLANO MÓVIL: enlaces directos sin submenús por categorías -->
+                        <template v-if="!usarMenuAgrupado">
+                            <ResponsiveNavLink
+                                v-for="mod in modulosSecundariosVisibles"
+                                :key="mod.key"
+                                :href="mod.href"
+                                :active="mod.active"
+                            >
+                                <span class="inline-flex items-center gap-2">
+                                    <span>{{ mod.label }}</span>
+                                    <span
+                                        v-if="mod.badgeCount > 0"
+                                        class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+                                        :class="mod.badgeClass"
+                                    >
+                                        {{ mod.badgeCount }}
+                                    </span>
+                                </span>
+                            </ResponsiveNavLink>
+                        </template>
+
+                        <!-- MODO AGRUPADO MÓVIL: submenús desplegables por categoría -->
+                        <template v-else>
+                            <!-- Sección Vehículos -->
+                            <div class="border-t border-gray-100 pt-1">
                             <button
                                 type="button"
                                 @click="showingVehiculosResponsive = !showingVehiculosResponsive"
@@ -697,7 +887,7 @@ const administracionActiva = computed(
                                     Usuarios
                                 </ResponsiveNavLink>
                                 <ResponsiveNavLink
-                                    v-if="esAdministrador || roles.includes('Administracion')"
+                                    v-if="puedeVerCatalogos"
                                     :href="route('admin.catalogos.index')"
                                     :active="route().current('admin.catalogos.*')"
                                 >
@@ -705,6 +895,7 @@ const administracionActiva = computed(
                                 </ResponsiveNavLink>
                             </div>
                         </div>
+                        </template>
                     </div>
 
                     <!-- Responsive Settings Options -->

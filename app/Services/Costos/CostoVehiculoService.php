@@ -5,6 +5,7 @@ namespace App\Services\Costos;
 use App\Models\AlistamientoPreparacionServicio;
 use App\Models\CostoVehiculo;
 use App\Models\MultaVehiculo;
+use App\Models\PagoVehiculo;
 use App\Models\SolicitudCompraAlistamiento;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
@@ -27,8 +28,11 @@ class CostoVehiculoService
         'cerrada',
     ];
 
+    public const CATEGORIA_ADQUISICION = 'Adquisición de Vehículo';
+
     /**
-     * Recalcula vehiculos.gastos_acumulados a partir de la suma exacta en costos_vehiculos.
+     * Recalcula vehiculos.gastos_acumulados a partir de la suma exacta en costos_vehiculos
+     * (excluyendo los pagos de adquisición que ya se contabilizan en vehiculos.costo_adquisicion).
      *
      * @return array{anterior: float, nuevo: float}
      */
@@ -44,6 +48,7 @@ class CostoVehiculoService
         $anterior = round((float) ($vehiculo->gastos_acumulados ?? 0), 2);
         $nuevo = round((float) CostoVehiculo::query()
             ->where('id_vehiculo', $vehiculo->id_vehiculo)
+            ->where('categoria', '!=', self::CATEGORIA_ADQUISICION)
             ->sum('monto'), 2);
 
         if (abs($nuevo - $anterior) >= 0.005 || $vehiculo->gastos_acumulados === null) {
@@ -244,6 +249,24 @@ class CostoVehiculoService
             }
         }
 
+        // 2.5 Pagos de adquisición / cuotas registrados desde Validación Documental (pagos_vehiculos)
+        if (Schema::hasTable('pagos_vehiculos')) {
+            $pagosAdq = PagoVehiculo::query()
+                ->whereIn('id_vehiculo', $placas)
+                ->where('monto', '>', 0)
+                ->get();
+
+            foreach ($pagosAdq as $pago) {
+                $vehiculo = $vehiculosPorPlaca->get($pago->id_vehiculo);
+                if ($vehiculo === null) {
+                    continue;
+                }
+
+                self::registrarDesdePagoAdquisicion($vehiculo, $pago);
+                $placasAfectadas[$vehiculo->id_vehiculo] = true;
+            }
+        }
+
         // 3. Multas pagadas en Inventario
         if (Schema::hasTable('multas_vehiculos')) {
             $multas = MultaVehiculo::query()
@@ -339,6 +362,49 @@ class CostoVehiculoService
                 self::recalcularGastosAcumulados($vehiculo);
             }
         }
+    }
+
+    /**
+     * Genera una clave determinista única por pago de adquisición/cuota en Validación Documental.
+     */
+    public static function referenciaPagoAdquisicion(int $pagoId): int
+    {
+        return 300000000 + $pagoId;
+    }
+
+    /**
+     * Registra o actualiza idempotentemente en costos_vehiculos un pago de adquisición o cuota
+     * originado en Validación Documental (con metadatos OCR y comprobante privado).
+     */
+    public static function registrarDesdePagoAdquisicion(Vehiculo $vehiculo, PagoVehiculo $pago): ?CostoVehiculo
+    {
+        $etiquetaTipo = strtolower((string) $pago->tipo_pago) === 'contado'
+            ? 'Pago de adquisición (Contado)'
+            : 'Pago de adquisición (Cuota / Abono)';
+
+        $fechaEfectiva = $pago->fecha_comprobante?->format('Y-m-d')
+            ?? $pago->fecha_pago?->format('Y-m-d')
+            ?? now()->format('Y-m-d');
+
+        return self::registrarDesdeOrigenExterno(
+            $vehiculo,
+            'Validación Documental',
+            self::referenciaPagoAdquisicion((int) $pago->id_pago),
+            [
+                'user_id' => $pago->registrado_por,
+                'proveedor_id' => $vehiculo->id_proveedor,
+                'categoria' => self::CATEGORIA_ADQUISICION,
+                'concepto' => $etiquetaTipo,
+                'monto' => round((float) $pago->monto, 2),
+                'fecha_pago' => $fechaEfectiva,
+                'nombre_pagador' => $pago->nombre_pagador,
+                'numero_comprobante' => $pago->numero_comprobante,
+                'banco_comprobante' => $pago->banco_comprobante,
+                'ruta_comprobante' => $pago->ruta_comprobante,
+                'lectura_manual_forzada' => (bool) $pago->lectura_manual_forzada,
+                'datos_ocr_json' => is_array($pago->datos_ocr_comprobante) ? $pago->datos_ocr_comprobante : null,
+            ],
+        );
     }
 
     /**

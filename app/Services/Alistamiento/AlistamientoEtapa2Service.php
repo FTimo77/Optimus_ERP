@@ -8,6 +8,7 @@ use App\Models\Movimientos_vehiculo;
 use App\Models\ProveedorLavanderia;
 use App\Models\ProveedorPintura;
 use App\Models\RegistroPago;
+use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_movimiento;
 use App\Models\User;
 use App\Models\Vehiculo;
@@ -246,6 +247,140 @@ class AlistamientoEtapa2Service
 
             return $servicio;
         });
+    }
+
+    /**
+     * Guarda en bloque los 4 servicios opcionales de Etapa 2 y envía los seleccionados
+     * directamente como solicitudes a la pestaña "Servicios" de Alistamiento (sin pedir
+     * factura ni comprobante en Etapa 2).
+     *
+     * @param  array<string, array{requiere?: bool, descripcion_trabajo?: ?string}>  $serviciosInput
+     * @return array{enviados: int, nombres: list<string>}
+     */
+    public static function guardarEtapa2YEnviarAServicios(
+        User $usuario,
+        Vehiculo $vehiculo,
+        array $serviciosInput,
+    ): array {
+        $enviados = 0;
+        $nombresEnviados = [];
+
+        DB::transaction(function () use ($usuario, $vehiculo, $serviciosInput, &$enviados, &$nombresEnviados): void {
+            $orden = AlistamientoVehiculo::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->latest('id_alistamiento')
+                ->first();
+
+            foreach (AlistamientoPreparacionServicio::TIPOS as $tipo => $etiqueta) {
+                $entrada = is_array($serviciosInput[$tipo] ?? null) ? $serviciosInput[$tipo] : [];
+                $requiere = filter_var($entrada['requiere'] ?? false, FILTER_VALIDATE_BOOLEAN);
+                $descripcion = self::limpiarTexto($entrada['descripcion_trabajo'] ?? null);
+
+                $existente = AlistamientoPreparacionServicio::query()
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->where('tipo_servicio', $tipo)
+                    ->lockForUpdate()
+                    ->first();
+
+                // Si ya fue saldado, respetar el estado cerrado
+                if ($existente !== null && $existente->estado === 'saldado') {
+                    continue;
+                }
+
+                $arrastrados = $orden !== null && is_array($orden->checklist_sencillo)
+                    ? self::extraerFallosConductor($orden->checklist_sencillo, $tipo)
+                    : [];
+
+                AlistamientoPreparacionServicio::query()->updateOrCreate(
+                    [
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'tipo_servicio' => $tipo,
+                    ],
+                    [
+                        'orden_alistamiento_id' => $orden?->id_alistamiento,
+                        'es_opcional' => true,
+                        'items_arrastrados_conductor' => $arrastrados !== [] ? $arrastrados : ($existente?->items_arrastrados_conductor ?? null),
+                        'descripcion_trabajo' => $descripcion,
+                        'estado' => $requiere ? 'pendiente' : 'no_aplica',
+                    ],
+                );
+
+                $solicitudExistente = SolicitudCompraAlistamiento::query()
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->where('origen', 'Etapa 2')
+                    ->where('tipo_orden', $tipo)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($requiere) {
+                    $detalleCompleto = trim(implode(' · ', array_filter([
+                        $descripcion,
+                        $arrastrados !== [] ? 'Conductor: '.implode(', ', $arrastrados) : null,
+                    ])));
+
+                    $itemPayload = [
+                        'categoria' => $etiqueta,
+                        'item' => "Servicio de {$etiqueta}",
+                        'cantidad' => 1,
+                        'motivo' => 'Solicitado en Etapa 2 de Alistamiento',
+                        'detalle' => $detalleCompleto,
+                    ];
+
+                    if ($solicitudExistente !== null) {
+                        if ($solicitudExistente->estado !== 'comprado') {
+                            $solicitudExistente->update([
+                                'id_alistamiento' => $orden?->id_alistamiento ?? $solicitudExistente->id_alistamiento,
+                                'solicitante_user_id' => $usuario->id,
+                                'categoria_solicitud' => SolicitudCompraAlistamiento::CATEGORIA_SERVICIO,
+                                'categoria_item' => $etiqueta,
+                                'items_faltantes' => [$itemPayload],
+                                'observaciones' => $detalleCompleto !== '' ? $detalleCompleto : "Solicitado en Etapa 2 por {$usuario->name}.",
+                            ]);
+                            $enviados++;
+                            $nombresEnviados[] = $etiqueta;
+                        }
+                    } else {
+                        SolicitudCompraAlistamiento::query()->create([
+                            'id_vehiculo' => $vehiculo->id_vehiculo,
+                            'placa_referencia' => $vehiculo->id_vehiculo,
+                            'id_alistamiento' => $orden?->id_alistamiento,
+                            'solicitante_user_id' => $usuario->id,
+                            'origen' => 'Etapa 2',
+                            'categoria_solicitud' => SolicitudCompraAlistamiento::CATEGORIA_SERVICIO,
+                            'categoria_item' => $etiqueta,
+                            'tipo_orden' => $tipo,
+                            'items_faltantes' => [$itemPayload],
+                            'observaciones' => $detalleCompleto !== '' ? $detalleCompleto : "Solicitado en Etapa 2 por {$usuario->name}.",
+                            'estado' => 'pendiente',
+                        ]);
+                        $enviados++;
+                        $nombresEnviados[] = $etiqueta;
+                    }
+                } elseif ($solicitudExistente !== null && $solicitudExistente->estado === 'pendiente') {
+                    $solicitudExistente->delete();
+                }
+            }
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Alistamiento Etapa 2 — Solicitud de Servicios']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => $nombresEnviados !== []
+                    ? sprintf(
+                        'Etapa 2 guardada por %s · Solicitudes enviadas a pestaña Servicios: %s.',
+                        $usuario->name,
+                        implode(', ', $nombresEnviados),
+                    )
+                    : "Etapa 2 guardada por {$usuario->name} sin servicios externos requeridos.",
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return [
+            'enviados' => $enviados,
+            'nombres' => $nombresEnviados,
+        ];
     }
 
     /**

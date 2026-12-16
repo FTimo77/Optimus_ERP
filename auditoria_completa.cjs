@@ -130,7 +130,7 @@ function extraerNombrePropietarioDeRespaldo(sri, amt) {
         const [propietarioRaw, multas, sri, [axis, cte], fiscalia, fiscalia_cedula, amt, atm, supa, satje] = await Promise.all([
             consultarPropietario(placa, browser).catch(capturarFallo('Propietario', { nombre: '' })),
             consultarMultas(browser, placa, rutaTokenCache).catch(err => ({ status: 'error', data: [], error: err?.message || 'Error en Autority' })),
-            consultarSRI(browser, placa).catch(capturarFallo('SRI', { vehiculo: null, rubros: [], total_transferencias: 0 })),
+            consultarSRI(browser, placa).catch(capturarFallo('SRI', { vehiculo: null, rubros: [], total_transferencias: 0, fechas_transferencias: [] })),
             consultarCteYAxisEnSerie(),
             consultarFiscalia(browser, placa).catch(capturarFallo('Fiscalía', { tiene_denuncias: false, cantidad: 0, listado: [] })),
             consultarFiscaliaCedula(browser, cedula).catch(capturarFallo('Fiscalía Cédula', { consultado: false, cedula, tiene_denuncias: false, cantidad: 0, total_procesos_vista: 0, procesos_otros_roles: 0, listado: [] })),

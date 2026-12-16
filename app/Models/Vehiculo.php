@@ -38,6 +38,8 @@ class Vehiculo extends Model
         'cilindraje',
         'kilometraje',
         'costo_adquisicion',
+        'tiene_descuento_multas',
+        'descuento_multas',
         'gastos_acumulados',
         'precio_venta',
         'precio_final',
@@ -48,6 +50,9 @@ class Vehiculo extends Model
         'fecha_revision',
         'fecha_caducidad_revision',
         'lugar_revision',
+        'lugar_matricula',
+        'lugar_matricula_cuv',
+        'lugar_emision_cuv',
         'lugar_retiro',
         'usuario_conductor_id',
         'usuario_alistamiento_id',
@@ -56,6 +61,34 @@ class Vehiculo extends Model
         'cantidad_llaves_fisicas',
         'fecha_recepcion_llaves',
         'observacion_llaves',
+        'traspaso_propietario_verificado',
+        'traspaso_verificado_at',
+        'traspaso_verificado_por_user_id',
+        'ultimo_propietario_consultado',
+        'solicitar_matricula',
+        'matricula_tramite_saldada',
+        'monto_tramite_matricula',
+        'ruta_comprobante_tramite_matricula',
+        'matricula_actualizada_at',
+        'ruta_matricula_actualizada',
+        'solicitar_transferencia',
+        'transferencia_tramite_saldada',
+        'monto_tramite_transferencia',
+        'ruta_comprobante_tramite_transferencia',
+        'transferencia_empresa_verificada',
+        'transferencia_empresa_verificada_at',
+        'propietario_empresa_confirmado',
+        'contrato_en_posesion',
+        'contrato_posesion_at',
+        'contrato_posesion_user_id',
+        'ya_en_concesionario',
+        'llaves_recibidas_asesor',
+        'documentos_recibidos_asesor',
+        'checklist_recepcion_asesor_user_id',
+        'checklist_recepcion_asesor_at',
+        'orden_entrega_docs_generada',
+        'orden_entrega_docs_at',
+        'orden_entrega_docs_recibido_por',
     ];
 
     /**
@@ -65,6 +98,8 @@ class Vehiculo extends Model
     {
         return [
             'costo_adquisicion' => 'decimal:2',
+            'tiene_descuento_multas' => 'boolean',
+            'descuento_multas' => 'decimal:2',
             'gastos_acumulados' => 'decimal:2',
             'precio_venta' => 'decimal:2',
             'precio_final' => 'decimal:2',
@@ -77,6 +112,25 @@ class Vehiculo extends Model
             'llaves_en_posesion' => 'boolean',
             'cantidad_llaves_fisicas' => 'integer',
             'fecha_recepcion_llaves' => 'datetime',
+            'traspaso_propietario_verificado' => 'boolean',
+            'traspaso_verificado_at' => 'datetime',
+            'solicitar_matricula' => 'boolean',
+            'matricula_tramite_saldada' => 'boolean',
+            'monto_tramite_matricula' => 'decimal:2',
+            'matricula_actualizada_at' => 'datetime',
+            'solicitar_transferencia' => 'boolean',
+            'transferencia_tramite_saldada' => 'boolean',
+            'monto_tramite_transferencia' => 'decimal:2',
+            'transferencia_empresa_verificada' => 'boolean',
+            'transferencia_empresa_verificada_at' => 'datetime',
+            'contrato_en_posesion' => 'boolean',
+            'contrato_posesion_at' => 'datetime',
+            'ya_en_concesionario' => 'boolean',
+            'llaves_recibidas_asesor' => 'integer',
+            'documentos_recibidos_asesor' => 'array',
+            'checklist_recepcion_asesor_at' => 'datetime',
+            'orden_entrega_docs_generada' => 'boolean',
+            'orden_entrega_docs_at' => 'datetime',
         ];
     }
 
@@ -197,6 +251,21 @@ class Vehiculo extends Model
     public function usuarioConductor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'usuario_conductor_id');
+    }
+
+    public function usuarioPosesionContrato(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'contrato_posesion_user_id');
+    }
+
+    public function asesorChecklistRecepcion(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'checklist_recepcion_asesor_user_id');
+    }
+
+    public function receptorOrdenEntregaDocs(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'orden_entrega_docs_recibido_por');
     }
 
     public function costos(): HasMany

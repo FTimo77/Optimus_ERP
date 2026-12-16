@@ -50,6 +50,9 @@ class ValidacionDocumento extends Model
 
     protected $fillable = [
         'placa',
+        'lugar_matricula',
+        'lugar_matricula_cuv',
+        'lugar_emision_cuv',
         'categoria_ingreso',
         'ruta_documento',
         'ruta_cuv',
@@ -62,9 +65,12 @@ class ValidacionDocumento extends Model
         'ruta_comprobante_pago',
         'ruta_cedula_cliente',
         'ruta_contrato_generado',
+        'generacion_actas',
         'firma_nosotros',
         'firma_proveedor',
         'contrato_en_oficina',
+        'contrato_posesion_at',
+        'contrato_posesion_user_id',
         'observacion_firmas',
         'firmas_actualizado_por',
         'firmas_actualizado_en',
@@ -89,6 +95,10 @@ class ValidacionDocumento extends Model
         'datos_cedula_cliente',
         'alertas_criticas',
         'estado_revision',
+        'checklist_recepcion_completado',
+        'checklist_recepcion_at',
+        'checklist_recepcion_user_id',
+        'checklist_recepcion_datos',
         'forma_pago',
         'id_tipo_contrato',
         'subido_por',
@@ -115,9 +125,14 @@ class ValidacionDocumento extends Model
             'cantidad_llaves_confirmadas' => 'integer',
             'fecha_ultima_revision_manual' => 'date:Y-m-d',
             'revisado_en' => 'datetime',
+            'checklist_recepcion_completado' => 'boolean',
+            'checklist_recepcion_at' => 'datetime',
+            'checklist_recepcion_datos' => 'array',
+            'generacion_actas' => 'boolean',
             'firma_nosotros' => 'boolean',
             'firma_proveedor' => 'boolean',
             'contrato_en_oficina' => 'boolean',
+            'contrato_posesion_at' => 'datetime',
             'firmas_actualizado_en' => 'datetime',
             'listo_retiro_confirmado_en' => 'datetime',
             'requiere_transferencia_dominio' => 'boolean',
@@ -149,6 +164,16 @@ class ValidacionDocumento extends Model
     public function usuarioAlistamiento(): BelongsTo
     {
         return $this->belongsTo(User::class, 'usuario_alistamiento_id');
+    }
+
+    public function usuarioPosesionContrato(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'contrato_posesion_user_id');
+    }
+
+    public function usuarioChecklistRecepcion(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'checklist_recepcion_user_id');
     }
 
     public function alistamiento(): HasOne
@@ -245,14 +270,17 @@ class ValidacionDocumento extends Model
 
         // 4. Control de firmas y posesión física del contrato
         if (! $omiteContratoYFirmas) {
+            if (! (bool) $this->generacion_actas) {
+                $pendientes[] = 'Generación de actas';
+            }
+            if (! (bool) $this->firma_proveedor) {
+                $pendientes[] = 'Enviado al proveedor / En posesión de notaría';
+            }
             if (! (bool) $this->firma_nosotros) {
                 $pendientes[] = 'Firma concesionario';
             }
-            if (! (bool) $this->firma_proveedor) {
-                $pendientes[] = 'Firma proveedor/vendedor';
-            }
             if (! (bool) $this->contrato_en_oficina) {
-                $pendientes[] = 'Contrato físico en oficina';
+                $pendientes[] = 'Contrato en posesión de nosotros';
             }
         }
 

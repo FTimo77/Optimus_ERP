@@ -5,11 +5,14 @@ import {
     useInventarioFiltros,
 } from '@/Composables/useInventarioVehiculos';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, Link } from '@inertiajs/vue3';
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { Head, Link, router } from '@inertiajs/vue3';
+import { computed, defineAsyncComponent, reactive, ref } from 'vue';
 
 const DetalleVehiculoModal = defineAsyncComponent(
     () => import('@/Components/Vehiculos/DetalleVehiculoModal.vue'),
+);
+const VerificarTraspasoModal = defineAsyncComponent(
+    () => import('@/Components/Vehiculos/VerificarTraspasoModal.vue'),
 );
 
 const props = defineProps({
@@ -50,6 +53,41 @@ const puedeVerPosesionDocumentos = computed(() =>
 );
 
 const seccionActiva = ref('activos'); // 'activos' | 'vendidos_limpios'
+const vehiculoModalTraspaso = ref(null);
+const modoModalTraspaso = ref('postventa');
+const placasTraspasoConfirmadas = reactive(new Set());
+const placasEmpresaConfirmadas = reactive(new Set());
+const mensajeTraspasoConfirmado = ref('');
+
+const tieneAlertaTraspaso = (v) =>
+    Boolean(
+        puedeVerPosesionDocumentos.value
+        && v?.alerta_traspaso_30_dias
+        && !placasTraspasoConfirmadas.has(v.id_vehiculo),
+    );
+
+const tieneAlertaPropietarioEmpresa = (v) =>
+    Boolean(
+        puedeVerPosesionDocumentos.value
+        && v?.tramites_administrativos?.alerta_verificar_propietario_empresa
+        && !placasEmpresaConfirmadas.has(v.id_vehiculo),
+    );
+
+const abrirModalTraspaso = (vehiculo, modo = 'postventa') => {
+    modoModalTraspaso.value = modo;
+    vehiculoModalTraspaso.value = vehiculo;
+};
+
+const onTraspasoConfirmado = ({ id_vehiculo, modo, message }) => {
+    if (modo === 'compra_concesionario') {
+        placasEmpresaConfirmadas.add(id_vehiculo);
+    } else {
+        placasTraspasoConfirmadas.add(id_vehiculo);
+    }
+    vehiculoModalTraspaso.value = null;
+    mensajeTraspasoConfirmado.value = message || `Traspaso de dominio confirmado para ${id_vehiculo}.`;
+    router.reload({ only: ['vehiculos'], preserveScroll: true });
+};
 
 // Partición en una sola pasada O(n) para evitar múltiples recorridos del arreglo
 const seccionesAdministrativas = computed(() => {
@@ -57,7 +95,7 @@ const seccionesAdministrativas = computed(() => {
     const vendidosLimpios = [];
 
     for (const v of props.vehiculos || []) {
-        if (Boolean(v.es_vendido) && (!v.nivel_alerta || v.nivel_alerta === 'ninguno')) {
+        if (Boolean(v.es_vendido) && (!v.nivel_alerta || v.nivel_alerta === 'ninguno') && !tieneAlertaTraspaso(v)) {
             vendidosLimpios.push(v);
         } else {
             activos.push(v);
@@ -128,6 +166,20 @@ const cerrarDetalles = () => {
     vehiculoSeleccionadoId.value = null;
     seccionInicialModal.value = null;
 };
+
+const exportandoExcel = ref(false);
+
+const exportarInventarioExcel = () => {
+    if (exportandoExcel.value) {
+        return;
+    }
+
+    exportandoExcel.value = true;
+    window.location.href = route('vehiculos.inventario.exportar-excel');
+    setTimeout(() => {
+        exportandoExcel.value = false;
+    }, 2000);
+};
 </script>
 
 <template>
@@ -144,12 +196,22 @@ const cerrarDetalles = () => {
                         Haz clic sobre cualquier vehículo para abrir su tarjeta y gestionar documentos, llaves y seguimiento.
                     </p>
                 </div>
-                <Link
-                    :href="route('vehiculos.create')"
-                    class="w-fit rounded-md bg-yellow-500 px-3 py-1.5 text-xs font-bold text-black shadow-xs transition hover:bg-yellow-600"
-                >
-                    + Nuevo Ingreso
-                </Link>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        :disabled="exportandoExcel"
+                        class="inline-flex w-fit items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                        @click="exportarInventarioExcel"
+                    >
+                        <span>{{ exportandoExcel ? '⏳ Exportando...' : '📊 Exportar a Excel' }}</span>
+                    </button>
+                    <Link
+                        :href="route('vehiculos.create')"
+                        class="w-fit rounded-md bg-yellow-500 px-3 py-1.5 text-xs font-bold text-black shadow-xs transition hover:bg-yellow-600"
+                    >
+                        + Nuevo Ingreso
+                    </Link>
+                </div>
             </div>
         </template>
 
@@ -388,15 +450,24 @@ const cerrarDetalles = () => {
                                     <td class="max-w-[95px] truncate whitespace-nowrap px-1.5 py-2 text-[11px] leading-snug text-gray-700" :title="auto.patio?.nombre || 'Sin asignar'">
                                         {{ auto.patio?.nombre || 'Sin asignar' }}
                                     </td>
-                                    <td class="max-w-[95px] px-1.5 py-2">
-                                        <span
-                                            v-if="auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre"
-                                            class="inline-flex max-w-full truncate rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-indigo-800"
-                                            :title="auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre"
-                                        >
-                                            {{ auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre }}
-                                        </span>
-                                        <span v-else class="text-[10px] text-gray-400">—</span>
+                                    <td class="max-w-[115px] px-1.5 py-2">
+                                        <div class="flex flex-col items-start gap-0.5">
+                                            <span
+                                                v-if="auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre"
+                                                class="inline-flex max-w-full truncate rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-indigo-800"
+                                                :title="auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre"
+                                            >
+                                                {{ auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre }}
+                                            </span>
+                                            <span v-else class="text-[10px] text-gray-400">—</span>
+                                            <span
+                                                v-if="auto.contrato_en_posesion"
+                                                class="inline-flex max-w-full truncate rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-emerald-800"
+                                                :title="`Contrato en posesión — Registrado${auto.contrato_posesion_usuario ? ` por ${auto.contrato_posesion_usuario}` : ''}${auto.contrato_posesion_fecha ? ` el ${auto.contrato_posesion_fecha}` : ''}`"
+                                            >
+                                                ✓ En posesión
+                                            </span>
+                                        </div>
                                     </td>
                                     <!-- Multas / Tránsito -->
                                     <td v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-1.5 py-2">
@@ -494,8 +565,8 @@ const cerrarDetalles = () => {
                                                 🚨 Matrícula caducada
                                             </span>
                                             <span
-                                                v-if="(usuarioActual?.es_admin || usuarioActual?.es_administrativo || usuarioActual?.es_jefe_patio || usuarioActual?.puede_gestionar_patio) && auto.custodia_actual?.some((c) => c.estado === 'pendiente_recepcion')"
-                                                title="Hay documentos físicos entregados por Conductor pendientes de recibir"
+                                                v-if="auto.custodia_actual?.some((c) => c.estado === 'pendiente_recepcion')"
+                                                title="Hay documentos físicos pendientes de confirmar recepción"
                                                 class="inline-flex items-center rounded border border-violet-300 bg-violet-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-violet-900"
                                             >
                                                 📄 Recibir docs
@@ -583,13 +654,33 @@ const cerrarDetalles = () => {
                                             Sin asignar
                                         </span>
                                     </td>
-                                    <td class="max-w-[105px] whitespace-nowrap px-1.5 py-2">
-                                        <span
-                                            class="inline-flex max-w-full truncate rounded border border-yellow-300 bg-yellow-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-yellow-800"
-                                            :title="auto.estado?.nombre"
-                                        >
-                                            {{ auto.estado?.nombre }}
-                                        </span>
+                                    <td class="whitespace-nowrap px-1.5 py-2">
+                                        <div class="flex flex-col items-start gap-1">
+                                            <span
+                                                class="inline-flex max-w-[110px] truncate rounded border border-yellow-300 bg-yellow-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-yellow-800"
+                                                :title="auto.estado?.nombre"
+                                            >
+                                                {{ auto.estado?.nombre }}
+                                            </span>
+                                            <button
+                                                v-if="tieneAlertaTraspaso(auto)"
+                                                type="button"
+                                                class="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-orange-900 shadow-2xs transition hover:bg-orange-100"
+                                                :title="`Vendido hace ${auto.dias_desde_venta} días · Clic para consultar propietario actual y confirmar traspaso`"
+                                                @click.stop="abrirModalTraspaso(auto, 'postventa')"
+                                            >
+                                                ⚠ Verificar traspaso ({{ auto.dias_desde_venta }}d vendido)
+                                            </button>
+                                            <button
+                                                v-if="tieneAlertaPropietarioEmpresa(auto)"
+                                                type="button"
+                                                class="inline-flex items-center gap-1 rounded border border-indigo-400 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-indigo-900 shadow-2xs transition hover:bg-indigo-100"
+                                                title="Trámite de matrícula o transferencia en curso · Clic para verificar si ya figura a nuestro nombre"
+                                                @click.stop="abrirModalTraspaso(auto, 'compra_concesionario')"
+                                            >
+                                                ⚠ Verificar propietario (Trámite)
+                                            </button>
+                                        </div>
                                     </td>
                                 </tr>
 
@@ -629,5 +720,15 @@ const cerrarDetalles = () => {
                 @close="cerrarDetalles"
             />
         </Transition>
+
+        <!-- MODAL COMPACTO DE VERIFICACIÓN DE PROPIETARIO (POST-VENTA 30D O COMPRA CONCESIONARIO) -->
+        <VerificarTraspasoModal
+            v-if="vehiculoModalTraspaso"
+            :key="`traspaso-${modoModalTraspaso}-${vehiculoModalTraspaso.id_vehiculo}`"
+            :vehiculo="vehiculoModalTraspaso"
+            :modo="modoModalTraspaso"
+            @close="vehiculoModalTraspaso = null"
+            @confirmado="onTraspasoConfirmado"
+        />
     </AuthenticatedLayout>
 </template>

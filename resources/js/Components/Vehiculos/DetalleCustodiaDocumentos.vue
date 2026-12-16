@@ -1,7 +1,7 @@
 <script setup>
 import { formatearFecha, ITEMS_CUSTODIA } from '@/Composables/useInventarioVehiculos';
 import { useForm } from '@inertiajs/vue3';
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 
 const props = defineProps({
     vehiculo: {
@@ -27,26 +27,41 @@ const entregaForm = useForm({
     usuario_recepcion_id: '',
     patio_destino_id: '',
     observacion: '',
-    es_autosolicitud: false,
 });
 
 const recepcionForm = useForm({});
 const custodiaProcesandoId = ref(null);
 const mensajeExito = ref('');
+const formEntregaRef = ref(null);
+const receptorSelectRef = ref(null);
 
-watch(
-    () => entregaForm.es_autosolicitud,
-    (esAuto) => {
-        if (esAuto) {
-            entregaForm.usuario_recepcion_id = props.usuarioActual?.id ?? '';
-            if (!entregaForm.patio_destino_id && props.usuarioActual?.id_patio) {
-                entregaForm.patio_destino_id = props.usuarioActual.id_patio;
-            }
-        } else if (String(entregaForm.usuario_recepcion_id) === String(props.usuarioActual?.id ?? '')) {
-            entregaForm.usuario_recepcion_id = '';
-        }
-    },
+const itemsEnPoderAsesor = computed(() =>
+    (props.vehiculo?.custodia_actual || []).filter((c) => c.estado === 'en_poder_asesor'),
 );
+
+const puedeIniciarEntregaFila = (registro) => {
+    return registro.estado !== 'pendiente_recepcion';
+};
+
+const iniciarEntregaItem = (claveItem) => {
+    if (!entregaForm.items.includes(claveItem)) {
+        entregaForm.items = [...entregaForm.items, claveItem];
+    }
+    if (!entregaForm.patio_destino_id && props.vehiculo?.id_patio) {
+        entregaForm.patio_destino_id = props.vehiculo.id_patio;
+    }
+    formEntregaRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setTimeout(() => {
+        receptorSelectRef.value?.focus();
+    }, 150);
+};
+
+const seleccionarItemsEnPoderAsesor = () => {
+    entregaForm.items = itemsEnPoderAsesor.value.map((c) => c.item);
+    if (!entregaForm.patio_destino_id && props.vehiculo?.id_patio) {
+        entregaForm.patio_destino_id = props.vehiculo.id_patio;
+    }
+};
 
 const todosDocumentosRecibidos = computed(() => {
     const lista = props.vehiculo?.custodia_actual || [];
@@ -56,12 +71,21 @@ const todosDocumentosRecibidos = computed(() => {
 const controlFirmas = computed(() => props.vehiculo?.control_firmas_contrato ?? {
     tipo_contrato_nombre: props.vehiculo?.tipo_contrato_nombre || null,
     requiere_contrato_fisico: true,
+    generacion_actas: false,
     firma_nosotros: false,
     firma_proveedor: false,
     contrato_en_oficina: false,
+    contrato_en_posesion: false,
+    contrato_posesion_fecha: null,
+    contrato_posesion_usuario: null,
     observacion_firmas: '',
     completo: false,
-    faltantes: ['Firma de nosotros', 'Firma del proveedor', 'Posesión en oficina'],
+    faltantes: [
+        'Generación de actas',
+        'Enviado al proveedor / En posesión de notaría',
+        'Firma de nosotros',
+        'Contrato en posesión de nosotros',
+    ],
 });
 
 const seleccionarPaqueteCompleto = () => {
@@ -77,16 +101,13 @@ const enviarSolicitudEntrega = () => {
     }
 
     mensajeExito.value = '';
-    const fueAuto = entregaForm.es_autosolicitud;
 
     entregaForm.post(route('vehiculos.custodia.solicitar', props.vehiculo.id_vehiculo), {
         preserveScroll: true,
         onSuccess: () => {
             entregaForm.reset();
             entregaForm.clearErrors();
-            mensajeExito.value = fueAuto
-                ? 'Autosolicitud registrada y recibida directamente por ti.'
-                : 'Solicitud de entrega-recepción enviada correctamente.';
+            mensajeExito.value = 'Solicitud de entrega-recepción enviada correctamente.';
         },
     });
 };
@@ -127,12 +148,14 @@ const marcarComoRecibido = (idCustodia) => {
 
 const estadoCustodiaTexto = (estado) => ({
     sin_asignar: 'Sin asignar',
+    en_poder_asesor: 'En poder del asesor',
     pendiente_recepcion: 'Pendiente de recepción',
     recibido: 'Recibido',
 }[estado] || estado);
 
 const estadoCustodiaClases = (estado) => ({
     sin_asignar: 'bg-gray-100 text-gray-600',
+    en_poder_asesor: 'bg-indigo-100 text-indigo-900 border border-indigo-300',
     pendiente_recepcion: 'bg-amber-100 text-amber-900 border border-amber-300',
     recibido: 'bg-green-100 text-green-800 border border-green-300',
 }[estado] || 'bg-gray-100 text-gray-700');
@@ -146,7 +169,7 @@ const estadoCustodiaClases = (estado) => ({
                     C. Entrega - Recepción de Documentos y Llaves por Patio
                 </h4>
                 <p class="text-xs text-gray-500">
-                    Al confirmar como <strong>Recibido</strong> (o registrar una <strong>Autosolicitud</strong>), la custodia queda ligada automáticamente al <strong>patio destino</strong> seleccionado.
+                    Al confirmar como <strong>Recibido</strong>, la custodia queda ligada automáticamente al <strong>patio destino</strong> seleccionado.
                 </p>
             </div>
         </div>
@@ -184,7 +207,15 @@ const estadoCustodiaClases = (estado) => ({
                 <tbody class="divide-y divide-gray-100">
                     <tr v-for="registro in vehiculo.custodia_actual" :key="registro.item">
                         <td class="px-4 py-3 font-semibold text-gray-900">
-                            {{ registro.etiqueta }}
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span>{{ registro.etiqueta }}</span>
+                                <span
+                                    v-if="registro.item === 'llaves' && registro.cantidad_llaves"
+                                    class="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800"
+                                >
+                                    🔑 {{ registro.cantidad_llaves }} llave{{ registro.cantidad_llaves === 1 ? '' : 's' }}
+                                </span>
+                            </div>
                             <p v-if="registro.observacion" class="mt-0.5 text-[11px] font-normal italic text-gray-500">
                                 "{{ registro.observacion }}"
                             </p>
@@ -201,7 +232,17 @@ const estadoCustodiaClases = (estado) => ({
                             {{ registro.usuario_entrega || '—' }}
                         </td>
                         <td class="whitespace-nowrap px-4 py-3 text-gray-700">
-                            {{ registro.usuario_recepcion || (registro.estado === 'pendiente_recepcion' ? 'Cualquier receptor' : '—') }}
+                            <template v-if="registro.estado === 'en_poder_asesor'">
+                                <span class="font-medium text-gray-900">
+                                    {{ registro.usuario_recepcion || registro.usuario_entrega || 'Asesor / Vendedor' }}
+                                </span>
+                                <span class="block text-[10px] font-semibold text-indigo-700">
+                                    En posesión · Pendiente entrega
+                                </span>
+                            </template>
+                            <template v-else>
+                                {{ registro.usuario_recepcion || (registro.estado === 'pendiente_recepcion' ? 'Cualquier receptor' : '—') }}
+                            </template>
                         </td>
                         <td class="whitespace-nowrap px-4 py-3 text-gray-600">
                             {{ registro.recibido_en ? formatearFecha(registro.recibido_en) : (registro.solicitado_en ? formatearFecha(registro.solicitado_en) : '—') }}
@@ -225,6 +266,23 @@ const estadoCustodiaClases = (estado) => ({
                             >
                                 {{ custodiaProcesandoId === registro.id_custodia ? 'Confirmando...' : 'Recibido' }}
                             </button>
+                            <button
+                                v-else-if="puedeIniciarEntregaFila(registro)"
+                                type="button"
+                                class="rounded px-3 py-1.5 text-xs font-bold transition"
+                                :class="entregaForm.items.includes(registro.item)
+                                    ? 'bg-indigo-700 text-white hover:bg-indigo-800'
+                                    : (registro.estado === 'recibido'
+                                        ? 'border border-gray-300 bg-white text-gray-800 hover:bg-gray-100'
+                                        : 'bg-gray-900 text-yellow-400 hover:bg-gray-800')"
+                                @click="iniciarEntregaItem(registro.item)"
+                            >
+                                {{
+                                    entregaForm.items.includes(registro.item)
+                                        ? '✓ En solicitud'
+                                        : (registro.estado === 'recibido' ? 'Transferir' : 'Entregar')
+                                }}
+                            </button>
                             <span v-else class="text-gray-400">—</span>
                         </td>
                     </tr>
@@ -246,21 +304,42 @@ const estadoCustodiaClases = (estado) => ({
                         No requiere contrato físico ({{ controlFirmas.tipo_contrato_nombre || 'Firma directa / Propio' }})
                     </span>
                     <span
-                        v-else-if="controlFirmas.completo"
+                        v-else-if="controlFirmas.contrato_en_posesion || controlFirmas.contrato_en_oficina"
                         class="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
                     >
-                        ✓ Contrato Legalizado y en Posesión de Oficina
+                        ✓ Contrato en posesión
+                        <template v-if="controlFirmas.contrato_posesion_usuario || controlFirmas.contrato_posesion_fecha">
+                            — Registrado
+                            <template v-if="controlFirmas.contrato_posesion_usuario">
+                                por {{ controlFirmas.contrato_posesion_usuario }}
+                            </template>
+                            <template v-if="controlFirmas.contrato_posesion_fecha">
+                                el {{ controlFirmas.contrato_posesion_fecha }}
+                            </template>
+                        </template>
                     </span>
                     <span
                         v-else
                         class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-950"
                     >
-                        ⚠ Contrato pendiente en Validación Documental: Falta {{ (controlFirmas.faltantes || []).join(', ') }}
+                        ⚠ Falta contrato físico · Pendiente: {{ (controlFirmas.faltantes || []).join(', ') }}
                     </span>
                 </div>
             </div>
 
             <div v-if="controlFirmas.requiere_contrato_fisico" class="mt-2 flex flex-wrap items-center gap-1.5">
+                <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                    :class="controlFirmas.generacion_actas ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
+                >
+                    {{ controlFirmas.generacion_actas ? '✓' : '✕' }} Generación de actas
+                </span>
+                <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                    :class="controlFirmas.firma_proveedor ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
+                >
+                    {{ controlFirmas.firma_proveedor ? '✓' : '✕' }} Enviado al proveedor / En posesión de notaría
+                </span>
                 <span
                     class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
                     :class="controlFirmas.firma_nosotros ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
@@ -269,15 +348,9 @@ const estadoCustodiaClases = (estado) => ({
                 </span>
                 <span
                     class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                    :class="controlFirmas.firma_proveedor ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
+                    :class="controlFirmas.contrato_en_posesion || controlFirmas.contrato_en_oficina ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
                 >
-                    {{ controlFirmas.firma_proveedor ? '✓' : '✕' }} Firma del proveedor
-                </span>
-                <span
-                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                    :class="controlFirmas.contrato_en_oficina ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'"
-                >
-                    {{ controlFirmas.contrato_en_oficina ? '✓' : '✕' }} Posesión del contrato en oficina
+                    {{ controlFirmas.contrato_en_posesion || controlFirmas.contrato_en_oficina ? '✓' : '✕' }} Contrato en posesión de nosotros
                 </span>
                 <span v-if="controlFirmas.observacion_firmas" class="text-[11px] italic text-gray-600">
                     — {{ controlFirmas.observacion_firmas }}
@@ -287,48 +360,38 @@ const estadoCustodiaClases = (estado) => ({
 
         <div
             v-if="todosDocumentosRecibidos"
-            class="border-t border-green-200 bg-green-50 px-4 py-3 text-xs font-semibold text-green-800"
+            class="border-t border-green-200 bg-green-50 px-4 py-2.5 text-xs font-semibold text-green-800"
         >
-            ✅ Todos los documentos y llaves fueron marcados como recibidos en su patio correspondiente.
+            ✅ Todos los documentos y llaves figuran como recibidos en su patio correspondiente. Puedes generar una nueva transferencia abajo cuando necesites moverlos.
         </div>
 
         <form
-            v-else
+            ref="formEntregaRef"
             class="space-y-4 border-t border-gray-200 bg-gray-50 p-4"
             @submit.prevent="enviarSolicitudEntrega"
         >
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <p class="text-xs font-bold uppercase tracking-wide text-gray-800">
-                    Enviar solicitud de entrega o registrar autosolicitud
+                    {{ todosDocumentosRecibidos ? 'Enviar nueva solicitud de transferencia / entrega' : 'Enviar solicitud de entrega' }}
                 </p>
-                <button
-                    type="button"
-                    class="text-xs font-semibold text-indigo-700 hover:text-indigo-900"
-                    @click="seleccionarPaqueteCompleto"
-                >
-                    Seleccionar paquete completo disponible
-                </button>
+                <div class="flex flex-wrap items-center gap-3">
+                    <button
+                        v-if="itemsEnPoderAsesor.length > 0"
+                        type="button"
+                        class="text-xs font-semibold text-indigo-700 hover:text-indigo-900"
+                        @click="seleccionarItemsEnPoderAsesor"
+                    >
+                        Seleccionar ítems en poder del asesor ({{ itemsEnPoderAsesor.length }})
+                    </button>
+                    <button
+                        type="button"
+                        class="text-xs font-semibold text-indigo-700 hover:text-indigo-900"
+                        @click="seleccionarPaqueteCompleto"
+                    >
+                        Seleccionar paquete completo disponible
+                    </button>
+                </div>
             </div>
-
-            <!-- Opción Autosolicitud (Yo solicito / Yo recibo) -->
-            <label
-                class="flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs transition"
-                :class="entregaForm.es_autosolicitud
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
-                    : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
-            >
-                <input
-                    v-model="entregaForm.es_autosolicitud"
-                    type="checkbox"
-                    class="mt-0.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>
-                    <strong class="block">Autosolicitud (Yo mismo recibo la custodia)</strong>
-                    <span class="text-[11px] text-gray-500">
-                        Te asigna como solicitante y receptor ({{ usuarioActual?.name || 'Usuario actual' }}) y marca los ítems seleccionados como <strong>Recibido</strong> de inmediato con trazabilidad en el Kardex.
-                    </span>
-                </span>
-            </label>
 
             <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <label
@@ -369,12 +432,12 @@ const estadoCustodiaClases = (estado) => ({
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-gray-700">
-                        {{ entregaForm.es_autosolicitud ? 'Receptor (Autosolicitud)' : 'Usuario receptor (opcional)' }}
+                        Usuario receptor (opcional)
                     </label>
                     <select
+                        ref="receptorSelectRef"
                         v-model="entregaForm.usuario_recepcion_id"
-                        :disabled="entregaForm.es_autosolicitud"
-                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm disabled:bg-gray-100 disabled:text-gray-600"
+                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm"
                     >
                         <option value="">Cualquier receptor</option>
                         <option v-for="u in usuarios" :key="u.id" :value="u.id">
@@ -398,17 +461,9 @@ const estadoCustodiaClases = (estado) => ({
                 <button
                     type="submit"
                     :disabled="entregaForm.processing || entregaForm.items.length === 0 || !entregaForm.patio_destino_id"
-                    class="rounded-md px-4 py-2 text-xs font-bold shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50"
-                    :class="entregaForm.es_autosolicitud
-                        ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                        : 'bg-gray-900 text-yellow-400 hover:bg-gray-800'"
+                    class="rounded-md bg-gray-900 px-4 py-2 text-xs font-bold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                    <template v-if="entregaForm.processing">
-                        {{ entregaForm.es_autosolicitud ? 'Registrando autosolicitud...' : 'Enviando solicitud...' }}
-                    </template>
-                    <template v-else>
-                        {{ entregaForm.es_autosolicitud ? 'Registrar autosolicitud y recibir' : 'Enviar solicitud de entrega' }}
-                    </template>
+                    {{ entregaForm.processing ? 'Enviando solicitud...' : 'Enviar solicitud de entrega' }}
                 </button>
             </div>
         </form>

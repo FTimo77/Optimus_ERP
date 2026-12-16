@@ -41,6 +41,10 @@ class ComprasController extends Controller
                 'proveedorAlistamiento:id,rubro,nombre,modalidad_cobro',
                 'saldadoPor:id,name',
             ])
+            ->when(
+                Schema::hasColumn('solicitudes_compra_alistamiento', 'categoria_solicitud'),
+                static fn ($q) => $q->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA),
+            )
             ->orderByRaw("CASE estado WHEN 'pendiente' THEN 1 WHEN 'en_gestion' THEN 2 WHEN 'comprado' THEN 3 ELSE 4 END")
             ->orderBy('created_at')
             ->get();
@@ -250,6 +254,8 @@ class ComprasController extends Controller
 
         $pendientesRestantes = 1;
         $montoFinal = round((float) $validated['monto_final'], 2);
+        $enviadoABodega = false;
+        $conceptoNotificacion = '';
 
         try {
             DB::transaction(function () use (
@@ -261,6 +267,8 @@ class ComprasController extends Controller
                 $montoFinal,
                 $placa,
                 &$pendientesRestantes,
+                &$enviadoABodega,
+                &$conceptoNotificacion,
             ): void {
                 $solBloqueada = SolicitudCompraAlistamiento::query()
                     ->whereKey($solicitud->id)
@@ -319,6 +327,9 @@ class ComprasController extends Controller
                     : null;
                 $lecturaManual = (bool) ($validated['lectura_manual_forzada'] ?? false);
 
+                $esRepuestoOHerramienta = ($solBloqueada->categoria_solicitud ?? SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA)
+                    === SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA;
+
                 $updateSol = [
                     'estado' => 'comprado',
                     'proveedor_id' => $proveedor->id_proveedor,
@@ -337,6 +348,12 @@ class ComprasController extends Controller
                     'datos_ocr_comprobante' => $datosOcr,
                     'observaciones' => $observaciones,
                 ];
+
+                if ($esRepuestoOHerramienta && Schema::hasColumn('solicitudes_compra_alistamiento', 'pendiente_recepcion_bodega')) {
+                    $updateSol['pendiente_recepcion_bodega'] = true;
+                    $updateSol['recibido_bodega'] = false;
+                    $enviadoABodega = true;
+                }
 
                 if ($provAlistamiento !== null && Schema::hasColumn('solicitudes_compra_alistamiento', 'proveedor_alistamiento_id')) {
                     $updateSol['proveedor_alistamiento_id'] = $provAlistamiento->id;
@@ -376,6 +393,7 @@ class ComprasController extends Controller
                             $solBloqueada,
                             $vehiculoBloqueado,
                         );
+                        $conceptoNotificacion = $conceptoCompra;
 
                         CostoVehiculoService::registrarDesdeOrigenExterno(
                             $vehiculoBloqueado,
@@ -406,17 +424,21 @@ class ComprasController extends Controller
                             'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
                             'id_usuario' => $usuario->id,
                             'descripcion' => sprintf(
-                                'Compra saldada por %s · Ítem: %s · Proveedor: %s%s · Monto: $%s (sumado a gastos acumulados del vehículo: $%s).',
-                                $usuario->name,
+                                'Compra confirmada de %s para vehículo %s%s · Proveedor: %s · Monto: $%s (sumado a gastos acumulados: $%s).',
                                 $conceptoCompra,
+                                $vehiculoBloqueado->id_vehiculo,
+                                $enviadoABodega ? '; enviada solicitud de recepción física a Bodega' : '',
                                 $proveedor->nombre,
-                                $numeroFactura ? " · Factura: {$numeroFactura}" : '',
                                 number_format($montoFinal, 2, '.', ','),
                                 number_format((float) $vehiculoBloqueado->fresh()->gastos_acumulados, 2, '.', ','),
                             ),
                             'fecha_movimiento' => now(),
                         ]);
                     }
+                }
+
+                if ($conceptoNotificacion === '') {
+                    $conceptoNotificacion = CostoVehiculoService::conceptoDesdeSolicitudCompra($solBloqueada);
                 }
 
                 $pendientesRestantes = SolicitudCompraAlistamiento::query()
@@ -427,12 +449,32 @@ class ComprasController extends Controller
                             $q->where('placa_referencia', $placa);
                         }
                     })
+                    ->when(
+                        Schema::hasColumn('solicitudes_compra_alistamiento', 'categoria_solicitud'),
+                        static fn ($q) => $q->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA),
+                    )
                     ->where('estado', '!=', 'comprado')
                     ->count();
             });
         } catch (Throwable $e) {
             Storage::disk('local')->delete([$rutaFactura, $rutaComprobante]);
             throw $e;
+        }
+
+        if ($enviadoABodega) {
+            NotificacionService::enviarARol(
+                ['Bodega', 'Administrador'],
+                [
+                    'categoria' => 'bodega_recepcion',
+                    'prioridad' => 'alta',
+                    'titulo' => "Repuesto comprado listo para recepción en Bodega ({$placa})",
+                    'mensaje' => "Compras confirmó la compra de «{$conceptoNotificacion}» para {$placa}. Confirma su recepción física en Bodega.",
+                    'url_accion' => '/bodega',
+                    'referencia_placa' => $placa,
+                    'actor_nombre' => $usuario->name,
+                ],
+                $usuario->id,
+            );
         }
 
         if ($pendientesRestantes === 0) {
@@ -451,9 +493,10 @@ class ComprasController extends Controller
             );
         }
 
+        $sufijoBodega = $enviadoABodega ? ' Se envió orden de recepción física a Bodega.' : '';
         $mensaje = $pendientesRestantes === 0
-            ? 'Compra saldada ($'.number_format($montoFinal, 2).") para {$placa}. Todos los requerimientos de este vehículo están completos y se notificó a Alistamiento."
-            : 'Compra saldada ($'.number_format($montoFinal, 2).") para {$placa} y sumada al costo del vehículo. Quedan {$pendientesRestantes} requerimiento(s) pendiente(s).";
+            ? 'Compra saldada ($'.number_format($montoFinal, 2).") para {$placa}.{$sufijoBodega} Todos los requerimientos de este vehículo están completos y se notificó a Alistamiento."
+            : 'Compra saldada ($'.number_format($montoFinal, 2).") para {$placa} y sumada al costo del vehículo.{$sufijoBodega} Quedan {$pendientesRestantes} requerimiento(s) pendiente(s).";
 
         return back()->with('success', $mensaje);
     }

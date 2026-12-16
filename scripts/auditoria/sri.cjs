@@ -17,7 +17,7 @@ async function consultarSRI(browser, placaBuscada) {
 
             const rVeh = await fetch(`${base}/BaseVehiculo/obtenerPorNumeroPlacaOPorNumeroCampvOPorNumeroCpn?numeroPlacaCampvCpn=${p}`, { headers: { 'Accept': 'application/json' } });
             if (!rVeh.ok) {
-                return { ok: false, vehiculo: null, rubros: [], total_transferencias: 0, error: `SRI devolvió HTTP ${rVeh.status}` };
+                return { ok: false, vehiculo: null, rubros: [], total_transferencias: 0, fechas_transferencias: [], error: `SRI devolvió HTTP ${rVeh.status}` };
             }
             const vehiculo = await rVeh.json();
             const cod = vehiculo?.codigoVehiculo || vehiculo?.vehiculo?.codigoVehiculo || null;
@@ -41,11 +41,20 @@ async function consultarSRI(browser, placaBuscada) {
                 (item.tipoDeuda || '').toUpperCase().includes('TRANSFERENCIA DE DOMINIO')
             );
 
+            const fechasTransferencias = Array.from(
+                new Set(
+                    transferencias
+                        .map(item => String(item.fechaDePago || item.fechaPago || '').trim())
+                        .filter(Boolean)
+                )
+            ).sort((a, b) => b.localeCompare(a));
+
             return {
                 ok: true,
                 vehiculo,
                 rubros,
                 total_transferencias: transferencias.length,
+                fechas_transferencias: fechasTransferencias,
                 error: null
             };
         }, placaBuscada);
@@ -55,6 +64,7 @@ async function consultarSRI(browser, placaBuscada) {
             vehiculo: null,
             rubros: [],
             total_transferencias: 0,
+            fechas_transferencias: [],
             error: describirErrorRed(e, 'SRI')
         };
     } finally {

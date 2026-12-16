@@ -128,33 +128,67 @@ const etiquetaCombustible = computed(() => {
             </div>
         </div>
 
-        <!-- Tarjeta Exclusiva de Asignación de Patio Destino -->
+        <!-- Tarjeta Exclusiva de Asignación de Patio Destino y Kilometraje Actual -->
         <div class="space-y-4 rounded-xl border border-amber-300 bg-amber-50/50 p-4">
-            <div>
-                <label for="alistamiento-patio-destino" class="mb-1 block text-xs font-bold uppercase tracking-wide text-amber-950">
-                    🏢 Patio Destino en Inventario *
-                </label>
-                <p class="mb-2 text-[11px] text-amber-900/80">
-                    Selecciona el patio físico definitivo al que se asignará el vehículo para habilitarlo como <strong>Disponible</strong> para la venta.
-                </p>
-                <select
-                    id="alistamiento-patio-destino"
-                    v-model="form.id_patio"
-                    required
-                    class="w-full rounded-lg border-gray-300 bg-white text-sm font-semibold shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
-                >
-                    <option value="" disabled>Seleccione un patio destino...</option>
-                    <option
-                        v-for="patio in patios"
-                        :key="patio.id_patio"
-                        :value="patio.id_patio"
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                    <label for="alistamiento-patio-destino" class="mb-1 block text-xs font-bold uppercase tracking-wide text-amber-950">
+                        🏢 Patio Destino en Inventario *
+                    </label>
+                    <p class="mb-2 text-[11px] text-amber-900/80">
+                        Selecciona el patio físico definitivo donde quedará <strong>Disponible</strong> para la venta.
+                    </p>
+                    <select
+                        id="alistamiento-patio-destino"
+                        v-model="form.id_patio"
+                        required
+                        class="w-full rounded-lg border-gray-300 bg-white text-sm font-semibold shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
                     >
-                        {{ patio.nombre }}
-                    </option>
-                </select>
-                <p v-if="form.errors.id_patio" class="mt-1.5 text-xs font-bold text-red-600">
-                    ⚠️ {{ form.errors.id_patio }}
-                </p>
+                        <option value="" disabled>Seleccione un patio destino...</option>
+                        <option
+                            v-for="patio in patios"
+                            :key="patio.id_patio"
+                            :value="patio.id_patio"
+                        >
+                            {{ patio.nombre }}
+                        </option>
+                    </select>
+                    <p v-if="form.errors.id_patio" class="mt-1.5 text-xs font-bold text-red-600">
+                        ⚠️ {{ form.errors.id_patio }}
+                    </p>
+                </div>
+
+                <div>
+                    <label for="alistamiento-kilometraje-actual" class="mb-1 block text-xs font-bold uppercase tracking-wide text-amber-950">
+                        🛣️ Kilometraje actual (km) *
+                    </label>
+                    <p class="mb-2 text-[11px] text-amber-900/80">
+                        Lectura actual del odómetro al cierre de alistamiento
+                        <span v-if="vehiculo.kilometraje !== null && vehiculo.kilometraje !== undefined">
+                            (previo: <strong>{{ Number(vehiculo.kilometraje).toLocaleString('es-EC') }} km</strong>).
+                        </span>
+                        <span v-else>.</span>
+                    </p>
+                    <input
+                        id="alistamiento-kilometraje-actual"
+                        v-model.number="form.kilometraje"
+                        type="number"
+                        :min="Math.max(0, Number(vehiculo.kilometraje ?? 0))"
+                        step="1"
+                        required
+                        placeholder="Ej: 45200"
+                        class="w-full rounded-lg border-gray-300 bg-white font-mono text-sm font-semibold shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                    />
+                    <p
+                        v-if="form.kilometraje !== '' && form.kilometraje !== null && Number(form.kilometraje) < Number(vehiculo.kilometraje ?? 0)"
+                        class="mt-1.5 text-xs font-bold text-red-600"
+                    >
+                        ⚠️ El kilometraje actual no puede ser menor al registrado previamente ({{ Number(vehiculo.kilometraje ?? 0).toLocaleString('es-EC') }} km).
+                    </p>
+                    <p v-if="form.errors.kilometraje" class="mt-1.5 text-xs font-bold text-red-600">
+                        ⚠️ {{ form.errors.kilometraje }}
+                    </p>
+                </div>
             </div>
 
             <div>

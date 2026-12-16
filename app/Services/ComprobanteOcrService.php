@@ -17,6 +17,7 @@ class ComprobanteOcrService
     public const CAMPOS_CLAVE = [
         'fecha_comprobante',
         'nombre_pagador',
+        'beneficiario',
         'numero_comprobante',
         'monto',
     ];
@@ -92,6 +93,7 @@ class ComprobanteOcrService
     {
         $fecha = $this->normalizarFecha($crudo['fecha_comprobante'] ?? null);
         $nombrePagador = $this->limpiarTexto($crudo['nombre_pagador'] ?? null);
+        $beneficiario = $this->limpiarTexto($crudo['beneficiario'] ?? null);
         $numeroComprobante = $this->limpiarTexto($crudo['numero_comprobante'] ?? null);
         $monto = $this->normalizarMonto($crudo['monto'] ?? null);
         $banco = $this->limpiarTexto($crudo['banco_entidad'] ?? null);
@@ -99,6 +101,7 @@ class ComprobanteOcrService
         $datos = [
             'fecha_comprobante' => $fecha,
             'nombre_pagador' => $nombrePagador,
+            'beneficiario' => $beneficiario,
             'numero_comprobante' => $numeroComprobante,
             'monto' => $monto,
             'banco_entidad' => $banco,
@@ -165,6 +168,7 @@ class ComprobanteOcrService
             'datos' => [
                 'fecha_comprobante' => null,
                 'nombre_pagador' => null,
+                'beneficiario' => null,
                 'numero_comprobante' => null,
                 'monto' => null,
                 'banco_entidad' => null,
@@ -255,12 +259,14 @@ Devuelve estrictamente un objeto JSON válido con esta estructura exacta:
 {
   "fecha_comprobante": "YYYY-MM-DD o null",
   "nombre_pagador": "Nombre completo del ordenante/pagador o empresa que realiza el pago, o null",
+  "beneficiario": "Nombre completo de la persona natural o empresa beneficiaria/receptora del dinero, o null",
   "numero_comprobante": "Número de comprobante, referencia, documento o secuencial bancario, o null",
   "monto": 123.45,
   "banco_entidad": "Nombre del banco o cooperativa detectada, o null",
   "confianza": {
     "fecha_comprobante": "alta|media|baja|ilegible",
     "nombre_pagador": "alta|media|baja|ilegible",
+    "beneficiario": "alta|media|baja|ilegible",
     "numero_comprobante": "alta|media|baja|ilegible",
     "monto": "alta|media|baja|ilegible"
   },
@@ -269,6 +275,7 @@ Devuelve estrictamente un objeto JSON válido con esta estructura exacta:
 }
 
 Reglas estrictas:
+- En 'beneficiario': extrae el nombre completo de la persona natural o empresa que recibe el dinero (ej. 'Beneficiario', 'Cuenta destino / Titular', 'Acreditado a', 'Nombre receptor'). No lo confundas con el ordenante/pagador.
 - Si un campo no es claramente legible o está cortado, coloca null en su valor y "baja" o "ilegible" en su confianza.
 - Convierte fechas como 09/12/2026 o 9 dic 2026 a formato ISO YYYY-MM-DD.
 - En monto devuelve un número decimal con punto (sin símbolo $). Si es ilegible, devuelve null.

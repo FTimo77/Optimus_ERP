@@ -1,7 +1,7 @@
 <script setup>
 import Modal from '@/Components/Modal.vue';
 import axios from 'axios';
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 
 const props = defineProps({
     show: {
@@ -42,6 +42,30 @@ const datosCedula = reactive({
 const buscandoCliente = ref(false);
 const mensajeCliente = ref('');
 const tipoClienteEncontrado = ref('');
+const mostrarDetalleMultas = ref(false);
+
+const costoAdquisicionTotal = computed(() =>
+    Number(props.validacion.vehiculo_contrato?.costo_adquisicion ?? props.validacion.costo_adquisicion ?? 0),
+);
+const tieneDescuentoMultas = computed(
+    () => Boolean(props.validacion.tiene_descuento_multas) && Number(props.validacion.descuento_multas || 0) > 0,
+);
+const montoDescuentoMultas = computed(() =>
+    tieneDescuentoMultas.value ? Number(props.validacion.descuento_multas || 0) : 0,
+);
+const saldoNetoVendedor = computed(() =>
+    Math.max(0, Number((costoAdquisicionTotal.value - montoDescuentoMultas.value).toFixed(2))),
+);
+const clausulasPagoConstancia = computed(() =>
+    Array.isArray(props.validacion.clausulas_pago_constancia)
+        ? props.validacion.clausulas_pago_constancia
+        : [],
+);
+const detalleMultasAuditoria = computed(() =>
+    Array.isArray(props.validacion.detalle_multas_auditoria)
+        ? props.validacion.detalle_multas_auditoria
+        : [],
+);
 
 const buscarClientePorCedula = async () => {
     const cedulaLimpia = String(datosCedula.cedula || '').replace(/[^0-9A-Za-z]/g, '').trim();
@@ -192,12 +216,12 @@ const generarYDescargarConstancia = async () => {
 
             const enlace = document.createElement('a');
             enlace.href = res.data.contrato_url;
-            enlace.setAttribute('download', '');
+            enlace.setAttribute('download', `Constancia_de_compra_${props.validacion.placa}.docx`);
             document.body.appendChild(enlace);
             enlace.click();
             document.body.removeChild(enlace);
         } else {
-            errorConstancia.value = res.data?.message || 'No se pudo generar el contrato.';
+            errorConstancia.value = res.data?.message || 'No se pudo generar la Constancia de compra.';
         }
     } catch (error) {
         const errores = Object.values(error.response?.data?.errors || {}).flat();
@@ -214,7 +238,7 @@ const generarYDescargarConstancia = async () => {
             <div class="flex items-start justify-between gap-4 border-b border-gray-200 pb-4">
                 <div>
                     <h3 class="text-lg font-bold text-gray-900">
-                        Generar Constancia · Contrato de Compra-Venta
+                        Generar Constancia de compra
                     </h3>
                     <p class="mt-1 text-xs text-gray-600">
                         Sube la cédula del vendedor para extraer sus datos con Gemini, revísalos y genera el documento Word listo para imprimir y firmar.
@@ -303,7 +327,7 @@ const generarYDescargarConstancia = async () => {
                 <form class="space-y-4" @submit.prevent="generarYDescargarConstancia">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <p class="text-sm font-semibold text-gray-900">
-                            2. Datos del cliente vendedor para el contrato
+                            2. Datos del cliente vendedor para la Constancia de compra
                         </p>
                         <span
                             v-if="tipoClienteEncontrado"
@@ -438,7 +462,7 @@ const generarYDescargarConstancia = async () => {
 
                     <!-- Resumen del vehículo -->
                     <div v-if="validacion.vehiculo_contrato" class="rounded-md border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
-                        <p class="font-semibold text-gray-900">Datos del vehículo que se insertarán en el contrato</p>
+                        <p class="font-semibold text-gray-900">Datos del vehículo que se insertarán en la Constancia de compra</p>
                         <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
                             <span><strong>Placa:</strong> {{ validacion.vehiculo_contrato.id_vehiculo }}</span>
                             <span><strong>Marca:</strong> {{ validacion.vehiculo_contrato.marca || 'N/D' }}</span>
@@ -448,6 +472,106 @@ const generarYDescargarConstancia = async () => {
                             <span><strong>Chasis:</strong> {{ validacion.vehiculo_contrato.chasis || 'N/D' }}</span>
                             <span><strong>Motor:</strong> {{ validacion.vehiculo_contrato.motor || 'N/D' }}</span>
                             <span><strong>Valor:</strong> ${{ Number(validacion.vehiculo_contrato.costo_adquisicion || 0).toFixed(2) }}</span>
+                        </div>
+                    </div>
+
+                    <!-- Resumen automático de pagos y retención por multas -->
+                    <div
+                        v-if="clausulasPagoConstancia.length > 0 || tieneDescuentoMultas"
+                        class="rounded-md border border-gray-200 bg-white p-3 text-xs text-gray-700"
+                    >
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2">
+                            <p class="font-semibold text-gray-900">
+                                Resumen automático de pagos para la constancia
+                            </p>
+                            <span class="font-mono text-[11px] font-bold text-gray-800">
+                                Total pactado: ${{ costoAdquisicionTotal.toFixed(2) }}
+                            </span>
+                        </div>
+
+                        <div class="mt-2 space-y-2">
+                            <div
+                                v-for="(item, idx) in clausulasPagoConstancia"
+                                :key="idx"
+                                class="flex items-start justify-between gap-3 rounded-md border px-3 py-2"
+                                :class="item.tipo === 'descuento_multas'
+                                    ? 'border-amber-300 bg-amber-50/90 text-amber-950'
+                                    : 'border-gray-100 bg-gray-50 text-gray-800'"
+                            >
+                                <div class="min-w-0 flex-1">
+                                    <p class="font-semibold">
+                                        <span class="mr-1 font-mono text-[11px] uppercase">{{ item.ordinal }}.-</span>
+                                        {{ item.concepto }}
+                                    </p>
+                                    <div
+                                        v-if="item.tipo === 'pago' && (item.beneficiario || item.numero_comprobante)"
+                                        class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-600"
+                                    >
+                                        <span v-if="item.beneficiario">
+                                            <strong>Beneficiario:</strong> {{ item.beneficiario }}
+                                        </span>
+                                        <span v-if="item.numero_comprobante">
+                                            <strong>Nro. Comprobante:</strong> <span class="font-mono">{{ item.numero_comprobante }}</span>
+                                        </span>
+                                    </div>
+                                    <p
+                                        v-if="item.tipo === 'descuento_multas'"
+                                        class="mt-0.5 text-[11px] text-amber-900/90"
+                                    >
+                                        Se incluirá automáticamente como cláusula de retención en el documento Word (.docx).
+                                    </p>
+                                </div>
+                                <span
+                                    class="shrink-0 font-mono text-xs font-bold"
+                                    :class="item.tipo === 'descuento_multas' ? 'text-red-700' : 'text-gray-900'"
+                                >
+                                    {{ item.tipo === 'descuento_multas' ? '-' : '' }}${{ Number(item.monto || 0).toFixed(2) }}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div
+                            v-if="tieneDescuentoMultas"
+                            class="mt-2.5 space-y-2 border-t border-amber-200/80 pt-2.5"
+                        >
+                            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span class="font-medium text-gray-700">
+                                    Saldo líquido / neto a cancelar al vendedor:
+                                </span>
+                                <span class="font-mono text-sm font-bold text-emerald-700">
+                                    ${{ saldoNetoVendedor.toFixed(2) }}
+                                </span>
+                            </div>
+
+                            <div v-if="detalleMultasAuditoria.length > 0">
+                                <button
+                                    type="button"
+                                    class="text-[11px] font-semibold text-amber-800 underline hover:text-amber-950"
+                                    @click="mostrarDetalleMultas = !mostrarDetalleMultas"
+                                >
+                                    {{ mostrarDetalleMultas
+                                        ? 'Ocultar detalle de citaciones detectadas en auditoría'
+                                        : `Ver detalle de citaciones detectadas en auditoría (${detalleMultasAuditoria.length})` }}
+                                </button>
+                                <ul
+                                    v-if="mostrarDetalleMultas"
+                                    class="mt-1.5 max-h-32 space-y-1 overflow-y-auto rounded border border-amber-200 bg-amber-50/60 p-2 text-[11px]"
+                                >
+                                    <li
+                                        v-for="(multa, mIdx) in detalleMultasAuditoria"
+                                        :key="mIdx"
+                                        class="flex items-start justify-between gap-2 border-b border-amber-200/50 pb-1 last:border-b-0 last:pb-0"
+                                    >
+                                        <span class="text-amber-950">
+                                            <strong>{{ multa.entidad }}:</strong> {{ multa.concepto }}
+                                            <span v-if="multa.fecha" class="text-amber-800"> ({{ multa.fecha }})</span>
+                                        </span>
+                                        <span class="shrink-0 font-mono font-bold text-red-700">
+                                            ${{ Number(multa.valor || 0).toFixed(2) }}
+                                        </span>
+                                    </li>
+                                </ul>
+                            </div>
                         </div>
                     </div>
 
@@ -468,7 +592,7 @@ const generarYDescargarConstancia = async () => {
                             :disabled="generandoConstancia || !datosCedula.nombre_completo.trim() || !datosCedula.cedula.trim()"
                             class="rounded-md bg-gray-900 px-5 py-2 text-sm font-semibold text-yellow-400 hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                            {{ generandoConstancia ? 'Generando contrato...' : 'Generar y descargar contrato (.docx)' }}
+                            {{ generandoConstancia ? 'Generando Constancia de compra...' : 'Generar y descargar Constancia de compra (.docx)' }}
                         </button>
                     </div>
                 </form>

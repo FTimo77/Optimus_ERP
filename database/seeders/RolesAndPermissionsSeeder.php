@@ -84,9 +84,8 @@ class RolesAndPermissionsSeeder extends Seeder
             'gestionar compras',
         ]);
 
-        // 3. Administración (Verifica papeles tras compra aprobada, custodia carpeta física y matrículas)
-        $administracion = Role::firstOrCreate(['name' => 'Administracion']);
-        $administracion->syncPermissions([
+        // 3. Administración (Verifica papeles tras compra aprobada, custodia carpeta física y matrículas; sin acceso a Mis Ventas)
+        $permisosAdministracion = [
             'ver inventario',
             'aprobar o rechazar solicitudes de compra',
             'editar costo adquisicion',
@@ -96,7 +95,17 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver pagos y comprobantes',
             'ver costos vehiculos',
             'gestionar costos vehiculos',
-        ]);
+        ];
+        $administracion = Role::firstOrCreate(['name' => 'Administracion']);
+        $administracion->syncPermissions($permisosAdministracion);
+
+        // Si existen alias legados (Administrativo / Administración), asegurar que tampoco tengan permisos de Mis Ventas
+        Role::query()
+            ->whereIn('name', ['Administrativo', 'Administración'])
+            ->get()
+            ->each(static function (Role $rolLegado) use ($permisosAdministracion): void {
+                $rolLegado->syncPermissions($permisosAdministracion);
+            });
 
         // 3.5 Conductor (Recoge vehículos, levanta fotos/checklist inicial, alerta a Compras y entrega a Alistamiento)
         $conductor = Role::firstOrCreate(['name' => 'Conductor']);

@@ -68,6 +68,8 @@ Route::middleware(['auth'])->group(function () {
     // 1. MÓDULO DE INVENTARIO (Para consulta general)
     Route::get('/vehiculos/inventario', [InventarioVehiculoController::class, 'index'])
         ->name('vehiculos.index');
+    Route::get('/vehiculos/inventario/exportar-excel', [InventarioVehiculoController::class, 'exportarExcel'])
+        ->name('vehiculos.inventario.exportar-excel');
     Route::post('/vehiculos/{vehiculo}/multas/{multa}/pagar', [InventarioVehiculoController::class, 'pagarMulta'])
         ->name('vehiculos.multas.pagar');
     Route::get('/vehiculos/{vehiculo}/multas/{multa}/comprobante', [InventarioVehiculoController::class, 'comprobanteMulta'])
@@ -108,6 +110,19 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.matricula-actualizada.store');
     Route::get('/vehiculos/{vehiculo}/matricula-actualizada', [InventarioVehiculoController::class, 'descargarMatriculaActualizada'])
         ->name('vehiculos.matricula-actualizada.descargar');
+    Route::post('/vehiculos/{vehiculo}/consultar-propietario-postventa', [InventarioVehiculoController::class, 'consultarPropietarioPostventa'])
+        ->name('vehiculos.consultar-propietario-postventa');
+    Route::post('/vehiculos/{vehiculo}/confirmar-traspaso-propietario', [InventarioVehiculoController::class, 'confirmarTraspasoPropietario'])
+        ->name('vehiculos.confirmar-traspaso-propietario');
+    Route::patch('/vehiculos/{vehiculo}/tramites-admin/configurar', [InventarioVehiculoController::class, 'configurarTramitesAdmin'])
+        ->name('vehiculos.tramites-admin.configurar');
+    Route::post('/vehiculos/{vehiculo}/tramites-admin/saldar', [InventarioVehiculoController::class, 'saldarTramiteAdmin'])
+        ->name('vehiculos.tramites-admin.saldar');
+    Route::get('/vehiculos/{vehiculo}/tramites-admin/{tipo}/comprobante', [InventarioVehiculoController::class, 'descargarComprobanteTramiteAdmin'])
+        ->whereIn('tipo', ['matricula', 'transferencia'])
+        ->name('vehiculos.tramites-admin.comprobante');
+    Route::post('/vehiculos/{vehiculo}/confirmar-propietario-empresa', [InventarioVehiculoController::class, 'confirmarPropietarioEmpresa'])
+        ->name('vehiculos.confirmar-propietario-empresa');
 
     // 2. MÓDULO DE COMPRAS / INGRESO (Para registrar adquisiciones)
     Route::get('/vehiculos/ingreso', [VehiculoIngresoController::class, 'create'])
@@ -151,6 +166,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('validacion-documentos.tramites-opcionales.comprobante');
     Route::patch('/validacion-documentos/{validacion}/placa', [ValidacionDocumentosController::class, 'corregirPlaca'])
         ->name('validacion-documentos.placa.update');
+    Route::patch('/validacion-documentos/{validacion}/corregir-lectura-ia', [ValidacionDocumentosController::class, 'corregirLecturaMatricula'])
+        ->name('validacion-documentos.corregir-lectura-ia');
     Route::post('/validacion-documentos/{validacion}/escanear-cuv', [ValidacionDocumentosController::class, 'escanearYCompararCuv'])
         ->name('validacion-documentos.escanear.cuv');
     Route::post('/validacion-documentos/{validacion}/escanear-matricula', [ValidacionDocumentosController::class, 'escanearMatricula'])
@@ -167,6 +184,9 @@ Route::middleware(['auth'])->group(function () {
         ->name('validacion-documentos.comprobante.store');
     Route::post('/validacion-documentos/{validacion}/forma-pago', [ValidacionDocumentosController::class, 'registrarFormaPago'])
         ->name('validacion-documentos.pago.store');
+    Route::post('/validacion-documentos/{validacion}/checklist-recepcion', [ValidacionDocumentosController::class, 'guardarChecklistRecepcion'])
+        ->middleware(['role:Vendedor|Administrador'])
+        ->name('validacion-documentos.checklist-recepcion.store');
     Route::get('/validacion-documentos/{validacion}/pagos/{pago}/comprobante', [ValidacionDocumentosController::class, 'descargarComprobantePago'])
         ->name('validacion-documentos.pago.comprobante');
     Route::post('/validacion-documentos/{validacion}/pagos/abono', [ValidacionDocumentosController::class, 'registrarAbonoCuota'])
@@ -234,6 +254,8 @@ Route::middleware(['auth'])->group(function () {
             ->name('alistamiento.guardar');
         Route::post('/alistamiento/{vehiculo}/etapa1', [AlistamientoController::class, 'guardarEtapa1'])
             ->name('alistamiento.etapa1.guardar');
+        Route::post('/alistamiento/{vehiculo}/etapa2/guardar', [AlistamientoController::class, 'guardarEtapa2'])
+            ->name('alistamiento.etapa2.guardar');
         Route::post('/alistamiento/{vehiculo}/etapa2/configurar', [AlistamientoController::class, 'configurarEtapa2Servicio'])
             ->name('alistamiento.etapa2.configurar');
         Route::post('/alistamiento/{vehiculo}/etapa2/saldar', [AlistamientoController::class, 'saldarEtapa2Servicio'])
@@ -246,9 +268,18 @@ Route::middleware(['auth'])->group(function () {
             ->name('alistamiento.etapa3.combustible');
         Route::post('/alistamiento/catalogo-repuestos', [AlistamientoController::class, 'crearItemCatalogo'])
             ->name('alistamiento.catalogo-repuestos.store');
+        Route::post('/alistamiento/servicios/{solicitud}/checklist-electrico', [AlistamientoController::class, 'guardarChecklistElectricoServicio'])
+            ->name('alistamiento.servicios.checklist-electrico');
+        Route::post('/alistamiento/servicios/{solicitud}/completar', [AlistamientoController::class, 'completarServicio'])
+            ->name('alistamiento.servicios.completar');
         Route::post('/alistamiento/{vehiculo}/finalizar', [AlistamientoController::class, 'finalizar'])
             ->name('alistamiento.finalizar');
     });
+
+    Route::get('/alistamiento/servicios/{solicitud}/archivo/{tipo}', [AlistamientoController::class, 'verArchivoServicio'])
+        ->middleware(['role:Alistamiento|Jefe de Alistamiento|Administrador|Administracion|Contabilidad'])
+        ->whereIn('tipo', ['factura', 'comprobante'])
+        ->name('alistamiento.servicios.archivo.ver');
 
     Route::get('/alistamiento/etapa2/servicios/{servicio}/archivo/{tipo}', [AlistamientoController::class, 'verArchivoEtapa2'])
         ->middleware(['role:Alistamiento|Jefe de Alistamiento|Administrador|Administracion|Contabilidad'])
@@ -283,6 +314,8 @@ Route::middleware(['auth'])->group(function () {
             ->name('bodega.index');
         Route::post('/bodega/solicitudes/{solicitud}/recibir', [BodegaController::class, 'recibirSolicitud'])
             ->name('bodega.solicitudes.recibir');
+        Route::post('/bodega/recepciones-compra/{solicitud}/confirmar', [BodegaController::class, 'confirmarRecepcionCompra'])
+            ->name('bodega.recepciones-compra.confirmar');
         Route::post('/bodega/elementos', [BodegaController::class, 'storeElemento'])
             ->name('bodega.elementos.store');
         Route::post('/bodega/elementos/{elemento}/despachar', [BodegaController::class, 'despacharElemento'])
@@ -315,49 +348,55 @@ Route::middleware(['auth'])->group(function () {
             ->name('archivo.ver');
     });
 
-    // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Administrador)
-    Route::get('/mis-ventas', [MisVentasController::class, 'index'])
-        ->name('mis-ventas.index');
-    Route::post('/mis-ventas/iniciar/{vehiculo}', [MisVentasController::class, 'iniciar'])
-        ->name('mis-ventas.iniciar');
-    Route::get('/mis-ventas/{venta}', [MisVentasController::class, 'show'])
-        ->name('mis-ventas.show');
-    Route::get('/mis-ventas/{venta}/contrato-compra', [MisVentasController::class, 'descargarContratoCompra'])
-        ->name('mis-ventas.contrato-compra');
-    Route::post('/mis-ventas/{venta}/entrega-documentacion-fisica', [MisVentasController::class, 'registrarEntregaDocumentacionFisica'])
-        ->name('mis-ventas.entrega-documentacion-fisica');
-    Route::patch('/mis-ventas/{venta}/fuente-venta', [MisVentasController::class, 'actualizarFuenteVenta'])
-        ->name('mis-ventas.fuente-venta.update');
-    Route::patch('/mis-ventas/{venta}/operacion', [MisVentasController::class, 'actualizarOperacion'])
-        ->name('mis-ventas.operacion.update');
-    Route::post('/mis-ventas/{venta}/solicitar-descuento', [MisVentasController::class, 'solicitarAprobacionDescuento'])
-        ->name('mis-ventas.descuento.solicitar');
-    Route::patch('/mis-ventas/{venta}/decidir-descuento', [MisVentasController::class, 'decidirDescuento'])
-        ->name('mis-ventas.descuento.decidir');
-    Route::patch('/mis-ventas/{venta}/decidir-credito', [MisVentasController::class, 'decidirCredito'])
-        ->name('mis-ventas.credito.decidir');
-    Route::post('/mis-ventas/{venta}/credito/pagos', [MisVentasController::class, 'registrarPagoCredito'])
-        ->name('mis-ventas.credito.pagos.store');
-    Route::get('/mis-ventas/{venta}/credito/pagare', [MisVentasController::class, 'descargarPagareCredito'])
-        ->name('mis-ventas.credito.pagare');
-    Route::get('/mis-ventas/{venta}/credito/pagos/{pagoCredito}/comprobante', [MisVentasController::class, 'descargarComprobantePagoCredito'])
-        ->name('mis-ventas.credito.pagos.comprobante');
-    Route::post('/mis-ventas/{venta}/forma-pago', [MisVentasController::class, 'registrarFormaPago'])
-        ->name('mis-ventas.pago.store');
-    Route::post('/mis-ventas/{venta}/pagos/abono', [MisVentasController::class, 'registrarAbonoCuota'])
-        ->name('mis-ventas.pago.abono');
-    Route::get('/mis-ventas/{venta}/pagos/{pago}/comprobante', [MisVentasController::class, 'descargarComprobantePago'])
-        ->name('mis-ventas.pago.comprobante');
-    Route::post('/mis-ventas/{venta}/escanear-cedula', [MisVentasController::class, 'escanearCedula'])
-        ->name('mis-ventas.escanear.cedula');
-    Route::patch('/mis-ventas/{venta}/comprador', [MisVentasController::class, 'actualizarDatosComprador'])
-        ->name('mis-ventas.comprador.update');
-    Route::post('/mis-ventas/{venta}/generar-constancia', [MisVentasController::class, 'generarConstancia'])
-        ->name('mis-ventas.generar.constancia');
-    Route::get('/mis-ventas/{venta}/constancia', [MisVentasController::class, 'descargarConstancia'])
-        ->name('mis-ventas.constancia');
-    Route::get('/mis-ventas/{venta}/cedula', [MisVentasController::class, 'descargarCedula'])
-        ->name('mis-ventas.cedula');
+    // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Jefe de Patio / Administrador — bloqueado para Administración)
+    Route::middleware(['role_or_permission:Vendedor|Jefe de Patio|Administrador|vender vehiculo|reservar vehiculo'])->group(function () {
+        Route::get('/mis-ventas', [MisVentasController::class, 'index'])
+            ->name('mis-ventas.index');
+        Route::post('/mis-ventas/iniciar/{vehiculo}', [MisVentasController::class, 'iniciar'])
+            ->name('mis-ventas.iniciar');
+        Route::get('/mis-ventas/{venta}', [MisVentasController::class, 'show'])
+            ->name('mis-ventas.show');
+        Route::get('/mis-ventas/{venta}/contrato-compra', [MisVentasController::class, 'descargarContratoCompra'])
+            ->name('mis-ventas.contrato-compra');
+        Route::post('/mis-ventas/{venta}/entrega-documentacion-fisica', [MisVentasController::class, 'registrarEntregaDocumentacionFisica'])
+            ->name('mis-ventas.entrega-documentacion-fisica');
+        Route::patch('/mis-ventas/{venta}/fuente-venta', [MisVentasController::class, 'actualizarFuenteVenta'])
+            ->name('mis-ventas.fuente-venta.update');
+        Route::patch('/mis-ventas/{venta}/operacion', [MisVentasController::class, 'actualizarOperacion'])
+            ->name('mis-ventas.operacion.update');
+        Route::post('/mis-ventas/{venta}/solicitar-descuento', [MisVentasController::class, 'solicitarAprobacionDescuento'])
+            ->name('mis-ventas.descuento.solicitar');
+        Route::patch('/mis-ventas/{venta}/decidir-descuento', [MisVentasController::class, 'decidirDescuento'])
+            ->name('mis-ventas.descuento.decidir');
+        Route::patch('/mis-ventas/{venta}/decidir-credito', [MisVentasController::class, 'decidirCredito'])
+            ->name('mis-ventas.credito.decidir');
+        Route::post('/mis-ventas/{venta}/credito/pagos', [MisVentasController::class, 'registrarPagoCredito'])
+            ->name('mis-ventas.credito.pagos.store');
+        Route::get('/mis-ventas/{venta}/credito/pagare', [MisVentasController::class, 'descargarPagareCredito'])
+            ->name('mis-ventas.credito.pagare');
+        Route::get('/mis-ventas/{venta}/credito/pagos/{pagoCredito}/comprobante', [MisVentasController::class, 'descargarComprobantePagoCredito'])
+            ->name('mis-ventas.credito.pagos.comprobante');
+        Route::post('/mis-ventas/{venta}/forma-pago', [MisVentasController::class, 'registrarFormaPago'])
+            ->name('mis-ventas.pago.store');
+        Route::post('/mis-ventas/{venta}/pagos/abono', [MisVentasController::class, 'registrarAbonoCuota'])
+            ->name('mis-ventas.pago.abono');
+        Route::get('/mis-ventas/{venta}/pagos/{pago}/comprobante', [MisVentasController::class, 'descargarComprobantePago'])
+            ->name('mis-ventas.pago.comprobante');
+        Route::post('/mis-ventas/{venta}/escanear-cedula', [MisVentasController::class, 'escanearCedula'])
+            ->name('mis-ventas.escanear.cedula');
+        Route::patch('/mis-ventas/{venta}/comprador', [MisVentasController::class, 'actualizarDatosComprador'])
+            ->name('mis-ventas.comprador.update');
+        Route::post('/mis-ventas/{venta}/generar-constancia', [MisVentasController::class, 'generarConstancia'])
+            ->name('mis-ventas.generar.constancia');
+        Route::get('/mis-ventas/{venta}/constancia', [MisVentasController::class, 'descargarConstancia'])
+            ->name('mis-ventas.constancia');
+        Route::post('/mis-ventas/{venta}/generar-acta-entrega', [MisVentasController::class, 'generarActaEntrega'])
+            ->name('mis-ventas.generar.acta-entrega');
+        Route::get('/mis-ventas/{venta}/acta-entrega', [MisVentasController::class, 'descargarActaEntrega'])
+            ->name('mis-ventas.acta-entrega');
+        Route::get('/mis-ventas/{venta}/cedula', [MisVentasController::class, 'descargarCedula'])
+            ->name('mis-ventas.cedula');
+    });
 });
 
 Route::middleware('auth')->group(function () {

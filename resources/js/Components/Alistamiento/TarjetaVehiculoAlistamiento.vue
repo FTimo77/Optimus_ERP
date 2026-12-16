@@ -14,9 +14,7 @@ const esPendienteValidacion = computed(
     () => props.auto.estado_alistamiento === 'pendiente_validacion_documental',
 );
 const esListoParaRetirar = computed(
-    () =>
-        props.auto.estado_alistamiento === 'listo_para_retirar' &&
-        props.auto.categoria_ingreso !== 'particular',
+    () => props.auto.estado_alistamiento === 'listo_para_retirar',
 );
 const esPendienteRetiro = computed(
     () => props.auto.estado_alistamiento === 'pendiente_retiro',
@@ -206,7 +204,7 @@ const clicEtapa = (claveEtapa) => {
                             v-if="auto.categoria_ingreso === 'particular'"
                             class="inline-flex items-center rounded-full border border-sky-300 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-900"
                         >
-                            🏠 Particular · Ya en concesionario
+                            {{ auto.ya_en_concesionario ? '🏠 Particular · En concesionario' : '🚗 Particular' }}
                         </span>
                         <span
                             v-else-if="auto.categoria_ingreso === 'nuevos'"

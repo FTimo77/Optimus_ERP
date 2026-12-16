@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -69,6 +70,11 @@ class CustodiaDocumentosService
                     ->orderByDesc('id_custodia')
                     ->value('patio_actual_id') ?? $vehiculo->id_patio;
 
+                $observacionFinal = $observacionLimpia;
+                if ($observacionFinal === '' && $item === 'llaves' && (int) ($vehiculo->llaves_recibidas_asesor ?? 0) > 0) {
+                    $observacionFinal = sprintf('Entrega de %d llave(s) del vehículo', (int) $vehiculo->llaves_recibidas_asesor);
+                }
+
                 CustodiaDocumentoVehiculo::create([
                     'id_vehiculo' => $vehiculo->id_vehiculo,
                     'item' => $item,
@@ -77,9 +83,9 @@ class CustodiaDocumentosService
                     'usuario_recepcion_id' => $receptorFinalId,
                     'patio_destino_id' => $patioDestinoId,
                     'patio_actual_id' => $esAutosolicitud ? $patioDestinoId : $patioActualPrevio,
-                    'observacion' => $observacionLimpia === ''
+                    'observacion' => $observacionFinal === ''
                         ? ($esAutosolicitud ? 'Autosolicitud recibida directamente por el mismo usuario' : null)
-                        : $observacionLimpia,
+                        : $observacionFinal,
                     'solicitado_en' => $ahora,
                     'recibido_en' => $esAutosolicitud ? $ahora : null,
                 ]);
@@ -419,6 +425,22 @@ class CustodiaDocumentosService
             ->first();
 
         $ruta = $numero === 2 ? $documento?->ruta_contrato_2 : $documento?->ruta_contrato;
+
+        if ($numero === 1 && is_string($ruta) && trim($ruta) !== '') {
+            $validacion = ValidacionDocumento::query()
+                ->where('placa', $vehiculo->id_vehiculo)
+                ->orderByDesc('id')
+                ->first(['ruta_contrato_generado']);
+
+            $rutaTrim = trim($ruta);
+            $esConstanciaDuplicada = (is_string($documento?->ruta_constancia) && trim($documento->ruta_constancia) === $rutaTrim)
+                || (is_string($validacion?->ruta_contrato_generado) && trim($validacion->ruta_contrato_generado) === $rutaTrim);
+
+            if ($esConstanciaDuplicada) {
+                abort(404);
+            }
+        }
+
         abort_unless(
             is_string($ruta)
                 && trim($ruta) !== ''
@@ -427,10 +449,10 @@ class CustodiaDocumentosService
         );
 
         $extension = pathinfo($ruta, PATHINFO_EXTENSION);
-        $sufijo = $numero === 2 ? '-2' : '';
+        $sufijo = $numero === 2 ? '_2' : '';
         $nombreDescarga = $extension !== ''
-            ? "contrato{$sufijo}-{$vehiculo->id_vehiculo}.{$extension}"
-            : "contrato{$sufijo}-{$vehiculo->id_vehiculo}";
+            ? "Contrato{$sufijo}_{$vehiculo->id_vehiculo}.{$extension}"
+            : "Contrato{$sufijo}_{$vehiculo->id_vehiculo}";
 
         return Storage::disk(config('filesystems.default', 'r2'))->download(
             $ruta,
@@ -522,15 +544,24 @@ class CustodiaDocumentosService
             ->orderByDesc('id')
             ->first();
 
+        $rutaContratoRaw = $documento?->ruta_contrato;
+        $esContratoDuplicadoConConstancia = is_string($rutaContratoRaw)
+            && trim($rutaContratoRaw) !== ''
+            && (
+                (is_string($documento?->ruta_constancia) && trim($documento->ruta_constancia) === trim($rutaContratoRaw))
+                || (is_string($validacion?->ruta_contrato_generado) && trim($validacion->ruta_contrato_generado) === trim($rutaContratoRaw))
+            );
+        $rutaContratoLegal = $esContratoDuplicadoConConstancia ? null : $rutaContratoRaw;
+
         $mapaRutas = [
             'matricula' => $documento?->ruta_matricula ?? $validacion?->ruta_documento,
             'cuv' => $documento?->ruta_cuv ?? $validacion?->ruta_cuv,
             'revision' => $documento?->ruta_revision,
             'factura' => $documento?->ruta_factura,
-            'contrato' => $documento?->ruta_contrato ?? $validacion?->ruta_contrato_generado,
+            'contrato' => $rutaContratoLegal,
             'contrato_2' => $documento?->ruta_contrato_2,
             'cedula' => $validacion?->ruta_cedula_cliente,
-            'constancia' => $documento?->ruta_constancia,
+            'constancia' => $documento?->ruta_constancia ?? $validacion?->ruta_contrato_generado,
             'acta_entrega' => $documento?->ruta_acta_entrega,
             'impronta' => $documento?->ruta_impronta,
             'comprobante_pago' => $documento?->ruta_comprobante_pago ?? $validacion?->ruta_comprobante_pago,
@@ -558,14 +589,119 @@ class CustodiaDocumentosService
         }
 
         $extension = pathinfo($ruta, PATHINFO_EXTENSION);
-        $nombreDescarga = $extension !== ''
-            ? "{$tipo}-{$vehiculo->id_vehiculo}.{$extension}"
-            : "{$tipo}-{$vehiculo->id_vehiculo}";
+        if ($tipo === 'constancia') {
+            $nombreDescarga = $extension !== ''
+                ? "Constancia_de_compra_{$vehiculo->id_vehiculo}.{$extension}"
+                : "Constancia_de_compra_{$vehiculo->id_vehiculo}";
+        } elseif ($tipo === 'contrato' || $tipo === 'contrato_2') {
+            $sufijo = $tipo === 'contrato_2' ? '_2' : '';
+            $nombreDescarga = $extension !== ''
+                ? "Contrato{$sufijo}_{$vehiculo->id_vehiculo}.{$extension}"
+                : "Contrato{$sufijo}_{$vehiculo->id_vehiculo}";
+        } else {
+            $nombreDescarga = $extension !== ''
+                ? "{$tipo}-{$vehiculo->id_vehiculo}.{$extension}"
+                : "{$tipo}-{$vehiculo->id_vehiculo}";
+        }
 
         return Storage::disk($diskName)->download(
             $ruta,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
         );
+    }
+
+    /**
+     * Registra directamente en la tabla nativa `custodia_documentos_vehiculos` los ítems
+     * (Matrícula, RTV y Llaves con su cantidad) que el Vendedor (Asesor) marcó como recibidos
+     * en el Checklist de Recepción de vehículos Particular, dejándolos en estado `en_poder_asesor`
+     * para que aparezcan en "C. Entrega - Recepción de Documentos y Llaves por Patio" y pueda
+     * disparar la solicitud de entrega hacia Administración desde la misma tabla.
+     *
+     * @param  array<string, mixed>  $docChecklist
+     */
+    public function registrarRecepcionDesdeChecklistVendedor(
+        Vehiculo $vehiculo,
+        User $vendedor,
+        array $docChecklist,
+        ?Carbon $fecha = null,
+    ): void {
+        $momento = $fecha ?? now();
+        $obsExtra = trim((string) ($docChecklist['observacion'] ?? ''));
+        $docsLista = array_map(
+            static fn (mixed $d): string => mb_strtolower(trim((string) $d), 'UTF-8'),
+            is_array($vehiculo->documentos_recibidos_asesor) ? $vehiculo->documentos_recibidos_asesor : [],
+        );
+
+        $tieneMatricula = (bool) ($docChecklist['tiene_matricula'] ?? false)
+            || collect($docsLista)->contains(static fn (string $d): bool => str_contains($d, 'matrícula') || str_contains($d, 'matricula'));
+        $tieneRtv = (bool) ($docChecklist['tiene_rtv'] ?? false)
+            || collect($docsLista)->contains(static fn (string $d): bool => str_contains($d, 'rtv') || str_contains($d, 'revisión') || str_contains($d, 'revision'));
+
+        $cantidadLlaves = (bool) ($docChecklist['tiene_llaves'] ?? false)
+            ? max(1, (int) ($docChecklist['cantidad_llaves_recibidas'] ?? 1))
+            : max(0, (int) ($vehiculo->llaves_recibidas_asesor ?? 0));
+
+        $itemsRecibidos = [];
+        if ($tieneMatricula) {
+            $itemsRecibidos['matricula'] = 'Recibido por el asesor en Checklist de Recepción'
+                .($obsExtra !== '' ? " · {$obsExtra}" : '');
+        }
+        if ($tieneRtv) {
+            $itemsRecibidos['rtv'] = 'Recibido por el asesor en Checklist de Recepción'
+                .($obsExtra !== '' ? " · {$obsExtra}" : '');
+        }
+        if ($cantidadLlaves > 0) {
+            $itemsRecibidos['llaves'] = sprintf(
+                'Recibido por el asesor (%d llave%s)%s',
+                $cantidadLlaves,
+                $cantidadLlaves === 1 ? '' : 's',
+                $obsExtra !== '' ? " · {$obsExtra}" : '',
+            );
+        }
+
+        if ($itemsRecibidos === []) {
+            return;
+        }
+
+        $patioActualId = $vehiculo->id_patio ?? $vendedor->id_patio;
+
+        foreach ($itemsRecibidos as $claveItem => $observacion) {
+            $ultimoRegistro = CustodiaDocumentoVehiculo::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->where('item', $claveItem)
+                ->orderByDesc('id_custodia')
+                ->lockForUpdate()
+                ->first();
+
+            // No sobrescribir si ya fue enviado a recepción o ya fue recibido por Administración/Patio
+            if ($ultimoRegistro !== null && in_array($ultimoRegistro->estado, ['pendiente_recepcion', 'recibido'], true)) {
+                continue;
+            }
+
+            if ($ultimoRegistro !== null && $ultimoRegistro->estado === 'en_poder_asesor') {
+                $ultimoRegistro->update([
+                    'usuario_entrega_id' => $vendedor->id,
+                    'usuario_recepcion_id' => $vendedor->id,
+                    'patio_actual_id' => $patioActualId,
+                    'observacion' => mb_substr($observacion, 0, 500),
+                    'solicitado_en' => $momento,
+                    'recibido_en' => $momento,
+                ]);
+            } else {
+                CustodiaDocumentoVehiculo::create([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'item' => $claveItem,
+                    'estado' => 'en_poder_asesor',
+                    'usuario_entrega_id' => $vendedor->id,
+                    'usuario_recepcion_id' => $vendedor->id,
+                    'patio_destino_id' => null,
+                    'patio_actual_id' => $patioActualId,
+                    'observacion' => mb_substr($observacion, 0, 500),
+                    'solicitado_en' => $momento,
+                    'recibido_en' => $momento,
+                ]);
+            }
+        }
     }
 }

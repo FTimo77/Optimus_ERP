@@ -135,7 +135,7 @@ const emit = defineEmits(['abrir-constancia']);
                         </td>
                     </tr>
                     <tr>
-                        <td class="px-5 py-3 font-medium text-gray-900">Constancia / Contrato de compra-venta (.docx)</td>
+                        <td class="px-5 py-3 font-medium text-gray-900">Constancia de compra (.docx)</td>
                         <td class="px-5 py-3">
                             <span
                                 v-if="contratoUrlActual"
@@ -163,15 +163,16 @@ const emit = defineEmits(['abrir-constancia']);
                                     class="rounded-md bg-yellow-500 px-4 py-1.5 text-xs font-bold text-gray-900 shadow-sm hover:bg-yellow-400"
                                     @click="emit('abrir-constancia')"
                                 >
-                                    Generar Constancia
+                                    Generar Constancia de compra
                                 </button>
                             </div>
                             <div v-else-if="contratoUrlActual" class="flex flex-wrap items-center gap-3">
                                 <a
                                     :href="contratoUrlActual"
+                                    :download="`Constancia_de_compra_${validacion.placa}.docx`"
                                     class="text-xs font-semibold text-blue-700 hover:text-blue-900"
                                 >
-                                    Descargar contrato (.docx)
+                                    Descargar Constancia de compra (.docx)
                                 </a>
                                 <button
                                     type="button"

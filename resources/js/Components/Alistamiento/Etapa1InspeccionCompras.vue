@@ -547,6 +547,37 @@ const ordenesResumen = computed(() => {
     return lista;
 });
 
+const CATEGORIAS_SERVICIO_ETAPA1 = ['Fluidos', 'Placa', 'Tapicería', 'Volante', 'Plásticos'];
+
+const esOrdenDeServicio = (categoria) => CATEGORIAS_SERVICIO_ETAPA1.includes(categoria);
+
+const cantidadServiciosMarcados = computed(() =>
+    ordenesResumen.value.filter((ord) => esOrdenDeServicio(ord.categoria)).length,
+);
+
+const cantidadComprasMarcadas = computed(() =>
+    ordenesResumen.value.filter((ord) => !esOrdenDeServicio(ord.categoria)).length,
+);
+
+const textoBotonGuardarEtapa1 = computed(() => {
+    if (etapa1Form.processing) {
+        return 'Guardando...';
+    }
+    const srv = cantidadServiciosMarcados.value;
+    const comp = cantidadComprasMarcadas.value;
+
+    if (srv > 0 && comp > 0) {
+        return `Guardar y enviar a servicios y compras (${srv + comp})`;
+    }
+    if (srv > 0) {
+        return 'Guardar y enviar a servicios';
+    }
+    if (comp > 0) {
+        return 'Guardar y enviar a compras';
+    }
+    return 'Guardar Etapa 1';
+});
+
 const faltaEstadoLlanta = computed(() =>
     etapa1Form.inspeccion.repuestos.some(
         (r) => r.requiere_estado_llanta && !r.estado_llanta,
@@ -1215,7 +1246,7 @@ const guardarEtapa1 = () => {
                 <div class="flex items-center justify-between border-b border-gray-200 pb-2.5">
                     <div>
                         <h5 class="text-xs font-extrabold uppercase tracking-wide text-gray-900">
-                            🛒 Resumen para Compras
+                            📋 Resumen de Requerimientos
                         </h5>
                         <p v-if="vehiculo.etapa1_guardada_en" class="text-[10px] text-emerald-700">
                             ✓ Último guardado: {{ vehiculo.etapa1_guardada_en }}
@@ -1230,18 +1261,25 @@ const guardarEtapa1 = () => {
                 </div>
 
                 <div v-if="ordenesResumen.length === 0" class="py-6 text-center text-xs text-gray-500">
-                    ✓ Sin novedades marcadas. Si guardas así, no se generarán pedidos adicionales en Compras.
+                    ✓ Sin novedades marcadas. Si guardas así, no se generarán pedidos de servicios ni compras.
                 </div>
 
                 <ul v-else class="max-h-72 space-y-2 overflow-y-auto pr-1 text-xs">
                     <li
                         v-for="(ord, i) in ordenesResumen"
                         :key="i"
-                        class="rounded-lg border border-amber-200 bg-white p-2.5 shadow-2xs"
+                        class="rounded-lg border bg-white p-2.5 shadow-2xs"
+                        :class="esOrdenDeServicio(ord.categoria) ? 'border-indigo-200' : 'border-amber-200'"
                     >
                         <div class="flex items-center justify-between gap-1">
                             <span class="rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-bold text-yellow-400">
                                 {{ ord.categoria }}
+                            </span>
+                            <span
+                                class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                :class="esOrdenDeServicio(ord.categoria) ? 'bg-indigo-100 text-indigo-800' : 'bg-amber-100 text-amber-900'"
+                            >
+                                {{ esOrdenDeServicio(ord.categoria) ? '→ Servicios' : '→ Compras' }}
                             </span>
                         </div>
                         <p class="mt-1 font-bold text-gray-900">{{ ord.titulo }}</p>
@@ -1259,13 +1297,7 @@ const guardarEtapa1 = () => {
                     class="w-full rounded-lg bg-gray-900 px-4 py-2.5 text-xs font-extrabold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
                     @click="guardarEtapa1"
                 >
-                    {{
-                        etapa1Form.processing
-                            ? 'Enviando a Compras...'
-                            : ordenesResumen.length > 0
-                              ? `🛒 Guardar Etapa 1 y Enviar (${ordenesResumen.length}) a Compras`
-                              : '💾 Guardar Etapa 1 (Sin requerimientos)'
-                    }}
+                    {{ textoBotonGuardarEtapa1 }}
                 </button>
 
                 <button

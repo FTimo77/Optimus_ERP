@@ -37,6 +37,9 @@ const puedeAprobarORechazar = computed(() => {
 });
 
 const esEmpresa = computed(() => props.validacion.categoria_ingreso === 'empresa');
+const esParticular = computed(
+    () => String(props.validacion.categoria_ingreso || 'particular').trim().toLowerCase() === 'particular',
+);
 const tieneDiscrepanciaPlaca = computed(
     () => esEmpresa.value && Boolean(props.validacion.placa_discrepancia?.hay_discrepancia),
 );
@@ -61,9 +64,34 @@ const form = useForm({
 const archivoCuv = ref(null);
 const escaneandoCuv = ref(false);
 const errorCuv = ref('');
+const cuvIaError = ref(
+    props.validacion.resumen_auditoria?.cuv?.ia_disponible === false
+        ? (props.validacion.resumen_auditoria?.cuv?.mensaje_ia || 'El archivo del CUV se guardó correctamente, pero el escáner automático con IA no está disponible en este momento.')
+        : '',
+);
 const erroresValidacionCuv = ref([]);
 const resultadoCuv = ref(props.validacion.resumen_auditoria?.cuv || null);
+const cuvSubido = ref(Boolean(props.validacion.cuv_url));
 const errorTipoContratoLocal = ref('');
+
+watch(
+    () => props.validacion.cuv_url,
+    (nuevaUrl) => {
+        if (nuevaUrl) {
+            cuvSubido.value = true;
+        }
+    },
+);
+
+const tieneCuvSubido = computed(() => Boolean(cuvSubido.value || props.validacion.cuv_url || resultadoCuv.value?.cuv_url));
+const faltaCuvObligatorio = computed(() => esParticular.value && !tieneCuvSubido.value);
+
+const irABloqueCuv = () => {
+    const el = document.getElementById('bloque-cuv-ia');
+    if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+};
 
 const puedeReenviar = computed(() => form.comentario_reenvio.trim().length > 0);
 
@@ -75,8 +103,9 @@ const seleccionarCuv = (event) => {
     erroresValidacionCuv.value = [];
 };
 
-const escanearYCompararCuv = async () => {
-    if (!archivoCuv.value) {
+const escanearYCompararCuv = async (reintentarSinArchivo = false) => {
+    const usarArchivoGuardado = Boolean(reintentarSinArchivo) && !archivoCuv.value && tieneCuvSubido.value;
+    if (!archivoCuv.value && !usarArchivoGuardado) {
         errorCuv.value = 'Selecciona primero un archivo PDF o imagen del CUV.';
         erroresValidacionCuv.value = [];
         return;
@@ -84,10 +113,15 @@ const escanearYCompararCuv = async () => {
 
     escaneandoCuv.value = true;
     errorCuv.value = '';
+    cuvIaError.value = '';
     erroresValidacionCuv.value = [];
 
     const formData = new FormData();
-    formData.append('documento_cuv', archivoCuv.value);
+    if (archivoCuv.value) {
+        formData.append('documento_cuv', archivoCuv.value);
+    } else {
+        formData.append('reintentar_ia', '1');
+    }
 
     const mostrarError = (respuesta, mensajeAlternativo) => {
         errorCuv.value = respuesta?.message || mensajeAlternativo;
@@ -105,12 +139,20 @@ const escanearYCompararCuv = async () => {
             },
         );
 
-        if (res.data && res.data.success) {
-            resultadoCuv.value = res.data;
+        if (res.data && (res.data.success || res.data.ok)) {
             if (res.data.cuv_url) {
+                cuvSubido.value = true;
                 emit('cuv-actualizado', res.data.cuv_url);
             }
             form.documento_cuv = null;
+
+            if (res.data.ia_disponible === false) {
+                cuvIaError.value = res.data.mensaje_ia
+                    || 'El archivo del CUV se guardó correctamente, pero el escáner automático con IA no está disponible en este momento. Puedes continuar y aprobar o rechazar la solicitud revisando el archivo manualmente (o reintentar el escaneo IA más tarde).';
+            } else {
+                cuvIaError.value = '';
+                resultadoCuv.value = res.data;
+            }
         } else {
             mostrarError(res.data, 'El servidor no devolvió una respuesta válida al analizar el CUV.');
         }
@@ -122,7 +164,7 @@ const escanearYCompararCuv = async () => {
 };
 
 const decidir = (decision) => {
-    if (!puedeAprobarORechazar.value) {
+    if (!puedeAprobarORechazar.value || faltaCuvObligatorio.value) {
         return;
     }
 
@@ -219,12 +261,41 @@ watch(esBarraSticky, () => {
             <p class="mt-1 whitespace-pre-wrap">{{ validacion.comentario_revision }}</p>
         </div>
 
-        <div v-if="!esEmpresa" class="space-y-4">
-            <!-- Subida y análisis de CUV (no aplica para Empresa) -->
-            <div>
-                <label for="documento-cuv" class="block text-sm font-medium text-gray-700">
-                    Certificado Único Vehicular (CUV) (opcional)
-                </label>
+        <div v-if="!esEmpresa" id="bloque-cuv-ia" class="scroll-mt-8 space-y-4">
+            <!-- Subida y análisis de CUV (Obligatorio para Particular; opcional para Nuevos) -->
+            <div
+                class="rounded-lg border p-4"
+                :class="
+                    faltaCuvObligatorio
+                        ? 'border-amber-300 bg-amber-50/60'
+                        : tieneCuvSubido && esParticular
+                          ? 'border-emerald-200 bg-emerald-50/40'
+                          : 'border-gray-200 bg-white'
+                "
+            >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <label for="documento-cuv" class="block text-sm font-bold text-gray-800">
+                        Certificado Único Vehicular (CUV) y Comparación con IA
+                    </label>
+                    <span
+                        v-if="esParticular && !tieneCuvSubido"
+                        class="inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 text-[11px] font-extrabold text-red-800"
+                    >
+                        ⚠️ Obligatorio para Particular
+                    </span>
+                    <span
+                        v-else-if="esParticular && tieneCuvSubido"
+                        class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800"
+                    >
+                        ✓ CUV Cargado
+                    </span>
+                    <span
+                        v-else
+                        class="rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] font-semibold text-gray-600"
+                    >
+                        Opcional
+                    </span>
+                </div>
                 <div class="mt-1 flex flex-col gap-3 sm:flex-row sm:items-center">
                     <input
                         id="documento-cuv"
@@ -238,13 +309,13 @@ watch(esBarraSticky, () => {
                         type="button"
                         :disabled="escaneandoCuv || !archivoCuv"
                         class="whitespace-nowrap rounded-md bg-yellow-500 px-4 py-2 text-xs font-bold text-gray-900 shadow-sm hover:bg-yellow-400 disabled:cursor-not-allowed disabled:opacity-50"
-                        @click="escanearYCompararCuv"
+                        @click="escanearYCompararCuv(false)"
                     >
-                        {{ escaneandoCuv ? 'Analizando CUV con IA...' : 'Analizar y comparar CUV con IA' }}
+                        {{ escaneandoCuv ? 'Subiendo y analizando CUV...' : 'Subir y analizar CUV con IA' }}
                     </button>
                 </div>
                 <p class="mt-1 text-xs text-gray-500">
-                    PDF o imagen, máximo 5 MB. Puedes analizarlo con Gemini para verificar que coincida con la matrícula escaneada.
+                    PDF o imagen, máximo 10 MB. El archivo se guarda primero de forma segura; si la IA no está disponible podrás revisar manualmente y continuar.
                 </p>
                 <div
                     v-if="escaneandoCuv"
@@ -253,6 +324,23 @@ watch(esBarraSticky, () => {
                     class="mt-3 h-1.5 overflow-hidden rounded-full bg-gray-200"
                 >
                     <div class="h-full w-1/3 animate-pulse rounded-full bg-indigo-600" />
+                </div>
+                <div
+                    v-if="cuvIaError"
+                    role="status"
+                    class="mt-3 flex flex-col justify-between gap-2.5 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 sm:flex-row sm:items-center"
+                >
+                    <div class="space-y-0.5">
+                        <p class="font-bold">⚠️ {{ cuvIaError }}</p>
+                    </div>
+                    <button
+                        type="button"
+                        :disabled="escaneandoCuv"
+                        class="shrink-0 rounded-md border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 shadow-2xs transition hover:bg-amber-100 disabled:opacity-50"
+                        @click="escanearYCompararCuv(true)"
+                    >
+                        ↻ Reintentar análisis con IA
+                    </button>
                 </div>
                 <div
                     v-if="errorCuv"
@@ -315,6 +403,22 @@ watch(esBarraSticky, () => {
                             </strong>
                         </span>
                     </div>
+                </div>
+
+                <!-- DATO INFORMATIVO: LUGAR DE EMISIÓN DEL CUV (SIN ALERTA) -->
+                <div
+                    v-if="resultadoCuv.lugar_emision_cuv || resultadoCuv.datos_cuv?.lugar_emision_cuv || validacion.lugar_emision_cuv"
+                    class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700"
+                >
+                    <span class="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                        📍 Lugar de emisión del CUV:
+                        <strong class="font-bold text-slate-950">
+                            {{ resultadoCuv.lugar_emision_cuv || resultadoCuv.datos_cuv?.lugar_emision_cuv || validacion.lugar_emision_cuv }}
+                        </strong>
+                    </span>
+                    <span class="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                        Dato informativo
+                    </span>
                 </div>
 
                 <!-- TARJETAS DE ALERTAS LEGALES Y DE DOMINIO DEL CUV -->
@@ -566,6 +670,23 @@ watch(esBarraSticky, () => {
             </div>
 
             <div
+                v-if="faltaCuvObligatorio"
+                class="flex flex-col justify-between gap-2 rounded-md border border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 sm:flex-row sm:items-center"
+                role="alert"
+            >
+                <p class="font-semibold">
+                    ⚠️ Documento obligatorio pendiente: Para solicitudes de categoría <strong>Particular</strong> debes subir y verificar el <strong>CUV</strong> antes de poder aprobar o rechazar el vehículo.
+                </p>
+                <button
+                    type="button"
+                    class="w-fit shrink-0 rounded-md bg-amber-600 px-3 py-1 text-[11px] font-bold text-white shadow-2xs hover:bg-amber-700"
+                    @click="irABloqueCuv"
+                >
+                    Ir a subir CUV ↑
+                </button>
+            </div>
+
+            <div
                 v-if="tieneDiscrepanciaPlaca"
                 class="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
                 role="alert"
@@ -592,7 +713,7 @@ watch(esBarraSticky, () => {
                 <div class="flex shrink-0 flex-col gap-2 sm:flex-row">
                     <button
                         type="button"
-                        :disabled="form.processing || !form.id_tipo_contrato || tieneDiscrepanciaPlaca"
+                        :disabled="form.processing || !form.id_tipo_contrato || tieneDiscrepanciaPlaca || faltaCuvObligatorio"
                         class="rounded-md bg-green-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('aprobada')"
                     >
@@ -600,7 +721,7 @@ watch(esBarraSticky, () => {
                     </button>
                     <button
                         type="button"
-                        :disabled="form.processing || !form.id_tipo_contrato"
+                        :disabled="form.processing || !form.id_tipo_contrato || faltaCuvObligatorio"
                         class="rounded-md bg-red-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('rechazada')"
                     >

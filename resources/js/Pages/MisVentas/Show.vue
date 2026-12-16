@@ -39,7 +39,14 @@ const fechaTexto = (fecha) => (
 
 const cedulaUrlActual = ref(props.venta.cedula_url || null);
 const constanciaUrlActual = ref(props.venta.constancia_url || null);
+const actaEntregaUrlActual = ref(props.venta.acta_entrega_url || null);
 const pagareUrlActual = ref(props.venta.credito?.pagare_url || null);
+const formActa = reactive({
+    detalles_negociacion: props.venta.detalles_negociacion || '',
+});
+const generandoActa = ref(false);
+const errorActa = ref('');
+const mensajeActa = ref('');
 const mostrarModalFaltantes = ref(false);
 const modoModalFaltantes = ref('constancia'); // 'pagare' | 'constancia' | 'editar'
 const mostrarTodosLosCamposModal = ref(false);
@@ -56,6 +63,86 @@ watch(
         }
     },
 );
+
+watch(
+    () => props.venta.acta_entrega_url,
+    (nuevaUrl) => {
+        if (nuevaUrl) {
+            actaEntregaUrlActual.value = nuevaUrl;
+        }
+    },
+);
+
+watch(
+    () => props.venta.detalles_negociacion,
+    (nuevoTexto) => {
+        if (typeof nuevoTexto === 'string' && !generandoActa.value) {
+            formActa.detalles_negociacion = nuevoTexto;
+        }
+    },
+);
+
+const generarYDescargarActaEntrega = async () => {
+    if (generandoActa.value) {
+        return;
+    }
+
+    generandoActa.value = true;
+    errorActa.value = '';
+    mensajeActa.value = '';
+
+    try {
+        const res = await axios.post(
+            route('mis-ventas.generar.acta-entrega', props.venta.id_venta),
+            {
+                detalles_negociacion: formActa.detalles_negociacion,
+            },
+            {
+                responseType: 'blob',
+            },
+        );
+
+        const contentDisposition = res.headers?.['content-disposition'] || '';
+        const matchFilename = contentDisposition.match(/filename\*?=(?:UTF-8'')?"?([^";\n]+)"?/i);
+        const headerFilename = res.headers?.['x-acta-entrega-filename'];
+        const nombreArchivo = headerFilename
+            || (matchFilename ? decodeURIComponent(matchFilename[1]) : `Acta_de_Entrega_${props.venta.placa}.docx`);
+
+        const blob = new Blob([res.data], {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        });
+        const blobUrl = window.URL.createObjectURL(blob);
+        const enlace = document.createElement('a');
+        enlace.href = blobUrl;
+        enlace.download = nombreArchivo;
+        document.body.appendChild(enlace);
+        enlace.click();
+        enlace.remove();
+        window.URL.revokeObjectURL(blobUrl);
+
+        actaEntregaUrlActual.value = res.headers?.['x-acta-entrega-url']
+            || route('mis-ventas.acta-entrega', props.venta.id_venta);
+        mensajeActa.value = 'Acta de Entrega generada y descargada correctamente con los detalles de la negociación.';
+    } catch (error) {
+        let mensajeError = 'No se pudo generar el Acta de Entrega.';
+        if (error.response?.data instanceof Blob) {
+            try {
+                const texto = await error.response.data.text();
+                const parsed = JSON.parse(texto);
+                const errores = Object.values(parsed?.errors || {}).flat();
+                mensajeError = errores[0] || parsed?.message || mensajeError;
+            } catch {
+                // Mantener mensaje por defecto si el blob no es JSON
+            }
+        } else {
+            const errores = Object.values(error.response?.data?.errors || {}).flat();
+            mensajeError = errores[0] || error.response?.data?.message || mensajeError;
+        }
+        errorActa.value = mensajeError;
+    } finally {
+        generandoActa.value = false;
+    }
+};
 
 // 0. Formulario de Fuente de Venta (Origen comercial)
 const fuenteVentaForm = useForm({
@@ -3022,6 +3109,100 @@ const estadoClases = (estado) => ({
                                         : constanciaUrlActual
                                             ? 'Regenerar Constancia (.docx)'
                                             : 'Generar Constancia (.docx)'
+                                }}
+                            </button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ACTA DE ENTREGA / RECEPCIÓN DINÁMICA DEL VEHÍCULO (.docx) -->
+                <section class="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+                    <div class="flex flex-col justify-between gap-3 border-b border-gray-200 bg-gray-900 px-5 py-4 text-white sm:flex-row sm:items-center">
+                        <div>
+                            <h3 class="text-sm font-bold uppercase tracking-wide text-yellow-400">
+                                Acta de Entrega y Recepción del Vehículo (.docx)
+                            </h3>
+                            <p class="mt-0.5 text-xs text-gray-300">
+                                Genera el acta dinámica con los datos del vehículo, documentación/llaves de inventario, herramientas y los acuerdos particulares de la negociación.
+                            </p>
+                        </div>
+                        <span
+                            v-if="actaEntregaUrlActual"
+                            class="w-fit rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-300"
+                        >
+                            ✓ Acta generada
+                        </span>
+                        <span
+                            v-else
+                            class="w-fit rounded-full bg-amber-500/20 px-3 py-1 text-xs font-bold text-amber-200"
+                        >
+                            Lista para emitir
+                        </span>
+                    </div>
+
+                    <div class="space-y-4 p-5">
+                        <div>
+                            <div class="flex items-center justify-between gap-2">
+                                <label
+                                    for="detalles_negociacion_acta"
+                                    class="block text-xs font-bold text-gray-800"
+                                >
+                                    Detalles y Acuerdos de la Negociación (Se incluirá al final del Acta de Entrega)
+                                </label>
+                                <span class="text-[11px] font-medium text-gray-500">
+                                    {{ formActa.detalles_negociacion.length }} / 3000
+                                </span>
+                            </div>
+                            <textarea
+                                id="detalles_negociacion_acta"
+                                v-model="formActa.detalles_negociacion"
+                                rows="4"
+                                maxlength="3000"
+                                placeholder="Ej: El vehículo se entrega con cambio de aceite recién realizado, garantía de 30 días en caja y motor, dos juegos de llaves originales y tapetes nuevos según acuerdo comercial..."
+                                class="mt-1.5 block w-full rounded-md border-gray-300 text-xs text-gray-900 shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                            />
+                            <p class="mt-1 text-[11px] text-gray-500">
+                                Este texto se guarda en la venta y se imprime automáticamente en la sección <strong>5. Detalles y Observaciones de la Negociación</strong> justo antes de las firmas. Si lo dejas vacío, se incluirá la leyenda estándar de entrega conforme inventario.
+                            </p>
+                        </div>
+
+                        <p
+                            v-if="mensajeActa"
+                            class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800"
+                        >
+                            ✓ {{ mensajeActa }}
+                        </p>
+
+                        <p
+                            v-if="errorActa"
+                            role="alert"
+                            class="rounded-md border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700"
+                        >
+                            {{ errorActa }}
+                        </p>
+
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-4">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <a
+                                    v-if="actaEntregaUrlActual"
+                                    :href="actaEntregaUrlActual"
+                                    class="inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-800 shadow-xs hover:bg-gray-50"
+                                >
+                                    📄 Descargar última Acta generada (.docx)
+                                </a>
+                            </div>
+                            <button
+                                type="button"
+                                :disabled="generandoActa"
+                                class="rounded-md bg-gray-900 px-5 py-2.5 text-sm font-bold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40"
+                                @click="generarYDescargarActaEntrega"
+                            >
+                                {{
+                                    generandoActa
+                                        ? 'Generando Acta de Entrega...'
+                                        : actaEntregaUrlActual
+                                            ? '↻ Actualizar y Re-descargar Acta de Entrega'
+                                            : '📄 Generar y Descargar Acta de Entrega (.docx)'
                                 }}
                             </button>
                         </div>

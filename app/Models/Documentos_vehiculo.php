@@ -23,9 +23,12 @@ class Documentos_vehiculo extends Model
         'ruta_constancia',
         'ruta_acta_entrega',
         'ruta_factura',
+        'generacion_actas',
         'firma_nosotros',
         'firma_proveedor',
         'contrato_en_oficina',
+        'contrato_posesion_at',
+        'contrato_posesion_user_id',
         'observacion_firmas',
         'firmas_actualizado_por',
         'firmas_actualizado_en',
@@ -47,9 +50,11 @@ class Documentos_vehiculo extends Model
     protected function casts(): array
     {
         return [
+            'generacion_actas' => 'boolean',
             'firma_nosotros' => 'boolean',
             'firma_proveedor' => 'boolean',
             'contrato_en_oficina' => 'boolean',
+            'contrato_posesion_at' => 'datetime',
             'firmas_actualizado_en' => 'datetime',
             'requiere_transferencia_dominio' => 'boolean',
             'transferencia_dominio_saldada' => 'boolean',
@@ -75,5 +80,10 @@ class Documentos_vehiculo extends Model
     public function firmasActualizador(): BelongsTo
     {
         return $this->belongsTo(User::class, 'firmas_actualizado_por');
+    }
+
+    public function usuarioPosesionContrato(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'contrato_posesion_user_id');
     }
 }

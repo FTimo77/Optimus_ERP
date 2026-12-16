@@ -10,10 +10,13 @@ use App\Models\CatalogoRepuestoAlistamiento;
 use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\Patio;
+use App\Models\Proveedor;
+use App\Models\ProveedorAlistamiento;
 use App\Models\ProveedorLavanderia;
 use App\Models\ProveedorLimpiezaInteriores;
 use App\Models\ProveedorPintura;
 use App\Models\ProveedorPulido;
+use App\Models\RegistroPago;
 use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_movimiento;
 use App\Models\User;
@@ -23,17 +26,21 @@ use App\Services\Alistamiento\AlistamientoEtapa2Service;
 use App\Services\Alistamiento\AlistamientoEtapa3Service;
 use App\Services\Alistamiento\AlistamientoProgresoService;
 use App\Services\Alistamiento\TarifarioAlistamientoService;
+use App\Services\Costos\CostoVehiculoService;
 use App\Services\NotificacionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
@@ -61,7 +68,14 @@ class AlistamientoController extends Controller
                 'vehiculo.imagenPrincipal:id_imagen_vehiculo,id_vehiculo,ruta_imagen,es_principal',
             ])
             ->withCount([
-                'solicitudesCompra as alertas_compras_activas_count' => static fn ($q) => $q->whereIn('estado', ['pendiente', 'en_gestion']),
+                'solicitudesCompra as alertas_compras_activas_count' => static fn ($q) => $q
+                    ->whereIn('estado', ['pendiente', 'en_gestion']),
+                'solicitudesCompra as compras_repuestos_activas_count' => static fn ($q) => $q
+                    ->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA)
+                    ->whereIn('estado', ['pendiente', 'en_gestion']),
+                'solicitudesCompra as servicios_externos_pendientes_count' => static fn ($q) => $q
+                    ->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_SERVICIO)
+                    ->whereIn('estado', ['pendiente', 'en_gestion']),
                 'solicitudesCompra as compras_total_count',
                 'solicitudesCompra as compras_saldadas_count' => static fn ($q) => $q->where('estado', 'comprado'),
             ])
@@ -225,6 +239,7 @@ class AlistamientoController extends Controller
                 'placa' => $placa,
                 'en_validacion_documental' => $vehiculo === null,
                 'categoria_ingreso' => $categoriaIngresoItem,
+                'ya_en_concesionario' => (bool) ($orden->ya_en_concesionario || $vehiculo?->ya_en_concesionario),
                 'marca' => $marcaNombre,
                 'id_clase' => $vehiculo?->id_clase !== null
                     ? (int) $vehiculo->id_clase
@@ -527,6 +542,7 @@ class AlistamientoController extends Controller
             'proveedoresPulido' => $proveedoresPulido,
             'proveedoresLimpiezaInteriores' => $proveedoresLimpiezaInteriores,
             'proveedoresEtapa1' => TarifarioAlistamientoService::obtenerProveedoresEtapa1ConTarifas(),
+            ...$this->obtenerDatosServiciosExternos(),
             'resumen' => [
                 'total' => $listado->count(),
                 'pendientes_validacion' => $listado->where('estado_alistamiento', 'pendiente_validacion_documental')->count(),
@@ -551,25 +567,80 @@ class AlistamientoController extends Controller
             ?? 'particular'
         )));
 
-        abort_if(
-            $categoria === 'particular',
-            409,
-            'Los vehículos de categoría Particular ya se encuentran en instalaciones y no requieren asignación de Conductor.',
-        );
-
         abort_unless(
             $alistamiento->estado === 'listo_para_retirar',
             409,
             'Esta unidad aún está pendiente de validación documental y confirmación manual de Listo para Retirar.',
         );
 
+        $esParticular = $categoria === 'particular';
+        $yaEnConcesionario = $esParticular && $request->boolean('ya_en_concesionario');
+
         $validated = $request->validate([
-            'conductor_user_id' => ['required', 'integer', 'exists:users,id'],
+            'ya_en_concesionario' => ['nullable', 'boolean'],
+            'conductor_user_id' => [$yaEnConcesionario ? 'nullable' : 'required', 'integer', 'exists:users,id'],
             'prioridad' => ['nullable', 'string', 'in:alta,media,baja'],
         ], [
             'conductor_user_id.required' => 'Debes seleccionar un Conductor para asignar el retiro.',
             'prioridad.in' => 'La prioridad debe ser Alta, Media o Baja.',
         ]);
+
+        $placa = $alistamiento->id_vehiculo ?? $alistamiento->placa_referencia ?? "#{$alistamiento->id_alistamiento}";
+
+        if ($yaEnConcesionario) {
+            $usuarioActual = $request->user();
+            $ahora = now();
+
+            DB::transaction(function () use ($alistamiento, $usuarioActual, $ahora): void {
+                $ordenBloqueada = AlistamientoVehiculo::query()
+                    ->with(['validacionDocumento', 'vehiculo'])
+                    ->whereKey($alistamiento->id_alistamiento)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $ordenBloqueada->update([
+                    'conductor_user_id' => null,
+                    'ya_en_concesionario' => true,
+                    'estado' => 'pendiente',
+                    'fecha_recepcion_fisica' => $ahora,
+                    'entregado_alistamiento_en' => $ahora,
+                    'fecha_inicio' => $ordenBloqueada->fecha_inicio ?? $ahora,
+                ]);
+
+                if ($ordenBloqueada->validacionDocumento !== null) {
+                    $ordenBloqueada->validacionDocumento->update([
+                        'usuario_conductor_id' => null,
+                    ]);
+                }
+
+                if ($ordenBloqueada->vehiculo !== null) {
+                    $estadoAlistamiento = EstadoVehiculo::firstOrCreate(['nombre' => 'En Alistamiento']);
+
+                    $ordenBloqueada->vehiculo->update([
+                        'ya_en_concesionario' => true,
+                        'usuario_conductor_id' => null,
+                        'id_estado' => $estadoAlistamiento->id_estado,
+                    ]);
+
+                    $tipoMovimiento = Tipo_movimiento::firstOrCreate([
+                        'nombre' => 'Recepción Directa en Alistamiento',
+                    ]);
+
+                    Movimientos_vehiculo::create([
+                        'id_vehiculo' => $ordenBloqueada->vehiculo->id_vehiculo,
+                        'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                        'id_usuario' => $usuarioActual->id,
+                        'descripcion' => 'Vehículo Particular confirmado en concesionario sin asignación de conductor; ingresa directamente a Etapa 1 de Alistamiento.',
+                        'fecha_movimiento' => $ahora,
+                    ]);
+                }
+            });
+
+            return back()->with(
+                'success',
+                "Recepción directa confirmada para {$placa}. El vehículo ingresó a Etapa 1 de Alistamiento.",
+            );
+        }
 
         $prioridad = (string) ($validated['prioridad'] ?? 'media');
         $conductor = User::query()->findOrFail((int) $validated['conductor_user_id']);
@@ -583,6 +654,7 @@ class AlistamientoController extends Controller
 
             $ordenBloqueada->update([
                 'conductor_user_id' => $conductor->id,
+                'ya_en_concesionario' => false,
                 'estado' => 'pendiente_retiro',
                 'prioridad' => $prioridad,
             ]);
@@ -595,12 +667,12 @@ class AlistamientoController extends Controller
 
             if ($ordenBloqueada->vehiculo !== null) {
                 $ordenBloqueada->vehiculo->update([
+                    'ya_en_concesionario' => false,
                     'usuario_conductor_id' => $conductor->id,
                 ]);
             }
         });
 
-        $placa = $alistamiento->id_vehiculo ?? $alistamiento->placa_referencia ?? "#{$alistamiento->id_alistamiento}";
         $etiquetaPrioridad = match ($prioridad) {
             'alta' => 'Alta',
             'baja' => 'Baja',
@@ -887,20 +959,29 @@ class AlistamientoController extends Controller
 
     public function guardar(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
+        $kilometrajePrevio = max(0, (int) ($vehiculo->kilometraje ?? 0));
+
         $validated = $request->validate([
             'checklist' => ['nullable', 'array'],
             'checklist.*' => ['boolean'],
             'id_patio' => ['nullable', 'integer', 'exists:patios,id_patio'],
+            'kilometraje' => ['nullable', 'integer', 'min:'.$kilometrajePrevio],
             'observaciones' => ['nullable', 'string', 'max:2000'],
+        ], [
+            'kilometraje.integer' => 'El kilometraje debe ser un número entero válido.',
+            'kilometraje.min' => 'El kilometraje actual no puede ser menor al registrado previamente ('.number_format($kilometrajePrevio, 0, ',', '.').' km).',
         ]);
 
         $checklistNormalizado = $this->normalizarChecklist($validated['checklist'] ?? []);
         $patioDestinoId = isset($validated['id_patio']) ? (int) $validated['id_patio'] : null;
+        $kilometraje = array_key_exists('kilometraje', $validated) && $validated['kilometraje'] !== null
+            ? (int) $validated['kilometraje']
+            : null;
         $observaciones = isset($validated['observaciones']) && trim((string) $validated['observaciones']) !== ''
             ? trim((string) $validated['observaciones'])
             : null;
 
-        DB::transaction(function () use ($request, $vehiculo, $checklistNormalizado, $patioDestinoId, $observaciones): void {
+        DB::transaction(function () use ($request, $vehiculo, $checklistNormalizado, $patioDestinoId, $kilometraje, $observaciones): void {
             $vehiculoBloqueado = Vehiculo::query()
                 ->with('estado:id_estado,nombre')
                 ->whereKey($vehiculo->id_vehiculo)
@@ -943,6 +1024,12 @@ class AlistamientoController extends Controller
                 'retiro_confirmado_en' => $alistamiento->retiro_confirmado_en ?? now(),
             ]);
             $alistamiento->save();
+
+            if ($kilometraje !== null) {
+                $vehiculoBloqueado->update([
+                    'kilometraje' => $kilometraje,
+                ]);
+            }
         });
 
         return back()->with('success', "Avance de alistamiento guardado para {$vehiculo->id_vehiculo}.");
@@ -950,19 +1037,27 @@ class AlistamientoController extends Controller
 
     public function finalizar(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
+        $kilometrajePrevio = max(0, (int) ($vehiculo->kilometraje ?? 0));
+
         $validated = $request->validate([
             'id_patio' => ['required', 'integer', 'exists:patios,id_patio'],
+            'kilometraje' => ['required', 'integer', 'min:'.$kilometrajePrevio],
             'observaciones' => ['nullable', 'string', 'max:500'],
         ], [
             'id_patio.required' => 'Debes seleccionar el patio destino antes de aprobar y enviar el vehículo a Inventario.',
+            'kilometraje.required' => 'Debes ingresar el kilometraje actual del vehículo antes de finalizar la Etapa 4.',
+            'kilometraje.integer' => 'El kilometraje debe ser un número entero válido.',
+            'kilometraje.min' => 'El kilometraje actual no puede ser menor al registrado previamente ('.number_format($kilometrajePrevio, 0, ',', '.').' km).',
         ]);
 
         $patioDestino = Patio::query()->findOrFail((int) $validated['id_patio']);
+        $kilometraje = $request->integer('kilometraje');
+        $kilometrajeFormateado = number_format($kilometraje, 0, ',', '.');
         $observaciones = isset($validated['observaciones']) && trim((string) $validated['observaciones']) !== ''
             ? trim((string) $validated['observaciones'])
             : null;
 
-        DB::transaction(function () use ($request, $vehiculo, $patioDestino, $observaciones): void {
+        DB::transaction(function () use ($request, $vehiculo, $patioDestino, $kilometraje, $kilometrajeFormateado, $observaciones): void {
             $vehiculoBloqueado = Vehiculo::query()
                 ->with('estado:id_estado,nombre')
                 ->whereKey($vehiculo->id_vehiculo)
@@ -1011,6 +1106,7 @@ class AlistamientoController extends Controller
             $vehiculoBloqueado->update([
                 'id_estado' => $estadoDisponible->id_estado,
                 'id_patio' => $patioDestino->id_patio,
+                'kilometraje' => $kilometraje,
             ]);
 
             $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Alistamiento Finalizado']);
@@ -1019,10 +1115,11 @@ class AlistamientoController extends Controller
                 'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                 'id_usuario' => $request->user()->id,
                 'descripcion' => sprintf(
-                    'Alistamiento finalizado por %s (ID: %d) · Patio asignado: %s.%s Vehículo pasado a estado Disponible en Inventario.',
+                    'Etapa 4 finalizada: vehículo asignado a patio %s con kilometraje verificado de %s km. Registrado por %s (ID: %d).%s Vehículo pasado a estado Disponible en Inventario.',
+                    $patioDestino->nombre,
+                    $kilometrajeFormateado,
                     $request->user()->name,
                     $request->user()->id,
-                    $patioDestino->nombre,
                     $observaciones ? " Nota: {$observaciones}." : '',
                 ),
                 'fecha_movimiento' => now(),
@@ -1061,9 +1158,17 @@ class AlistamientoController extends Controller
             $validated['inspeccion'],
         );
 
-        $mensaje = $resultado['ordenes_creadas'] > 0
-            ? "Etapa 1 guardada para {$vehiculo->id_vehiculo}: se enviaron {$resultado['ordenes_creadas']} solicitud(es) automáticas al módulo de Compras."
-            : "Inspección de Etapa 1 guardada para {$vehiculo->id_vehiculo} (sin nuevos requerimientos pendientes para Compras).";
+        $partesMsg = [];
+        if (($resultado['servicios_creados'] ?? 0) > 0) {
+            $partesMsg[] = "{$resultado['servicios_creados']} servicio(s) en la pestaña Servicios de Alistamiento";
+        }
+        if (($resultado['repuestos_creados'] ?? 0) > 0) {
+            $partesMsg[] = "{$resultado['repuestos_creados']} repuesto(s)/herramienta(s) en Compras";
+        }
+
+        $mensaje = $partesMsg !== []
+            ? "Etapa 1 guardada para {$vehiculo->id_vehiculo}: se registraron ".implode(' y ', $partesMsg).'.'
+            : "Inspección de Etapa 1 guardada para {$vehiculo->id_vehiculo} (sin nuevos requerimientos pendientes).";
 
         return back()->with('success', $mensaje);
     }
@@ -1109,6 +1214,27 @@ class AlistamientoController extends Controller
                 'requiere_estado_llanta' => $item->requiere_estado_llanta,
             ],
         ]);
+    }
+
+    public function guardarEtapa2(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $validated = $request->validate([
+            'servicios' => ['required', 'array'],
+            'servicios.*.requiere' => ['nullable', 'boolean'],
+            'servicios.*.descripcion_trabajo' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $resultado = AlistamientoEtapa2Service::guardarEtapa2YEnviarAServicios(
+            $request->user(),
+            $vehiculo,
+            $validated['servicios'],
+        );
+
+        $mensaje = $resultado['enviados'] > 0
+            ? "Etapa 2 guardada para {$vehiculo->id_vehiculo}: se enviaron {$resultado['enviados']} servicio(s) (".implode(', ', $resultado['nombres']).') a la pestaña Servicios de Alistamiento.'
+            : "Etapa 2 guardada para {$vehiculo->id_vehiculo} sin servicios externos pendientes.";
+
+        return back()->with('success', $mensaje);
     }
 
     public function configurarEtapa2Servicio(Request $request, Vehiculo $vehiculo): RedirectResponse
@@ -1269,6 +1395,536 @@ class AlistamientoController extends Controller
         string $tipo,
     ): StreamedResponse {
         return AlistamientoEtapa3Service::servirArchivoPrivado($request, $servicio, $tipo);
+    }
+
+    public function guardarChecklistElectricoServicio(Request $request, SolicitudCompraAlistamiento $solicitud): RedirectResponse
+    {
+        abort_unless(
+            $solicitud->categoria_solicitud === SolicitudCompraAlistamiento::CATEGORIA_SERVICIO,
+            409,
+            'Esta solicitud no corresponde a un servicio externo de Alistamiento.',
+        );
+
+        $validated = $request->validate([
+            'todo_electrico_ok' => ['required', 'boolean'],
+            'fallos_electricos' => ['nullable', 'array'],
+            'fallos_electricos.*' => ['string', 'max:100'],
+            'fallos_electricos_detalle' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $usuario = $request->user();
+        $todoOk = (bool) $validated['todo_electrico_ok'];
+        $fallos = $todoOk
+            ? []
+            : array_values(array_unique(array_filter(array_map(
+                static fn (mixed $v): string => trim((string) $v),
+                is_array($validated['fallos_electricos'] ?? null) ? $validated['fallos_electricos'] : [],
+            ))));
+        $detalle = $todoOk
+            ? ''
+            : trim((string) ($validated['fallos_electricos_detalle'] ?? ''));
+
+        $datosElectricos = [
+            'todo_electrico_ok' => $todoOk,
+            'fallos_electricos' => $fallos,
+            'fallos_electricos_detalle' => $detalle,
+        ];
+
+        $placa = $solicitud->id_vehiculo ?? $solicitud->placa_referencia ?? "SRV-{$solicitud->id}";
+        $ahora = now();
+
+        DB::transaction(function () use ($solicitud, $usuario, $datosElectricos, $todoOk, $fallos, $detalle, $ahora): void {
+            $solBloqueada = SolicitudCompraAlistamiento::query()
+                ->whereKey($solicitud->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $solBloqueada->update([
+                'checklist_electrico_completado' => true,
+                'checklist_electrico_datos' => $datosElectricos,
+                'checklist_electrico_at' => $ahora,
+                'checklist_electrico_user_id' => $usuario->id,
+            ]);
+
+            // Sincronizar con el checklist_sencillo del vehículo en Alistamiento
+            $orden = $solBloqueada->id_alistamiento !== null
+                ? AlistamientoVehiculo::query()->whereKey($solBloqueada->id_alistamiento)->lockForUpdate()->first()
+                : ($solBloqueada->id_vehiculo !== null
+                    ? AlistamientoVehiculo::query()->where('id_vehiculo', $solBloqueada->id_vehiculo)->latest('id_alistamiento')->lockForUpdate()->first()
+                    : null);
+
+            if ($orden !== null) {
+                $sencillo = is_array($orden->checklist_sencillo) ? $orden->checklist_sencillo : [];
+                $sencillo['todo_electrico_ok'] = $todoOk;
+                $sencillo['fallos_electricos'] = $fallos;
+                $sencillo['fallos_electricos_detalle'] = $detalle;
+                $orden->update(['checklist_sencillo' => $sencillo]);
+            }
+
+            if ($solBloqueada->id_vehiculo !== null) {
+                $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Verificación Eléctrica Previa a Cierre de Servicio']);
+                $resumenElec = $todoOk
+                    ? 'Sin novedades eléctricas (Todo está bien)'
+                    : 'Novedades detectadas: '.($fallos !== [] ? implode(', ', $fallos) : 'Sin ítem específico').($detalle !== '' ? " · {$detalle}" : '');
+
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $solBloqueada->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                    'id_usuario' => $usuario->id,
+                    'descripcion' => "Verificación del Sistema Eléctrico completada por {$usuario->name} para servicio #{$solBloqueada->id}: {$resumenElec}.",
+                    'fecha_movimiento' => $ahora,
+                ]);
+            }
+        });
+
+        return back()->with(
+            'success',
+            "Verificación del Sistema Eléctrico guardada para {$placa}. Ya puedes liquidar y cerrar el servicio.",
+        );
+    }
+
+    public function completarServicio(Request $request, SolicitudCompraAlistamiento $solicitud): RedirectResponse
+    {
+        abort_unless(
+            $solicitud->categoria_solicitud === SolicitudCompraAlistamiento::CATEGORIA_SERVICIO,
+            409,
+            'Esta solicitud corresponde a repuestos/herramientas y debe gestionarse desde el módulo de Compras.',
+        );
+
+        if (! (bool) $solicitud->checklist_electrico_completado) {
+            throw ValidationException::withMessages([
+                'checklist_electrico' => '⚡ Complete primero la verificación del Sistema Eléctrico para habilitar el cierre y liquidación del servicio.',
+            ]);
+        }
+
+        $validated = $request->validate([
+            'proveedor_id' => ['required_without:proveedor_alistamiento_id', 'nullable', 'integer', 'exists:proveedores,id_proveedor'],
+            'proveedor_alistamiento_id' => ['required_without:proveedor_id', 'nullable', 'integer', 'exists:proveedores_alistamiento,id'],
+            'valor_servicio' => ['required', 'numeric', 'min:0.01', 'max:999999.99'],
+            'numero_factura' => ['nullable', 'string', 'max:80'],
+            'archivo_factura' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'archivo_comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'fecha_comprobante' => ['nullable', 'date'],
+            'nombre_pagador' => ['nullable', 'string', 'max:180'],
+            'beneficiario' => ['nullable', 'string', 'max:180'],
+            'numero_comprobante' => ['nullable', 'string', 'max:100'],
+            'banco_comprobante' => ['nullable', 'string', 'max:120'],
+            'lectura_manual_forzada' => ['nullable', 'boolean'],
+            'datos_ocr_comprobante' => ['nullable', 'string', 'max:8000'],
+            'observaciones' => ['nullable', 'string', 'max:2000'],
+        ], [
+            'proveedor_id.required_without' => 'Debes seleccionar un proveedor para liquidar el servicio.',
+            'proveedor_alistamiento_id.required_without' => 'Debes seleccionar un proveedor para liquidar el servicio.',
+            'valor_servicio.required' => 'Debes ingresar el valor real del servicio.',
+            'archivo_factura.required' => 'Es obligatorio adjuntar la factura (PDF o imagen).',
+            'archivo_comprobante.required' => 'Es obligatorio adjuntar el comprobante de pago (PDF o imagen).',
+        ]);
+
+        $usuario = $request->user();
+        $placa = $solicitud->id_vehiculo ?? $solicitud->placa_referencia ?? "SRV-{$solicitud->id}";
+        $carpeta = "alistamiento/servicios/{$placa}";
+
+        $rutaFactura = $request->file('archivo_factura')->store($carpeta, 'local');
+        $rutaComprobante = $request->file('archivo_comprobante')->store($carpeta, 'local');
+
+        if (! is_string($rutaFactura) || ! is_string($rutaComprobante)) {
+            if (is_string($rutaFactura)) {
+                Storage::disk('local')->delete($rutaFactura);
+            }
+            if (is_string($rutaComprobante)) {
+                Storage::disk('local')->delete($rutaComprobante);
+            }
+            throw new RuntimeException('No se pudieron almacenar los respaldos privados del servicio.');
+        }
+
+        $valorServicio = round((float) $validated['valor_servicio'], 2);
+
+        try {
+            DB::transaction(function () use (
+                $solicitud,
+                $validated,
+                $usuario,
+                $rutaFactura,
+                $rutaComprobante,
+                $valorServicio,
+            ): void {
+                $solBloqueada = SolicitudCompraAlistamiento::query()
+                    ->whereKey($solicitud->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($solBloqueada->estado === 'comprado') {
+                    throw ValidationException::withMessages([
+                        'solicitud' => 'Este servicio ya fue liquidado y marcado como completado anteriormente.',
+                    ]);
+                }
+
+                $provAlistamiento = ! empty($validated['proveedor_alistamiento_id'])
+                    ? ProveedorAlistamiento::query()->findOrFail((int) $validated['proveedor_alistamiento_id'])
+                    : null;
+
+                if (! empty($validated['proveedor_id'])) {
+                    $proveedor = Proveedor::query()->findOrFail((int) $validated['proveedor_id']);
+                } else {
+                    $proveedor = Proveedor::query()->firstOrCreate(
+                        ['nombre' => $provAlistamiento->nombre],
+                        [
+                            'ruc' => $provAlistamiento->ruc_ci,
+                            'telefono' => $provAlistamiento->telefono,
+                            'direccion' => $provAlistamiento->direccion,
+                            'tipo' => 'Taller / Alistamiento',
+                        ],
+                    );
+                }
+
+                $numeroFactura = isset($validated['numero_factura']) && trim((string) $validated['numero_factura']) !== ''
+                    ? trim((string) $validated['numero_factura'])
+                    : null;
+                $observaciones = isset($validated['observaciones']) && trim((string) $validated['observaciones']) !== ''
+                    ? trim((string) $validated['observaciones'])
+                    : $solBloqueada->observaciones;
+
+                $datosOcr = null;
+                if (is_string($validated['datos_ocr_comprobante'] ?? null) && trim($validated['datos_ocr_comprobante']) !== '') {
+                    $dec = json_decode($validated['datos_ocr_comprobante'], true);
+                    if (is_array($dec)) {
+                        $datosOcr = $dec;
+                    }
+                }
+
+                $fechaComp = isset($validated['fecha_comprobante']) && trim((string) $validated['fecha_comprobante']) !== ''
+                    ? trim((string) $validated['fecha_comprobante'])
+                    : null;
+                $nombrePagador = isset($validated['nombre_pagador']) && trim((string) $validated['nombre_pagador']) !== ''
+                    ? trim((string) $validated['nombre_pagador'])
+                    : null;
+                $numComp = isset($validated['numero_comprobante']) && trim((string) $validated['numero_comprobante']) !== ''
+                    ? trim((string) $validated['numero_comprobante'])
+                    : null;
+                $bancoComp = isset($validated['banco_comprobante']) && trim((string) $validated['banco_comprobante']) !== ''
+                    ? trim((string) $validated['banco_comprobante'])
+                    : null;
+                $lecturaManual = (bool) ($validated['lectura_manual_forzada'] ?? false);
+                $ahora = now();
+
+                $updateSol = [
+                    'estado' => 'comprado',
+                    'proveedor_id' => $proveedor->id_proveedor,
+                    'monto_final' => $valorServicio,
+                    'numero_factura' => $numeroFactura,
+                    'ruta_factura' => $rutaFactura,
+                    'ruta_comprobante' => $rutaComprobante,
+                    'saldado_por_user_id' => $usuario->id,
+                    'fecha_saldado' => $ahora,
+                    'servicio_completado_at' => $ahora,
+                    'servicio_completado_user_id' => $usuario->id,
+                    'fecha_comprobante' => $fechaComp,
+                    'nombre_pagador' => $nombrePagador,
+                    'numero_comprobante' => $numComp,
+                    'monto_comprobante' => $valorServicio,
+                    'banco_comprobante' => $bancoComp,
+                    'lectura_manual_forzada' => $lecturaManual,
+                    'datos_ocr_comprobante' => $datosOcr,
+                    'observaciones' => $observaciones,
+                ];
+
+                if ($provAlistamiento !== null && Schema::hasColumn('solicitudes_compra_alistamiento', 'proveedor_alistamiento_id')) {
+                    $updateSol['proveedor_alistamiento_id'] = $provAlistamiento->id;
+                    $updateSol['proveedor_alistamiento_nombre'] = $provAlistamiento->nombre;
+                }
+
+                $solBloqueada->update($updateSol);
+
+                // Si el servicio provino de Etapa 2, marcar también el registro de Etapa 2 como saldado
+                if ($solBloqueada->id_vehiculo !== null
+                    && $solBloqueada->origen === 'Etapa 2'
+                    && is_string($solBloqueada->tipo_orden)
+                    && array_key_exists($solBloqueada->tipo_orden, AlistamientoPreparacionServicio::TIPOS)
+                    && Schema::hasTable('alistamiento_preparacion_servicios')) {
+                    AlistamientoPreparacionServicio::query()->updateOrCreate(
+                        [
+                            'id_vehiculo' => $solBloqueada->id_vehiculo,
+                            'tipo_servicio' => $solBloqueada->tipo_orden,
+                        ],
+                        [
+                            'orden_alistamiento_id' => $solBloqueada->id_alistamiento,
+                            'es_opcional' => true,
+                            'proveedor_nombre' => $proveedor->nombre,
+                            'monto_final' => $valorServicio,
+                            'numero_factura' => $numeroFactura,
+                            'ruta_factura' => $rutaFactura,
+                            'ruta_comprobante' => $rutaComprobante,
+                            'saldado_por_user_id' => $usuario->id,
+                            'fecha_saldado' => $ahora,
+                            'estado' => 'saldado',
+                        ],
+                    );
+                }
+
+                if (Schema::hasTable('registro_pagos')) {
+                    RegistroPago::query()->create([
+                        'modulo_origen' => 'alistamiento_servicios',
+                        'referencia_id' => $solBloqueada->id,
+                        'id_vehiculo' => $solBloqueada->id_vehiculo,
+                        'proveedor_id' => $proveedor->id_proveedor,
+                        'user_id' => $usuario->id,
+                        'fecha_comprobante' => $fechaComp,
+                        'nombre_pagador' => $nombrePagador,
+                        'numero_comprobante' => $numComp,
+                        'monto_comprobante' => $valorServicio,
+                        'banco_comprobante' => $bancoComp,
+                        'ruta_comprobante' => $rutaComprobante,
+                        'lectura_manual_forzada' => $lecturaManual,
+                        'datos_ocr_comprobante' => $datosOcr,
+                        'observaciones' => $observaciones,
+                    ]);
+                }
+
+                if ($solBloqueada->id_vehiculo !== null) {
+                    $vehiculoBloqueado = Vehiculo::query()
+                        ->with('clase:id_clase,nombre')
+                        ->whereKey($solBloqueada->id_vehiculo)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($vehiculoBloqueado !== null) {
+                        $conceptoServicio = CostoVehiculoService::conceptoDesdeSolicitudCompra(
+                            $solBloqueada,
+                            $vehiculoBloqueado,
+                        );
+
+                        CostoVehiculoService::registrarDesdeOrigenExterno(
+                            $vehiculoBloqueado,
+                            'Alistamiento - Servicios',
+                            $solBloqueada->id,
+                            [
+                                'user_id' => $usuario->id,
+                                'proveedor_id' => $proveedor->id_proveedor,
+                                'categoria' => CostoVehiculoService::categoriaDesdeSolicitudCompra($solBloqueada),
+                                'concepto' => $conceptoServicio,
+                                'monto' => $valorServicio,
+                                'fecha_pago' => $fechaComp ?? now()->format('Y-m-d'),
+                                'nombre_pagador' => $nombrePagador,
+                                'numero_comprobante' => $numComp,
+                                'numero_factura' => $numeroFactura,
+                                'banco_comprobante' => $bancoComp,
+                                'ruta_comprobante' => $rutaComprobante,
+                                'ruta_factura' => $rutaFactura,
+                                'lectura_manual_forzada' => $lecturaManual,
+                                'datos_ocr_json' => $datosOcr,
+                                'observaciones' => $observaciones,
+                            ],
+                        );
+
+                        $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Servicio Externo Alistamiento']);
+                        Movimientos_vehiculo::create([
+                            'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                            'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                            'id_usuario' => $usuario->id,
+                            'descripcion' => sprintf(
+                                'Servicio externo liquidado por %s · %s · Proveedor: %s%s · Valor: $%s (sumado a gastos acumulados del vehículo).',
+                                $usuario->name,
+                                $conceptoServicio,
+                                $proveedor->nombre,
+                                $numeroFactura ? " · Factura: {$numeroFactura}" : '',
+                                number_format($valorServicio, 2, '.', ','),
+                            ),
+                            'fecha_movimiento' => $ahora,
+                        ]);
+                    }
+                }
+            });
+        } catch (Throwable $e) {
+            Storage::disk('local')->delete([$rutaFactura, $rutaComprobante]);
+            throw $e;
+        }
+
+        return back()->with(
+            'success',
+            'Servicio externo liquidado ($'.number_format($valorServicio, 2).") para {$placa} y cargado a Pagos y Costos del vehículo.",
+        );
+    }
+
+    public function verArchivoServicio(
+        Request $request,
+        SolicitudCompraAlistamiento $solicitud,
+        string $tipo,
+    ): StreamedResponse {
+        abort_unless(in_array($tipo, ['factura', 'comprobante'], true), 404);
+
+        $ruta = $tipo === 'factura' ? $solicitud->ruta_factura : $solicitud->ruta_comprobante;
+        abort_unless(
+            is_string($ruta) && $ruta !== '' && Storage::disk('local')->exists($ruta),
+            404,
+        );
+
+        if ($request->boolean('download')) {
+            $ext = pathinfo($ruta, PATHINFO_EXTENSION) ?: 'pdf';
+            $placa = $solicitud->id_vehiculo ?? $solicitud->placa_referencia ?? $solicitud->id;
+
+            return Storage::disk('local')->download(
+                $ruta,
+                "{$tipo}-servicio-{$placa}-{$solicitud->id}.{$ext}",
+                ['X-Content-Type-Options' => 'nosniff'],
+            );
+        }
+
+        return Storage::disk('local')->response($ruta, null, [
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /**
+     * Construye el listado de servicios externos pendientes/completados para la pestaña "Servicios".
+     *
+     * @return array{
+     *     serviciosExternos: list<array<string, mixed>>,
+     *     proveedoresGenerales: Collection,
+     *     proveedoresAlistamientoCatalogo: Collection,
+     *     resumenServicios: array{pendientes: int, completados: int, total: int, monto_total: float}
+     * }
+     */
+    private function obtenerDatosServiciosExternos(): array
+    {
+        if (! Schema::hasTable('solicitudes_compra_alistamiento')
+            || ! Schema::hasColumn('solicitudes_compra_alistamiento', 'categoria_solicitud')) {
+            return [
+                'serviciosExternos' => [],
+                'proveedoresGenerales' => collect(),
+                'proveedoresAlistamientoCatalogo' => collect(),
+                'resumenServicios' => [
+                    'pendientes' => 0,
+                    'completados' => 0,
+                    'total' => 0,
+                    'monto_total' => 0.0,
+                ],
+            ];
+        }
+
+        $solicitudesServicio = SolicitudCompraAlistamiento::query()
+            ->with([
+                'vehiculo.marca:id_marca,nombre',
+                'vehiculo.clase:id_clase,nombre',
+                'vehiculo.color:id_color,nombre',
+                'vehiculo.estado:id_estado,nombre',
+                'alistamiento.validacionDocumento:id,datos_ingreso',
+                'solicitante:id,name',
+                'proveedor:id_proveedor,nombre',
+                'proveedorAlistamiento:id,rubro,nombre,modalidad_cobro',
+                'servicioCompletadoPor:id,name',
+                'checklistElectricoPor:id,name',
+                'saldadoPor:id,name',
+            ])
+            ->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_SERVICIO)
+            ->orderByRaw("CASE estado WHEN 'pendiente' THEN 1 WHEN 'en_gestion' THEN 2 WHEN 'comprado' THEN 3 ELSE 4 END")
+            ->orderByDesc('created_at')
+            ->get();
+
+        $sinVehiculo = $solicitudesServicio->filter(static fn (SolicitudCompraAlistamiento $s): bool => $s->vehiculo === null);
+        $marcasPorId = $sinVehiculo->isNotEmpty()
+            ? DB::table('marca_vehiculos')->pluck('nombre', 'id_marca')
+            : collect();
+        $coloresPorId = $sinVehiculo->isNotEmpty()
+            ? DB::table('color_vehiculos')->pluck('nombre', 'id_color')
+            : collect();
+
+        $items = $solicitudesServicio->map(function (SolicitudCompraAlistamiento $s) use ($marcasPorId, $coloresPorId): array {
+            $vehiculo = $s->vehiculo;
+            $placa = $vehiculo?->id_vehiculo ?? $s->placa_referencia ?? "SRV-{$s->id}";
+            $datosIngreso = is_array($s->alistamiento?->validacionDocumento?->datos_ingreso)
+                ? $s->alistamiento->validacionDocumento->datos_ingreso
+                : [];
+            $marca = $vehiculo?->marca?->nombre
+                ?? ($marcasPorId[$datosIngreso['id_marca'] ?? null] ?? null)
+                ?? ($datosIngreso['marca_nombre'] ?? 'Sin marca');
+            $color = $vehiculo?->color?->nombre
+                ?? ($coloresPorId[$datosIngreso['id_color'] ?? null] ?? null)
+                ?? ($datosIngreso['color_nombre'] ?? '');
+
+            $itemsFaltantes = is_array($s->items_faltantes) ? $s->items_faltantes : [];
+            $tituloServicio = trim((string) ($itemsFaltantes[0]['item'] ?? '')) ?: ($s->categoria_item ?: 'Servicio externo');
+            $detalleServicio = trim((string) ($itemsFaltantes[0]['detalle'] ?? '')) ?: trim((string) ($itemsFaltantes[0]['motivo'] ?? ''));
+
+            $completado = $s->estado === 'comprado';
+
+            return [
+                'id' => $s->id,
+                'id_vehiculo' => $vehiculo?->id_vehiculo,
+                'placa' => $placa,
+                'marca' => $marca,
+                'modelo' => $vehiculo?->modelo ?? ($datosIngreso['modelo'] ?? 'Sin modelo'),
+                'anio' => $vehiculo?->anio ?? ($datosIngreso['anio'] ?? null),
+                'color' => $color,
+                'clase_vehiculo' => $vehiculo?->clase?->nombre,
+                'estado_vehiculo' => $vehiculo?->estado?->nombre ?? 'En proceso',
+                'servicio_titulo' => $tituloServicio,
+                'servicio_detalle' => $detalleServicio,
+                'categoria_item' => $s->categoria_item ?: 'Servicio',
+                'tipo_orden' => $s->tipo_orden,
+                'origen' => $s->origen ?: 'Alistamiento - Etapa 1',
+                'solicitante_nombre' => $s->solicitante?->name ?? 'Alistamiento',
+                'proveedor_id' => $s->proveedor_id,
+                'proveedor_alistamiento_id' => $s->proveedor_alistamiento_id,
+                'proveedor_nombre' => $s->proveedor?->nombre
+                    ?? $s->proveedorAlistamiento?->nombre
+                    ?? $s->proveedor_alistamiento_nombre,
+                'cantidad_piezas' => $s->cantidad_piezas,
+                'piezas_esponja' => (int) ($s->piezas_esponja ?? 0),
+                'cantidad_placas' => $s->cantidad_placas,
+                'tipo_trabajo_placa' => $s->tipo_trabajo_placa,
+                'tipo_trabajo_placa_etiqueta' => $s->tipo_trabajo_placa
+                    ? (SolicitudCompraAlistamiento::TIPOS_TRABAJO_PLACA[$s->tipo_trabajo_placa] ?? $s->tipo_trabajo_placa)
+                    : null,
+                'modalidad_cobro' => $s->modalidad_cobro,
+                'monto_estimado' => $s->monto_estimado !== null ? (float) $s->monto_estimado : null,
+                'valor_servicio' => $s->monto_final !== null ? (float) $s->monto_final : null,
+                'numero_factura' => $s->numero_factura,
+                'factura_url' => $s->ruta_factura ? route('alistamiento.servicios.archivo.ver', [$s->id, 'factura']) : null,
+                'comprobante_url' => $s->ruta_comprobante ? route('alistamiento.servicios.archivo.ver', [$s->id, 'comprobante']) : null,
+                'completado' => $completado,
+                'estado' => $completado ? 'completado' : 'pendiente',
+                'completado_por' => $s->servicioCompletadoPor?->name ?? $s->saldadoPor?->name,
+                'completado_at' => ($s->servicio_completado_at ?? $s->fecha_saldado)?->format('d/m/Y H:i'),
+                'checklist_electrico_completado' => (bool) $s->checklist_electrico_completado,
+                'checklist_electrico_datos' => is_array($s->checklist_electrico_datos) ? $s->checklist_electrico_datos : null,
+                'checklist_electrico_at' => $s->checklist_electrico_at?->format('d/m/Y H:i'),
+                'checklist_electrico_por' => $s->checklistElectricoPor?->name,
+                'observaciones' => $s->observaciones ?? '',
+                'fecha_solicitud' => $s->created_at?->format('d/m/Y H:i'),
+            ];
+        })->values();
+
+        $proveedoresAlistamientoCatalogo = Schema::hasTable('proveedores_alistamiento')
+            ? ProveedorAlistamiento::query()
+                ->where('activo', true)
+                ->orderBy('rubro')
+                ->orderBy('nombre')
+                ->get(['id', 'rubro', 'nombre', 'modalidad_cobro', 'tarifa_base'])
+                ->map(static fn (ProveedorAlistamiento $p): array => [
+                    'id' => $p->id,
+                    'rubro' => $p->rubro,
+                    'rubro_etiqueta' => ProveedorAlistamiento::RUBROS_ETAPA1[$p->rubro] ?? ucfirst($p->rubro),
+                    'nombre' => $p->nombre,
+                    'modalidad_cobro' => $p->modalidad_cobro,
+                    'tarifa_base' => $p->tarifa_base !== null ? (float) $p->tarifa_base : null,
+                ])
+                ->values()
+            : collect();
+
+        $pendientesCount = $items->where('completado', false)->count();
+        $completadosCount = $items->where('completado', true)->count();
+
+        return [
+            'serviciosExternos' => $items->all(),
+            'proveedoresGenerales' => Proveedor::query()->orderBy('nombre')->get(['id_proveedor', 'nombre', 'tipo']),
+            'proveedoresAlistamientoCatalogo' => $proveedoresAlistamientoCatalogo,
+            'resumenServicios' => [
+                'pendientes' => $pendientesCount,
+                'completados' => $completadosCount,
+                'total' => $items->count(),
+                'monto_total' => round((float) $items->where('completado', true)->sum('valor_servicio'), 2),
+            ],
+        ];
     }
 
     /**

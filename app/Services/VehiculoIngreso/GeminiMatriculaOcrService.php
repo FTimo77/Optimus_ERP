@@ -46,8 +46,15 @@ class GeminiMatriculaOcrService
         }
 
         $prompt = 'Analiza este documento de matrícula vehicular de Ecuador. Extrae solo los datos que sean visibles; no inventes ni deduzcas valores. '
+            .'FORMATO ESTRICTO DE PLACA ECUATORIANA: La placa consta de 3 LETRAS iniciales (posiciones 1, 2 y 3) seguidas de 3 o 4 NÚMEROS (posiciones 4 en adelante). '
+            .'Si detectas una forma circular en cualquiera de las 3 primeras posiciones, SIEMPRE es la letra "O" (nunca el número "0"). '
+            .'Si detectas una forma circular a partir de la 4.ª posición en adelante, SIEMPRE es el número "0" (nunca la letra "O"). '
             .'Devuelve únicamente un objeto JSON con estas claves exactas: '
-            .'{"placa": "", "chasis": "", "motor": "", "cilindraje": "", "marca": "", "modelo": "", "anio": "", "anio_expedicion": "", "fecha_emision": "", "fecha_caduca": "", "color": "", "clase": "", "pais": "", "tipo_vehiculo": "", "servicio": "", "propietario": "", "cedula_propietario": ""}. '
+            .'{"placa": "", "lugar_matricula": "", "chasis": "", "motor": "", "cilindraje": "", "marca": "", "modelo": "", "anio": "", "anio_expedicion": "", "fecha_emision": "", "fecha_caduca": "", "color": "", "clase": "", "pais": "", "tipo_vehiculo": "", "servicio": "", "propietario": "", "cedula_propietario": ""}. '
+            .'REGLA PARA "lugar_matricula" (LUGAR DE EXPEDICIÓN / MATRICULACIÓN): '
+            .'1. Revisa primero el ENCABEZADO SUPERIOR de la matrícula (junto al logo de la Agencia Nacional de Tránsito y el escudo cantonal, debajo de "REPÚBLICA DEL ECUADOR" / "GOBIERNO AUTÓNOMO DESCENTRALIZADO"). Ahí aparece el nombre de la entidad emisora, por ejemplo: "MUNICIPALIDAD DE AMBATO", "GAD MUNICIPAL DE ...", "ALCALDÍA DE ...", "AMT QUITO", "ATM GUAYAQUIL", etc. (Nota: ignora cualquier número de folio o código numérico impreso encima de esas letras). '
+            .'2. Si el documento también incluye la tabla ".:Historia de Cambios:.", verifica la fila más reciente cuyo TIPO sea "MATRICULACION ANUAL PARA VEHICULOS" en la columna "INSTITUCIÓN" (ej. "DTM-DIRECCIÓN DE TRÁNSITO TRANSPORTE Y MOVILIDAD DE AMBATO"). '
+            .'3. Extrae únicamente el nombre limpio del cantón o ciudad en MAYÚSCULAS (ej. "AMBATO", "QUITO", "GUAYAQUIL", "CUENCA", "LATACUNGA", "RIOBAMBA"). '
             .'En "anio" indica únicamente el año de fabricación/modelo y en "anio_expedicion" el año de emisión o revisión. '
             .'Copia "fecha_emision" y "fecha_caduca" tal como aparecen, sin inferirlas de otras fechas. '
             .'Si un dato no es legible o no aparece, usa una cadena vacía.';
@@ -130,6 +137,11 @@ class GeminiMatriculaOcrService
             ];
         }
 
+        $datosMatricula['placa'] = $placa;
+        if (isset($datosMatricula['lugar_matricula']) && is_string($datosMatricula['lugar_matricula'])) {
+            $datosMatricula['lugar_matricula'] = $this->normalizarLugarMatricula($datosMatricula['lugar_matricula']);
+        }
+
         return [
             'ok' => true,
             'placa' => $placa,
@@ -208,8 +220,23 @@ class GeminiMatriculaOcrService
         $placa = strtoupper(preg_replace('/[^A-Z0-9]/', '', trim($placaRaw)) ?? '');
 
         if (strlen($placa) >= 6) {
-            $letras = strtr(substr($placa, 0, 3), ['0' => 'O', '1' => 'I', '8' => 'B', '5' => 'S']);
-            $numeros = strtr(substr($placa, 3), ['O' => '0', 'I' => '1', 'B' => '8', 'S' => '5']);
+            $letras = strtr(substr($placa, 0, 3), [
+                '0' => 'O',
+                '1' => 'I',
+                '8' => 'B',
+                '5' => 'S',
+                '2' => 'Z',
+            ]);
+            $numeros = strtr(substr($placa, 3), [
+                'O' => '0',
+                'D' => '0',
+                'Q' => '0',
+                'I' => '1',
+                'L' => '1',
+                'B' => '8',
+                'S' => '5',
+                'Z' => '2',
+            ]);
             $placa = $letras.$numeros;
         }
 
@@ -218,5 +245,60 @@ class GeminiMatriculaOcrService
         }
 
         return $placa;
+    }
+
+    /**
+     * Extrae el cantón o ciudad limpia desde el texto de institución de tránsito
+     * (ej. "DTM-DIRECCIÓN DE TRÁNSITO TRANSPORTE Y MOVILIDAD DE AMBATO" -> "AMBATO").
+     */
+    public function normalizarLugarMatricula(string $valorRaw): string
+    {
+        // Eliminar números de folio/códigos impresos sobre el encabezado (ej. "MUNICIPALIDAD 13035098 DE AMBATO")
+        $sinDigitos = preg_replace('/\d+/u', ' ', mb_strtoupper($valorRaw, 'UTF-8')) ?? '';
+        $texto = trim(preg_replace('/\s+/u', ' ', $sinDigitos) ?? '');
+        if ($texto === '') {
+            return '';
+        }
+
+        $sinTildes = strtr($texto, [
+            'Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', 'Ü' => 'U',
+        ]);
+
+        // 1. Detectar el último "... DE [CANTÓN/CIUDAD]" al final de nombres de entidades emisoras
+        if (preg_match('/^.*(?:^|[\s\-])(?:DE|DEL)\s+(?:EL\s+|LA\s+)?(?:CANTON\s+|CIUDAD\s+DE\s+)?([A-ZÑ]{3,}(?:\s+[A-ZÑ]{2,}){0,2})\s*$/u', $sinTildes, $m)) {
+            $candidato = trim($m[1]);
+            $palabrasNoCiudad = ['TRANSITO', 'TRANSPORTE', 'MOVILIDAD', 'VEHICULOS', 'SEGURIDAD', 'ECUADOR', 'TRAMITES', 'MATRICULACION', 'REVISION', 'CONTROL', 'TRANSPORTE TERRESTRE'];
+            if (! in_array($candidato, $palabrasNoCiudad, true)) {
+                return $candidato;
+            }
+        }
+
+        // 2. Mapeo directo de siglas / agencias conocidas si no tenían "DE [CIUDAD]" al final
+        $siglasMapa = [
+            '/\bAMT\b|AGENCIA\s+METROPOLITANA\s+DE\s+TRANSITO/u' => 'QUITO',
+            '/\bATM\b|AUTORIDAD\s+DE\s+TRANSITO\s+MUNICIPAL/u' => 'GUAYAQUIL',
+            '/\bEMOV\b/u' => 'CUENCA',
+            '/\bMOVIDELNOR\b/u' => 'IBARRA',
+        ];
+        foreach ($siglasMapa as $patron => $ciudad) {
+            if (preg_match($patron, $sinTildes) === 1) {
+                return $ciudad;
+            }
+        }
+
+        // 3. Limpiar prefijos tipo "MUNICIPALIDAD DE ...", "ALCALDIA DE ...", "GAD DE ...", "CANTON QUITO - PICHINCHA"
+        $limpio = preg_replace(
+            '/^(?:GOBIERNO\s+AUTONOMO\s+DESCENTRALIZADO\s+|MUNICIPALIDAD\s+(?:DE|DEL)\s+|ALCALDIA\s+(?:DE|DEL)\s+|GAD\s+(?:MUNICIPAL\s+)?(?:DE|DEL)\s+|CANTON\s+|CIUDAD\s+(?:DE\s+)?|PROVINCIA\s+(?:DE\s+)?)/u',
+            '',
+            $sinTildes,
+        ) ?? $sinTildes;
+        if (str_contains($limpio, '-')) {
+            $partes = array_values(array_filter(array_map('trim', explode('-', $limpio))));
+            if (count($partes) >= 2 && ! preg_match('/^(?:DTM|DTT|EPM|EPMM|GAD|ANT|AMT|ATM|CTE)$/u', $partes[0])) {
+                $limpio = $partes[0];
+            }
+        }
+
+        return trim($limpio);
     }
 }

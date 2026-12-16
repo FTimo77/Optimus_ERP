@@ -4,6 +4,7 @@ import Etapa2PreparacionVenta from '@/Components/Alistamiento/Etapa2PreparacionV
 import Etapa3AcabadoCombustible from '@/Components/Alistamiento/Etapa3AcabadoCombustible.vue';
 import Etapa4CierrePatio from '@/Components/Alistamiento/Etapa4CierrePatio.vue';
 import ResumenRecepcionConductor from '@/Components/Alistamiento/ResumenRecepcionConductor.vue';
+import ServiciosExternosTab from '@/Components/Alistamiento/ServiciosExternosTab.vue';
 import TarjetaVehiculoAlistamiento from '@/Components/Alistamiento/TarjetaVehiculoAlistamiento.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, useForm } from '@inertiajs/vue3';
@@ -66,6 +67,22 @@ const props = defineProps({
         type: Object,
         default: () => ({ tapiceria: [], volantes: [], placas: [], plasticos: [] }),
     },
+    serviciosExternos: {
+        type: Array,
+        default: () => [],
+    },
+    proveedoresGenerales: {
+        type: Array,
+        default: () => [],
+    },
+    proveedoresAlistamientoCatalogo: {
+        type: Array,
+        default: () => [],
+    },
+    resumenServicios: {
+        type: Object,
+        default: () => ({ pendientes: 0, completados: 0, total: 0, monto_total: 0 }),
+    },
     resumen: {
         type: Object,
         default: () => ({ total: 0, listos_retiro: 0, pendientes: 0, en_proceso: 0 }),
@@ -83,6 +100,7 @@ const etiquetasLlanta = {
     no_tiene: '🔴 No tiene / Faltante',
 };
 
+const pestanaPrincipal = ref('vehiculos');
 const busqueda = ref('');
 const filtroEstado = ref('todos');
 const itemSeleccionadoKey = ref(null);
@@ -136,10 +154,12 @@ const vehiculoActivo = computed(
 
 const form = useForm({
     id_patio: '',
+    kilometraje: 0,
     observaciones: '',
 });
 
 const asignarConductorForm = useForm({
+    ya_en_concesionario: false,
     conductor_user_id: '',
     prioridad: 'media',
 });
@@ -189,9 +209,11 @@ const badgePrioridadTexto = (prioridad) => {
 
 const sincronizarFormulario = (auto) => {
     form.id_patio = auto?.id_patio ?? '';
+    form.kilometraje = auto?.kilometraje ?? 0;
     form.observaciones = auto?.observaciones ?? '';
     form.clearErrors();
 
+    asignarConductorForm.ya_en_concesionario = false;
     asignarConductorForm.conductor_user_id = '';
     asignarConductorForm.prioridad = auto?.prioridad || 'media';
     asignarConductorForm.clearErrors();
@@ -207,13 +229,32 @@ const esSoloLecturaEnBandeja = (auto) =>
     esPendienteValidacion(auto) || esPendienteRetiro(auto);
 
 const esListoParaRetirar = computed(
-    () =>
-        vehiculoActivo.value?.estado_alistamiento === 'listo_para_retirar' &&
-        ['empresa', 'nuevos'].includes(vehiculoActivo.value?.categoria_ingreso),
+    () => vehiculoActivo.value?.estado_alistamiento === 'listo_para_retirar',
+);
+
+const esCategoriaParticularActivo = computed(
+    () => vehiculoActivo.value?.categoria_ingreso === 'particular',
+);
+
+const omitirConductorPorConcesionario = computed(
+    () => esCategoriaParticularActivo.value && Boolean(asignarConductorForm.ya_en_concesionario),
+);
+
+watch(
+    () => asignarConductorForm.ya_en_concesionario,
+    (activo) => {
+        if (activo) {
+            asignarConductorForm.conductor_user_id = '';
+            asignarConductorForm.clearErrors('conductor_user_id');
+        }
+    },
 );
 
 const asignarConductor = () => {
-    if (!vehiculoActivo.value?.id_alistamiento || !asignarConductorForm.conductor_user_id || asignarConductorForm.processing) {
+    if (!vehiculoActivo.value?.id_alistamiento || asignarConductorForm.processing) {
+        return;
+    }
+    if (!omitirConductorPorConcesionario.value && !asignarConductorForm.conductor_user_id) {
         return;
     }
 
@@ -306,6 +347,52 @@ const finalizarAlistamiento = () => {
                     ✅ {{ success }}
                 </div>
 
+                <!-- Pestañas Principales: Vehículos en Alistamiento vs Servicios Externos -->
+                <div class="flex flex-wrap gap-2 border-b border-gray-200 pb-2">
+                    <button
+                        type="button"
+                        @click="pestanaPrincipal = 'vehiculos'"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="
+                            pestanaPrincipal === 'vehiculos'
+                                ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                                : 'bg-white text-gray-700 hover:bg-gray-100'
+                        "
+                    >
+                        <span>🔧 Vehículos en Alistamiento</span>
+                        <span class="rounded-full bg-yellow-500 px-1.5 py-0.5 text-[10px] font-extrabold text-gray-950">
+                            {{ resumen.total }}
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        @click="pestanaPrincipal = 'servicios'"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="
+                            pestanaPrincipal === 'servicios'
+                                ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                                : 'bg-white text-gray-700 hover:bg-gray-100'
+                        "
+                    >
+                        <span>🛠️ Servicios Externos / Pendientes</span>
+                        <span
+                            v-if="(resumenServicios?.pendientes || 0) > 0"
+                            class="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white"
+                        >
+                            {{ resumenServicios.pendientes }}
+                        </span>
+                    </button>
+                </div>
+
+                <ServiciosExternosTab
+                    v-if="pestanaPrincipal === 'servicios'"
+                    :servicios="serviciosExternos"
+                    :proveedores-generales="proveedoresGenerales"
+                    :proveedores-alistamiento-catalogo="proveedoresAlistamientoCatalogo"
+                    :resumen="resumenServicios"
+                />
+
+                <template v-else>
                 <!-- 4 KPIs Visuales Superiores (Filtros rápidos al hacer clic) -->
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <button
@@ -451,6 +538,7 @@ const finalizarAlistamiento = () => {
                         @abrir-etapa="abrirVerificacion"
                     />
                 </div>
+                </template>
             </div>
         </div>
 
@@ -492,13 +580,27 @@ const finalizarAlistamiento = () => {
                         v-if="esListoParaRetirar"
                         class="space-y-4 rounded-xl border border-violet-300 bg-violet-50/60 p-5"
                     >
-                        <div>
-                            <h4 class="text-base font-extrabold text-violet-950">
-                                🚚 Listo para Retirar — Asignar Conductor
-                            </h4>
-                            <p class="mt-1 text-xs text-violet-900/80">
-                                Administración habilitó esta unidad para retiro. Selecciona el usuario con rol <strong>Conductor</strong> encargado de recoger el vehículo, levantar el checklist/fotos y entregarlo en Alistamiento.
-                            </p>
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                                <h4 class="text-base font-extrabold text-violet-950">
+                                    🚚 Listo para Retirar — Asignar Conductor
+                                </h4>
+                                <p class="mt-1 text-xs text-violet-900/80">
+                                    Administración habilitó esta unidad para recepción en Alistamiento. Selecciona el usuario con rol <strong>Conductor</strong> encargado de recoger el vehículo, o confirma si la unidad Particular ya se encuentra en nuestras instalaciones.
+                                </p>
+                            </div>
+                            <span
+                                class="inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase"
+                                :class="
+                                    esCategoriaParticularActivo
+                                        ? 'border-sky-300 bg-sky-100 text-sky-900'
+                                        : vehiculoActivo.categoria_ingreso === 'nuevos'
+                                          ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                          : 'border-slate-300 bg-slate-100 text-slate-800'
+                                "
+                            >
+                                {{ esCategoriaParticularActivo ? 'Particular' : vehiculoActivo.categoria_ingreso === 'nuevos' ? 'Nuevos' : 'Empresa' }}
+                            </span>
                         </div>
 
                         <div class="grid grid-cols-1 gap-2 rounded-lg border border-violet-200 bg-white p-3 text-xs sm:grid-cols-2">
@@ -512,58 +614,93 @@ const finalizarAlistamiento = () => {
                             </div>
                         </div>
 
-                        <div>
-                            <label for="alistamiento-conductor-select" class="mb-1 block text-xs font-bold uppercase tracking-wide text-violet-950">
-                                Usuario Conductor responsable del retiro *
-                            </label>
-                            <select
-                                id="alistamiento-conductor-select"
-                                v-model="asignarConductorForm.conductor_user_id"
-                                required
-                                class="w-full rounded-lg border-gray-300 bg-white text-sm font-semibold shadow-sm focus:border-violet-500 focus:ring-violet-500"
+                        <!-- Casilla exclusiva para categoría Particular -->
+                        <div
+                            v-if="esCategoriaParticularActivo"
+                            class="rounded-xl border-2 p-3.5 transition"
+                            :class="
+                                asignarConductorForm.ya_en_concesionario
+                                    ? 'border-emerald-400 bg-emerald-50'
+                                    : 'border-sky-300 bg-sky-50/70'
+                            "
+                        >
+                            <label
+                                for="alistamiento-ya-en-concesionario"
+                                class="flex cursor-pointer items-start gap-2.5 text-xs font-extrabold"
+                                :class="asignarConductorForm.ya_en_concesionario ? 'text-emerald-950' : 'text-sky-950'"
                             >
-                                <option value="" disabled>Seleccione un Conductor...</option>
-                                <option
-                                    v-for="usr in usuariosConductor"
-                                    :key="usr.id"
-                                    :value="usr.id"
-                                >
-                                    {{ usr.name }} ({{ usr.email }})
-                                </option>
-                            </select>
-                            <p v-if="!usuariosConductor.length" class="mt-1.5 text-xs font-semibold text-amber-700">
-                                No hay usuarios con rol Conductor registrados todavía.
-                            </p>
-                            <p v-if="asignarConductorForm.errors.conductor_user_id" class="mt-1.5 text-xs font-bold text-red-600">
-                                ⚠️ {{ asignarConductorForm.errors.conductor_user_id }}
+                                <input
+                                    id="alistamiento-ya-en-concesionario"
+                                    v-model="asignarConductorForm.ya_en_concesionario"
+                                    type="checkbox"
+                                    class="mt-0.5 h-4 w-4 rounded border-gray-400 text-emerald-600 focus:ring-emerald-500"
+                                />
+                                <span>
+                                    El vehículo ya se encuentra en el concesionario (No requiere conductor)
+                                </span>
+                            </label>
+                            <p
+                                v-if="asignarConductorForm.ya_en_concesionario"
+                                class="mt-2 rounded-md border border-emerald-200 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900"
+                            >
+                                ✓ Al confirmar, se omitirá el módulo Conductor, se registrará en el Kardex y el vehículo pasará directamente a Etapa 1 de Alistamiento.
                             </p>
                         </div>
 
-                        <div>
-                            <span class="mb-1.5 block text-xs font-bold uppercase tracking-wide text-violet-950">
-                                Prioridad del retiro *
-                            </span>
-                            <div class="grid grid-cols-3 gap-2.5">
-                                <button
-                                    v-for="op in opcionesPrioridad"
-                                    :key="op.valor"
-                                    type="button"
-                                    @click="asignarConductorForm.prioridad = op.valor"
-                                    class="flex flex-col items-center rounded-lg border px-3 py-2.5 text-center transition"
-                                    :class="
-                                        asignarConductorForm.prioridad === op.valor
-                                            ? op.claseActiva
-                                            : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
-                                    "
+                        <template v-if="!omitirConductorPorConcesionario">
+                            <div>
+                                <label for="alistamiento-conductor-select" class="mb-1 block text-xs font-bold uppercase tracking-wide text-violet-950">
+                                    Usuario Conductor responsable del retiro *
+                                </label>
+                                <select
+                                    id="alistamiento-conductor-select"
+                                    v-model="asignarConductorForm.conductor_user_id"
+                                    required
+                                    class="w-full rounded-lg border-gray-300 bg-white text-sm font-semibold shadow-sm focus:border-violet-500 focus:ring-violet-500"
                                 >
-                                    <span class="text-xs font-extrabold">{{ op.etiqueta }}</span>
-                                    <span class="mt-0.5 text-[10px] opacity-80">{{ op.subtitulo }}</span>
-                                </button>
+                                    <option value="" disabled>Seleccione un Conductor...</option>
+                                    <option
+                                        v-for="usr in usuariosConductor"
+                                        :key="usr.id"
+                                        :value="usr.id"
+                                    >
+                                        {{ usr.name }} ({{ usr.email }})
+                                    </option>
+                                </select>
+                                <p v-if="!usuariosConductor.length" class="mt-1.5 text-xs font-semibold text-amber-700">
+                                    No hay usuarios con rol Conductor registrados todavía.
+                                </p>
+                                <p v-if="asignarConductorForm.errors.conductor_user_id" class="mt-1.5 text-xs font-bold text-red-600">
+                                    ⚠️ {{ asignarConductorForm.errors.conductor_user_id }}
+                                </p>
                             </div>
-                            <p v-if="asignarConductorForm.errors.prioridad" class="mt-1.5 text-xs font-bold text-red-600">
-                                ⚠️ {{ asignarConductorForm.errors.prioridad }}
-                            </p>
-                        </div>
+
+                            <div>
+                                <span class="mb-1.5 block text-xs font-bold uppercase tracking-wide text-violet-950">
+                                    Prioridad del retiro *
+                                </span>
+                                <div class="grid grid-cols-3 gap-2.5">
+                                    <button
+                                        v-for="op in opcionesPrioridad"
+                                        :key="op.valor"
+                                        type="button"
+                                        @click="asignarConductorForm.prioridad = op.valor"
+                                        class="flex flex-col items-center rounded-lg border px-3 py-2.5 text-center transition"
+                                        :class="
+                                            asignarConductorForm.prioridad === op.valor
+                                                ? op.claseActiva
+                                                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                                        "
+                                    >
+                                        <span class="text-xs font-extrabold">{{ op.etiqueta }}</span>
+                                        <span class="mt-0.5 text-[10px] opacity-80">{{ op.subtitulo }}</span>
+                                    </button>
+                                </div>
+                                <p v-if="asignarConductorForm.errors.prioridad" class="mt-1.5 text-xs font-bold text-red-600">
+                                    ⚠️ {{ asignarConductorForm.errors.prioridad }}
+                                </p>
+                            </div>
+                        </template>
                     </div>
 
                     <!-- MODO B: PREPARACIÓN TÉCNICA Y ASIGNACIÓN DE PATIO (YA ENTREGADO A ALISTAMIENTO) -->
@@ -698,14 +835,21 @@ const finalizarAlistamiento = () => {
                     >
                         Cerrar
                     </button>
-                    <div v-if="esListoParaRetirar">
+                    <div v-if="esListoParaRetirar" class="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
                             @click="asignarConductor"
-                            :disabled="asignarConductorForm.processing || !asignarConductorForm.conductor_user_id"
-                            class="rounded-lg bg-violet-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            :disabled="asignarConductorForm.processing || (!omitirConductorPorConcesionario && !asignarConductorForm.conductor_user_id)"
+                            class="rounded-lg px-4 py-2 text-xs font-bold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+                            :class="omitirConductorPorConcesionario ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-violet-700 hover:bg-violet-800'"
                         >
-                            {{ asignarConductorForm.processing ? 'Asignando...' : '🚚 Asignar Conductor para Retiro' }}
+                            {{
+                                asignarConductorForm.processing
+                                    ? 'Procesando...'
+                                    : omitirConductorPorConcesionario
+                                      ? '✓ Confirmar Recepción e Iniciar Alistamiento'
+                                      : '🚚 Asignar Conductor'
+                            }}
                         </button>
                     </div>
                     <div v-else-if="subpestanaModal === 'etapa1'" class="flex flex-wrap items-center gap-2">
@@ -747,8 +891,8 @@ const finalizarAlistamiento = () => {
                         <button
                             type="button"
                             @click="finalizarAlistamiento"
-                            :disabled="form.processing || !form.id_patio"
-                            :title="!form.id_patio ? 'Selecciona primero el patio destino para enviar a Inventario' : 'Finalizar alistamiento y asignar patio'"
+                            :disabled="form.processing || !form.id_patio || form.kilometraje === '' || form.kilometraje === null || Number(form.kilometraje) < Number(vehiculoActivo?.kilometraje ?? 0)"
+                            :title="!form.id_patio ? 'Selecciona primero el patio destino para enviar a Inventario' : (Number(form.kilometraje) < Number(vehiculoActivo?.kilometraje ?? 0) ? 'El kilometraje no puede ser menor al registrado previamente' : 'Finalizar alistamiento y asignar patio')"
                             class="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                             {{ form.processing ? 'Procesando...' : '✅ Finalizar Alistamiento y Asignar Patio' }}

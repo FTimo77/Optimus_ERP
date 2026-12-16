@@ -21,6 +21,7 @@ use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
+use App\Services\ActaEntregaVehiculoService;
 use App\Services\ConstanciaVentaGeneratorService;
 use App\Services\PagareGeneratorService;
 use Illuminate\Http\JsonResponse;
@@ -44,6 +45,7 @@ class MisVentasController extends Controller
     public function __construct(
         private readonly PagareGeneratorService $pagareGeneratorService,
         private readonly ConstanciaVentaGeneratorService $constanciaVentaGeneratorService,
+        private readonly ActaEntregaVehiculoService $actaEntregaVehiculoService,
     ) {}
 
     /**
@@ -522,6 +524,10 @@ class MisVentasController extends Controller
                 'constancia_url' => $venta->ruta_constancia_generada === null
                     ? null
                     : route('mis-ventas.constancia', $venta->id_venta),
+                'detalles_negociacion' => $venta->detalles_negociacion,
+                'acta_entrega_url' => $venta->ruta_acta_entrega === null
+                    ? null
+                    : route('mis-ventas.acta-entrega', $venta->id_venta),
                 'contrato_compra_url' => $this->existeArchivoPrivado($vehiculo?->documentos?->ruta_contrato)
                     ? route('mis-ventas.contrato-compra', [$venta->id_venta, 'numero' => 1])
                     : null,
@@ -2017,6 +2023,84 @@ class MisVentasController extends Controller
         );
     }
 
+    public function generarActaEntrega(Request $request, Venta $venta): StreamedResponse|JsonResponse
+    {
+        abort_unless($this->puedeAccederVenta($request->user(), $venta), 403);
+
+        $validated = $request->validate([
+            'detalles_negociacion' => ['nullable', 'string', 'max:3000'],
+        ]);
+
+        $detalles = isset($validated['detalles_negociacion'])
+            ? trim((string) $validated['detalles_negociacion'])
+            : null;
+        if ($detalles === '') {
+            $detalles = null;
+        }
+
+        $rutaAnterior = $venta->ruta_acta_entrega;
+
+        $venta->update([
+            'detalles_negociacion' => $detalles,
+        ]);
+
+        try {
+            $resultado = $this->actaEntregaVehiculoService->generar($venta->fresh());
+        } catch (Throwable $exception) {
+            Log::error('Error al generar Acta de Entrega Word en MisVentas.', [
+                'id_venta' => $venta->id_venta,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'No se pudo generar el Acta de Entrega: '.$exception->getMessage(),
+            ], 500);
+        }
+
+        $venta->update([
+            'ruta_acta_entrega' => $resultado['ruta'],
+        ]);
+
+        if (
+            $rutaAnterior !== null
+            && $rutaAnterior !== $resultado['ruta']
+            && Storage::disk('local')->exists($rutaAnterior)
+        ) {
+            Storage::disk('local')->delete($rutaAnterior);
+        }
+
+        return Storage::disk('local')->download(
+            $resultado['ruta'],
+            $resultado['nombre_archivo'],
+            [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'X-Content-Type-Options' => 'nosniff',
+                'X-Acta-Entrega-Filename' => $resultado['nombre_archivo'],
+                'X-Acta-Entrega-Url' => route('mis-ventas.acta-entrega', $venta->id_venta),
+            ],
+        );
+    }
+
+    public function descargarActaEntrega(Request $request, Venta $venta): StreamedResponse
+    {
+        abort_unless($this->puedeAccederVenta($request->user(), $venta), 403);
+        abort_unless(
+            $venta->ruta_acta_entrega !== null
+                && Storage::disk('local')->exists($venta->ruta_acta_entrega),
+            404,
+        );
+
+        $placa = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) $venta->id_vehiculo) ?? 'VEHICULO');
+        $fecha = now('America/Guayaquil')->format('Ymd');
+
+        return Storage::disk('local')->download(
+            $venta->ruta_acta_entrega,
+            "Acta_de_Entrega_{$placa}_{$fecha}.docx",
+            ['X-Content-Type-Options' => 'nosniff'],
+        );
+    }
+
     public function descargarCedula(Request $request, Venta $venta): StreamedResponse
     {
         abort_unless($this->puedeAccederVenta($request->user(), $venta), 403);
@@ -2469,7 +2553,7 @@ class MisVentasController extends Controller
 
     private function puedeUsarModuloVentas(User $usuario): bool
     {
-        return $usuario->hasAnyRole(['Vendedor', 'Jefe de Patio', 'Administracion', 'Administrador'])
+        return $usuario->hasAnyRole(['Vendedor', 'Jefe de Patio', 'Administrador'])
             || $usuario->can('vender vehiculo')
             || $usuario->can('reservar vehiculo');
     }

@@ -596,6 +596,8 @@ class AlistamientoEtapa1Service
         $inspeccion = self::normalizarInspeccion($inspeccionEntrada);
         $ordenesCalculadas = $this->construirOrdenesCompras($inspeccion, $vehiculo);
         $creadasCount = 0;
+        $repuestosCreadosCount = 0;
+        $serviciosCreadosCount = 0;
 
         DB::transaction(function () use (
             $usuario,
@@ -603,6 +605,8 @@ class AlistamientoEtapa1Service
             $inspeccion,
             $ordenesCalculadas,
             &$creadasCount,
+            &$repuestosCreadosCount,
+            &$serviciosCreadosCount,
         ): void {
             $vehiculoBloqueado = Vehiculo::query()
                 ->with('estado:id_estado,nombre')
@@ -684,18 +688,27 @@ class AlistamientoEtapa1Service
                     continue;
                 }
 
+                $categoriaSolicitud = SolicitudCompraAlistamiento::determinarCategoriaSolicitud(
+                    $ordenData['tipo_orden'] ?? null,
+                    $ordenData['categoria_item'] ?? null,
+                    $ordenData['item_payload']['item'] ?? null,
+                );
+
                 $datosCrear = [
                     'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
                     'placa_referencia' => $vehiculoBloqueado->id_vehiculo,
                     'id_alistamiento' => $alistamiento->id_alistamiento,
                     'solicitante_user_id' => $usuario->id,
                     'origen' => self::ORIGEN_ETAPA_1,
+                    'categoria_solicitud' => $categoriaSolicitud,
                     'categoria_item' => $ordenData['categoria_item'],
                     'tipo_orden' => $ordenData['tipo_orden'],
                     'proveedor_id' => $ordenData['proveedor_id'],
                     'monto_estimado' => $ordenData['monto_estimado'],
                     'items_faltantes' => [$ordenData['item_payload']],
-                    'observaciones' => "Generado automáticamente desde Alistamiento (Etapa 1) por {$usuario->name}.",
+                    'observaciones' => $categoriaSolicitud === SolicitudCompraAlistamiento::CATEGORIA_SERVICIO
+                        ? "Servicio externo solicitado en Etapa 1 por {$usuario->name}."
+                        : "Generado automáticamente desde Alistamiento (Etapa 1) por {$usuario->name}.",
                     'estado' => 'pendiente',
                 ];
 
@@ -716,6 +729,11 @@ class AlistamientoEtapa1Service
                 SolicitudCompraAlistamiento::query()->create($datosCrear);
 
                 $creadasCount++;
+                if ($categoriaSolicitud === SolicitudCompraAlistamiento::CATEGORIA_SERVICIO) {
+                    $serviciosCreadosCount++;
+                } else {
+                    $repuestosCreadosCount++;
+                }
             }
 
             $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Inspección Etapa 1 Alistamiento']);
@@ -724,23 +742,24 @@ class AlistamientoEtapa1Service
                 'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
                 'id_usuario' => $usuario->id,
                 'descripcion' => sprintf(
-                    'Inspección Etapa 1 guardada por %s · %d requerimiento(s) detectado(s), %d solicitud(es) enviada(s) a Compras.',
+                    'Inspección Etapa 1 guardada por %s · %d requerimiento(s) detectado(s): %d para Compras (repuestos/herramientas) y %d en Servicios Externos de Alistamiento.',
                     $usuario->name,
                     count($ordenesCalculadas),
-                    $creadasCount,
+                    $repuestosCreadosCount,
+                    $serviciosCreadosCount,
                 ),
                 'fecha_movimiento' => now(),
             ]);
         });
 
-        if ($creadasCount > 0) {
+        if ($repuestosCreadosCount > 0) {
             NotificacionService::enviarARol(
                 ['Compras', 'Administrador'],
                 [
                     'categoria' => 'compras_faltantes',
                     'prioridad' => 'alta',
-                    'titulo' => "Nuevos requerimientos Etapa 1 ({$vehiculo->id_vehiculo})",
-                    'mensaje' => "{$usuario->name} registró {$creadasCount} solicitud(es) de compra desde la Etapa 1 de Alistamiento para el vehículo {$vehiculo->id_vehiculo}.",
+                    'titulo' => "Nuevos requerimientos de repuestos Etapa 1 ({$vehiculo->id_vehiculo})",
+                    'mensaje' => "{$usuario->name} registró {$repuestosCreadosCount} solicitud(es) de repuestos/herramientas desde Etapa 1 de Alistamiento para {$vehiculo->id_vehiculo}.",
                     'url_accion' => '/compras',
                     'referencia_placa' => $vehiculo->id_vehiculo,
                     'actor_nombre' => $usuario->name,
@@ -751,6 +770,8 @@ class AlistamientoEtapa1Service
 
         return [
             'ordenes_creadas' => $creadasCount,
+            'repuestos_creados' => $repuestosCreadosCount,
+            'servicios_creados' => $serviciosCreadosCount,
             'total_requerimientos' => count($ordenesCalculadas),
         ];
     }

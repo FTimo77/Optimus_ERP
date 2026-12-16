@@ -13,12 +13,14 @@ use App\Models\MultaVehiculo;
 use App\Models\PagoVehiculo;
 use App\Models\Tipo_movimiento;
 use App\Models\TipoContrato;
+use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
 use App\Services\Costos\CostoVehiculoService;
 use App\Services\Inventario\CompletarFichaMatriculaNuevoService;
 use App\Services\Inventario\CustodiaDocumentosService;
 use App\Services\Inventario\InventarioConsultaService;
+use App\Services\Inventario\InventarioExcelExportService;
 use App\Services\Inventario\MultasPagosVehiculoService;
 use App\Services\NotificacionService;
 use Illuminate\Http\JsonResponse;
@@ -41,6 +43,7 @@ class InventarioVehiculoController extends Controller
         private readonly MultasPagosVehiculoService $multasPagosService,
         private readonly CustodiaDocumentosService $custodiaDocumentosService,
         private readonly CompletarFichaMatriculaNuevoService $completarFichaMatriculaNuevoService,
+        private readonly InventarioExcelExportService $excelExportService,
     ) {}
 
     public function index(Request $request): Response
@@ -49,6 +52,11 @@ class InventarioVehiculoController extends Controller
             ...$this->consultaService->obtenerDatosDashboard($request->user()),
             'success' => session('success'),
         ]);
+    }
+
+    public function exportarExcel(Request $request): StreamedResponse
+    {
+        return $this->excelExportService->exportar($request->user());
     }
 
     public function pagarMulta(Request $request, Vehiculo $vehiculo, MultaVehiculo $multa): RedirectResponse
@@ -147,6 +155,182 @@ class InventarioVehiculoController extends Controller
         );
     }
 
+    public function consultarPropietarioPostventa(Request $request, Vehiculo $vehiculo): JsonResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede verificar el traspaso de propietario post-venta.',
+        );
+
+        $placaRaw = trim((string) ($vehiculo->placa ?: $vehiculo->id_vehiculo));
+        $placa = strtoupper(preg_replace('/[^A-Z0-9]/', '', $placaRaw) ?? '');
+        $resultado = $this->ejecutarConsultaPropietarioCli($placa);
+
+        $ventaReciente = Venta::query()
+            ->with('cliente:id_cliente,nombre,apellido')
+            ->where('id_vehiculo', $vehiculo->id_vehiculo)
+            ->where('estado', '!=', 'cancelada')
+            ->orderByDesc('id_venta')
+            ->first();
+
+        $compradorNombre = $ventaReciente?->cliente
+            ? trim(($ventaReciente->cliente->nombre ?? '').' '.($ventaReciente->cliente->apellido ?? ''))
+            : null;
+
+        $vehiculo->loadMissing(['clienteVendedor:id_cliente,nombre,apellido', 'proveedor:id_proveedor,nombre']);
+        $propietarioAnterior = $vehiculo->clienteVendedor?->nombre_completo
+            ?? $vehiculo->proveedor?->nombre
+            ?? null;
+
+        $payload = [
+            'ok' => (bool) ($resultado['ok'] ?? false),
+            'placa' => $placa,
+            'propietario_oficial' => trim((string) ($resultado['nombre'] ?? '')),
+            'error' => $resultado['error'] ?? null,
+            'comprador_registrado' => $compradorNombre ?: null,
+            'propietario_anterior_ingreso' => $propietarioAnterior,
+        ];
+
+        if (! $payload['ok'] && config('app.debug') && ! empty($resultado['debug_stdout'])) {
+            $payload['debug_stdout'] = $resultado['debug_stdout'];
+        }
+
+        return response()->json($payload);
+    }
+
+    public function confirmarTraspasoPropietario(Request $request, Vehiculo $vehiculo): JsonResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede confirmar la verificación de traspaso post-venta.',
+        );
+
+        $validated = $request->validate([
+            'propietario_oficial' => ['nullable', 'string', 'max:180'],
+        ]);
+
+        $propietarioOficial = trim((string) ($validated['propietario_oficial'] ?? ''));
+
+        DB::transaction(function () use ($request, $vehiculo, $propietarioOficial): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $vehiculoBloqueado->update([
+                'traspaso_propietario_verificado' => true,
+                'traspaso_verificado_at' => now(),
+                'traspaso_verificado_por_user_id' => $request->user()->id,
+                'ultimo_propietario_consultado' => $propietarioOficial !== '' ? $propietarioOficial : $vehiculoBloqueado->ultimo_propietario_consultado,
+            ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Verificación Post-Venta Traspaso']);
+            $nombreDetalle = $propietarioOficial !== '' ? $propietarioOficial : 'Confirmado manualmente';
+
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => "Verificación post-venta (30+ días): Traspaso de dominio confirmado. Nuevo propietario registrado: {$nombreDetalle}.",
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return response()->json([
+            'success' => true,
+            'id_vehiculo' => $vehiculo->id_vehiculo,
+            'traspaso_propietario_verificado' => true,
+            'ultimo_propietario_consultado' => $propietarioOficial !== '' ? $propietarioOficial : null,
+            'message' => "Traspaso de dominio de {$vehiculo->id_vehiculo} confirmado y registrado en el Kardex.",
+        ]);
+    }
+
+    /**
+     * Ejecuta `scripts/auditoria/propietario.cjs` vía `exec()` heredando el entorno completo de Windows.
+     *
+     * @return array{ok: bool, nombre: string, error: ?string, debug_stdout?: string}
+     */
+    protected function ejecutarConsultaPropietarioCli(string $placa): array
+    {
+        $nodeConfig = (string) env('NODE_BINARY_PATH', '');
+        if ($nodeConfig !== '') {
+            $nodeBin = str_contains($nodeConfig, ' ') && ! str_starts_with($nodeConfig, '"')
+                ? "\"{$nodeConfig}\""
+                : $nodeConfig;
+        } else {
+            // Sin comillas externas cuando no hay espacios para evitar que cmd.exe recorte comillas en Windows
+            $nodeBin = file_exists('C:\laragon\bin\nodejs\node-v22\node.exe')
+                ? 'C:\laragon\bin\nodejs\node-v22\node.exe'
+                : 'node';
+        }
+
+        $script = base_path('scripts/auditoria/propietario.cjs');
+
+        if (! file_exists($script)) {
+            return [
+                'ok' => false,
+                'nombre' => '',
+                'error' => 'No se encontró el script scripts/auditoria/propietario.cjs.',
+            ];
+        }
+
+        // $placa ya está sanitizada a [A-Z0-9]; pasarla sin comillas evita que cmd.exe elimine comillas externas
+        $placaLimpia = strtoupper(preg_replace('/[^A-Z0-9]/', '', $placa) ?? '');
+        $comando = "{$nodeBin} \"{$script}\" {$placaLimpia} 2>&1";
+        $output = [];
+        $codigoSalida = 0;
+
+        exec($comando, $output, $codigoSalida);
+
+        $salidaTexto = trim(implode("\n", $output));
+        $inicioJson = strpos($salidaTexto, '{');
+        $finJson = strrpos($salidaTexto, '}');
+        $datos = ($inicioJson !== false && $finJson !== false && $finJson >= $inicioJson)
+            ? json_decode(substr($salidaTexto, $inicioJson, $finJson - $inicioJson + 1), true)
+            : null;
+
+        if (is_array($datos)) {
+            $propietarioOficial = trim((string) (
+                $datos['nombre']
+                ?? (is_string($datos['propietario'] ?? null) ? $datos['propietario'] : ($datos['propietario']['nombre'] ?? null))
+                ?? ($datos['data']['nombre'] ?? $datos['data']['name'] ?? null)
+                ?? ($datos['owner'] ?? '')
+            ));
+
+            $estadoExitoso = (bool) ($datos['ok'] ?? (($datos['status'] ?? '') === 'success'));
+
+            if ($propietarioOficial !== '' && ($estadoExitoso || ! array_key_exists('ok', $datos))) {
+                return [
+                    'ok' => true,
+                    'nombre' => $propietarioOficial,
+                    'error' => null,
+                ];
+            }
+
+            $detalleError = trim((string) ($datos['motivo'] ?? $datos['error'] ?? $datos['message'] ?? ''));
+
+            return [
+                'ok' => false,
+                'nombre' => '',
+                'error' => $detalleError !== ''
+                    ? $detalleError
+                    : 'No se encontró un nombre de propietario registrado para esta placa.',
+                'debug_stdout' => $salidaTexto,
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'nombre' => '',
+            'error' => $salidaTexto !== ''
+                ? "Error al consultar el propietario (código {$codigoSalida}): ".mb_substr($salidaTexto, 0, 220)
+                : 'No se obtuvo respuesta del servicio de consulta de propietario.',
+            'debug_stdout' => $salidaTexto,
+        ];
+    }
+
     public function subirMatriculaActualizada(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
         $request->validate([
@@ -181,6 +365,11 @@ class InventarioVehiculoController extends Controller
                     ['ruta_matricula_actualizada_pdf' => $rutaNueva],
                 );
 
+                $vehiculo->update([
+                    'ruta_matricula_actualizada' => $rutaNueva,
+                    'matricula_actualizada_at' => now(),
+                ]);
+
                 $tipoMovimiento = Tipo_movimiento::firstOrCreate([
                     'nombre' => 'Matrícula Actualizada Cargada',
                 ]);
@@ -207,9 +396,10 @@ class InventarioVehiculoController extends Controller
 
     public function descargarMatriculaActualizada(Request $request, Vehiculo $vehiculo): StreamedResponse
     {
-        $ruta = Documentos_vehiculo::query()
-            ->where('id_vehiculo', $vehiculo->id_vehiculo)
-            ->value('ruta_matricula_actualizada_pdf');
+        $ruta = $vehiculo->ruta_matricula_actualizada
+            ?: Documentos_vehiculo::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->value('ruta_matricula_actualizada_pdf');
 
         abort_unless(
             is_string($ruta) && $ruta !== '' && Storage::disk('local')->exists($ruta),
@@ -230,6 +420,250 @@ class InventarioVehiculoController extends Controller
             "matricula-actualizada-{$vehiculo->id_vehiculo}.{$extension}",
             $headers,
         );
+    }
+
+    public function configurarTramitesAdmin(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede gestionar trámites de matrícula y transferencia.',
+        );
+
+        $validated = $request->validate([
+            'solicitar_matricula' => ['required', 'boolean'],
+            'solicitar_transferencia' => ['required', 'boolean'],
+        ]);
+
+        $vehiculo->update([
+            'solicitar_matricula' => (bool) $validated['solicitar_matricula'],
+            'solicitar_transferencia' => (bool) $validated['solicitar_transferencia'],
+        ]);
+
+        return back()->with('success', "Trámites administrativos actualizados para {$vehiculo->id_vehiculo}.");
+    }
+
+    public function saldarTramiteAdmin(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede saldar trámites administrativos.',
+        );
+
+        $validated = $request->validate([
+            'tipo' => ['required', Rule::in(['matricula', 'transferencia'])],
+            'monto' => ['required', 'numeric', 'min:0.01'],
+            'comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'fecha_comprobante' => ['nullable', 'date'],
+            'nombre_pagador' => ['nullable', 'string', 'max:180'],
+            'numero_comprobante' => ['nullable', 'string', 'max:100'],
+            'banco_comprobante' => ['nullable', 'string', 'max:120'],
+            'lectura_manual_forzada' => ['nullable', 'boolean'],
+            'datos_ocr_comprobante' => ['nullable', 'string', 'max:4000'],
+        ]);
+
+        $tipo = (string) $validated['tipo'];
+        $monto = round((float) $validated['monto'], 2);
+
+        $rutaComprobante = $request->file('comprobante')->store(
+            "vehiculos/{$vehiculo->id_vehiculo}/tramites/{$tipo}",
+            'local',
+        );
+
+        if (! is_string($rutaComprobante)) {
+            throw new RuntimeException('No se pudo almacenar el comprobante del trámite en disco privado.');
+        }
+
+        $datosOcr = null;
+        if (is_string($validated['datos_ocr_comprobante'] ?? null) && trim($validated['datos_ocr_comprobante']) !== '') {
+            $dec = json_decode($validated['datos_ocr_comprobante'], true);
+            if (is_array($dec)) {
+                $datosOcr = $dec;
+            }
+        }
+
+        $rutaAnterior = null;
+
+        try {
+            DB::transaction(function () use ($request, $vehiculo, $tipo, $monto, $validated, $rutaComprobante, $datosOcr, &$rutaAnterior): void {
+                $bloqueado = Vehiculo::query()
+                    ->whereKey($vehiculo->id_vehiculo)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                if ($tipo === 'matricula') {
+                    $rutaAnterior = $bloqueado->ruta_comprobante_tramite_matricula;
+                    $tipoPropio = TipoContrato::firstOrCreate(
+                        ['nombre' => 'Propio'],
+                        ['requiere_documento' => false, 'cantidad_documentos' => 0],
+                    );
+
+                    $bloqueado->update([
+                        'solicitar_matricula' => true,
+                        'matricula_tramite_saldada' => true,
+                        'monto_tramite_matricula' => $monto,
+                        'ruta_comprobante_tramite_matricula' => $rutaComprobante,
+                        'id_tipo_contrato' => $tipoPropio->id_tipo_contrato,
+                        'matricula_pagada_en' => now(),
+                    ]);
+
+                    Documentos_vehiculo::query()
+                        ->where('id_vehiculo', $bloqueado->id_vehiculo)
+                        ->update(['id_tipo_contrato' => $tipoPropio->id_tipo_contrato]);
+
+                    $concepto = 'Generación de matrícula (Inventario)';
+                    $refCosto = 400000001;
+                    $tipoMovNombre = 'Trámite Generación de Matrícula';
+                } else {
+                    $rutaAnterior = $bloqueado->ruta_comprobante_tramite_transferencia;
+
+                    $bloqueado->update([
+                        'solicitar_transferencia' => true,
+                        'transferencia_tramite_saldada' => true,
+                        'monto_tramite_transferencia' => $monto,
+                        'ruta_comprobante_tramite_transferencia' => $rutaComprobante,
+                    ]);
+
+                    $concepto = 'Transferencia de dominio (Inventario)';
+                    $refCosto = 400000002;
+                    $tipoMovNombre = 'Trámite Transferencia de Dominio';
+                }
+
+                CostoVehiculoService::registrarDesdeOrigenExterno(
+                    $bloqueado,
+                    'Inventario',
+                    $refCosto,
+                    [
+                        'user_id' => $request->user()->id,
+                        'categoria' => 'Trámites / Matrícula / Multas',
+                        'concepto' => $concepto,
+                        'monto' => $monto,
+                        'fecha_pago' => ! empty($validated['fecha_comprobante']) ? (string) $validated['fecha_comprobante'] : now()->format('Y-m-d'),
+                        'nombre_pagador' => trim((string) ($validated['nombre_pagador'] ?? '')) ?: null,
+                        'numero_comprobante' => trim((string) ($validated['numero_comprobante'] ?? '')) ?: null,
+                        'banco_comprobante' => trim((string) ($validated['banco_comprobante'] ?? '')) ?: null,
+                        'ruta_comprobante' => $rutaComprobante,
+                        'lectura_manual_forzada' => (bool) ($validated['lectura_manual_forzada'] ?? false),
+                        'datos_ocr_json' => $datosOcr,
+                    ],
+                );
+
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => $tipoMovNombre]);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $bloqueado->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $request->user()->id,
+                    'descripcion' => sprintf(
+                        '%s saldada por $%s (registrado en Pagos y Costos)%s.',
+                        $concepto,
+                        number_format($monto, 2, '.', ','),
+                        $tipo === 'matricula' ? ' · Tipo de contrato actualizado automáticamente a Propio' : '',
+                    ),
+                    'fecha_movimiento' => now(),
+                ]);
+            });
+        } catch (Throwable $exception) {
+            Storage::disk('local')->delete($rutaComprobante);
+            throw $exception;
+        }
+
+        if (is_string($rutaAnterior) && $rutaAnterior !== '' && $rutaAnterior !== $rutaComprobante) {
+            Storage::disk('local')->delete($rutaAnterior);
+        }
+
+        $etiqueta = $tipo === 'matricula' ? 'Generación de matrícula' : 'Transferencia de dominio';
+
+        return back()->with('success', "{$etiqueta} saldada ($".number_format($monto, 2).") y sumada a Pagos y Costos de {$vehiculo->id_vehiculo}.");
+    }
+
+    public function descargarComprobanteTramiteAdmin(Request $request, Vehiculo $vehiculo, string $tipo): StreamedResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+        );
+        abort_unless(in_array($tipo, ['matricula', 'transferencia'], true), 404);
+
+        $ruta = $tipo === 'matricula'
+            ? $vehiculo->ruta_comprobante_tramite_matricula
+            : $vehiculo->ruta_comprobante_tramite_transferencia;
+
+        $diskName = 'local';
+        if (! is_string($ruta) || $ruta === '' || ! Storage::disk('local')->exists($ruta)) {
+            $validacion = ValidacionDocumento::query()
+                ->where('placa', $vehiculo->id_vehiculo)
+                ->latest('id')
+                ->first();
+            $rutaFallback = $tipo === 'matricula'
+                ? $validacion?->ruta_comprobante_generar_matricula
+                : $validacion?->ruta_comprobante_transferencia_dominio;
+            $defaultDisk = (string) config('filesystems.default', 'local');
+            if (is_string($rutaFallback) && $rutaFallback !== '' && $defaultDisk !== 'public' && Storage::disk($defaultDisk)->exists($rutaFallback)) {
+                $ruta = $rutaFallback;
+                $diskName = $defaultDisk;
+            } elseif (is_string($rutaFallback) && $rutaFallback !== '' && Storage::disk('local')->exists($rutaFallback)) {
+                $ruta = $rutaFallback;
+                $diskName = 'local';
+            } else {
+                abort(404, 'Comprobante del trámite no encontrado.');
+            }
+        }
+
+        $ext = pathinfo($ruta, PATHINFO_EXTENSION) ?: 'pdf';
+
+        return Storage::disk($diskName)->download(
+            $ruta,
+            "comprobante-{$tipo}-{$vehiculo->id_vehiculo}.{$ext}",
+            ['X-Content-Type-Options' => 'nosniff'],
+        );
+    }
+
+    public function confirmarPropietarioEmpresa(Request $request, Vehiculo $vehiculo): JsonResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede confirmar el traspaso a nombre del concesionario.',
+        );
+
+        $validated = $request->validate([
+            'propietario_oficial' => ['nullable', 'string', 'max:180'],
+        ]);
+
+        $propietarioOficial = trim((string) ($validated['propietario_oficial'] ?? ''));
+
+        DB::transaction(function () use ($request, $vehiculo, $propietarioOficial): void {
+            $bloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $bloqueado->update([
+                'transferencia_empresa_verificada' => true,
+                'transferencia_empresa_verificada_at' => now(),
+                'propietario_empresa_confirmado' => $propietarioOficial !== '' ? $propietarioOficial : ($bloqueado->propietario_empresa_confirmado ?: 'Concesionario confirmado'),
+            ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Traspaso a Nombre del Concesionario']);
+            $nombreDetalle = $propietarioOficial !== '' ? $propietarioOficial : 'Confirmado manualmente';
+
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $bloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $request->user()->id,
+                'descripcion' => "Verificación de transferencia de dominio: Confirmado que el vehículo ya figura a nuestro nombre ({$nombreDetalle}).",
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return response()->json([
+            'success' => true,
+            'id_vehiculo' => $vehiculo->id_vehiculo,
+            'transferencia_empresa_verificada' => true,
+            'propietario_empresa_confirmado' => $propietarioOficial !== '' ? $propietarioOficial : 'Concesionario confirmado',
+            'message' => "Transferencia de dominio a nombre del concesionario confirmada para {$vehiculo->id_vehiculo}.",
+        ]);
     }
 
     public function comprobanteMulta(Request $request, Vehiculo $vehiculo, MultaVehiculo $multa): StreamedResponse

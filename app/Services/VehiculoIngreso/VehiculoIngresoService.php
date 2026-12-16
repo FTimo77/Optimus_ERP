@@ -120,15 +120,41 @@ class VehiculoIngresoService
             'tipo_vehiculo' => ['nullable', 'string', 'max:100'],
             'kilometraje' => ['nullable', 'integer', 'min:0'],
             'costo_adquisicion' => ['required', 'numeric', 'min:0'],
+            'tiene_descuento_multas' => ['nullable', 'boolean'],
+            'descuento_multas' => [
+                ($request->input('categoria_ingreso') ?? 'particular') === 'particular'
+                && $request->boolean('tiene_descuento_multas')
+                    ? 'required'
+                    : 'nullable',
+                'numeric',
+                'min:0',
+                ...(($request->input('categoria_ingreso') ?? 'particular') === 'particular'
+                    && $request->boolean('tiene_descuento_multas')
+                    ? ['lte:costo_adquisicion']
+                    : []),
+            ],
+            'forma_pago' => [
+                ($request->input('categoria_ingreso') ?? 'particular') === 'particular' ? 'required' : 'nullable',
+                'string',
+                'in:contado,credito,cuotas_contado,cuotas',
+            ],
             'precio_venta' => ['nullable', 'numeric', 'min:0', 'gte:costo_adquisicion'],
             'vendedor_cedula' => ['nullable', 'string', 'max:30'],
             'vendedor_nombre' => ['nullable', 'string', 'max:200'],
             'vendedor_telefono' => ['nullable', 'string', 'max:30'],
             'vendedor_direccion' => ['nullable', 'string', 'max:200'],
             'vendedor_correo' => ['nullable', 'email', 'max:120'],
+        ], [
+            'descuento_multas.lte' => 'El valor de descuento por multas no puede ser mayor al costo de adquisición del vehículo.',
         ]);
 
         $categoriaIngreso = $validated['categoria_ingreso'] ?? 'particular';
+        $tieneDescuentoMultas = $categoriaIngreso === 'particular'
+            && (bool) ($validated['tiene_descuento_multas'] ?? false);
+        $validated['tiene_descuento_multas'] = $tieneDescuentoMultas;
+        $validated['descuento_multas'] = $tieneDescuentoMultas
+            ? round((float) ($validated['descuento_multas'] ?? 0), 2)
+            : 0.00;
         $comentarioSolicitud = trim($validated['comentario_solicitud'] ?? '');
         $documentoMatricula = $validated['documento_matricula'] ?? null;
         unset(
@@ -226,6 +252,7 @@ class VehiculoIngresoService
                 unset(
                     $validated['tipo_vehiculo'],
                     $validated['servicio'],
+                    $validated['forma_pago'],
                     $validated['vendedor_cedula'],
                     $validated['vendedor_nombre'],
                     $validated['vendedor_telefono'],
@@ -466,6 +493,7 @@ class VehiculoIngresoService
 
                 $validacionBloqueada->update([
                     'estado_revision' => 'pendiente',
+                    'forma_pago' => $datosIngreso['forma_pago'] ?? $validacionBloqueada->forma_pago,
                     'datos_ingreso' => $datosIngreso,
                     'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,
                 ]);
@@ -555,6 +583,7 @@ class VehiculoIngresoService
                 ]],
                 'alertas_criticas' => 0,
                 'estado_revision' => 'pendiente',
+                'forma_pago' => $datosIngreso['forma_pago'] ?? null,
                 'subido_por' => $request->user()->id,
                 'datos_ingreso' => $datosIngreso,
                 'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,

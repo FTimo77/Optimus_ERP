@@ -1,4 +1,5 @@
 <script setup>
+import LectorComprobanteForm from '@/Components/Comprobantes/LectorComprobanteForm.vue';
 import { formatearMoneda } from '@/Composables/useValidacionDocumentoHelpers';
 import { useForm } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
@@ -12,27 +13,80 @@ const props = defineProps({
 
 const hoyIso = new Date().toISOString().slice(0, 10);
 
+const esParticular = computed(
+    () => String(props.validacion.categoria_ingreso || 'particular').trim().toLowerCase() === 'particular',
+);
+
+const normalizarFormaPagoInicial = (valor) => {
+    const limpio = String(valor || '').trim().toLowerCase();
+    if (limpio === 'cuotas' || limpio === 'cuotas_contado') return 'cuotas_contado';
+    if (limpio === 'credito') return 'credito';
+    if (limpio === 'contado') return 'contado';
+    return '';
+};
+
+const formaPagoPredefinida = computed(() =>
+    normalizarFormaPagoInicial(props.validacion.forma_pago || props.validacion.datos_ingreso?.forma_pago || ''),
+);
+const tieneFormaPagoPredefinidaParticular = computed(
+    () => esParticular.value && formaPagoPredefinida.value !== '',
+);
+const editandoFormaPago = ref(false);
+
+const etiquetaFormaPago = (valor) => {
+    if (valor === 'credito') return 'Crédito';
+    if (valor === 'cuotas_contado' || valor === 'cuotas') return 'Cuotas de contado';
+    return 'De contado';
+};
+
+const costoAdquisicion = computed(() =>
+    Number(props.validacion.costo_adquisicion ?? props.validacion.datos_ingreso?.costo_adquisicion ?? 0),
+);
+
+const crearCuotaVacia = () => ({
+    comprobante: null,
+    monto: '',
+    fecha_pago: hoyIso,
+    fecha_comprobante: hoyIso,
+    nombre_pagador: '',
+    beneficiario: '',
+    numero_comprobante: '',
+    banco_comprobante: '',
+    lectura_manual_forzada: false,
+    datos_ocr_comprobante: '',
+});
+
 const pagoForm = useForm({
-    forma_pago: 'contado',
+    forma_pago: formaPagoPredefinida.value || 'contado',
     fecha_vencimiento: '',
     observaciones: '',
     fecha_pago: hoyIso,
+    fecha_comprobante: hoyIso,
+    nombre_pagador: '',
+    beneficiario: '',
+    numero_comprobante: '',
+    banco_comprobante: '',
+    lectura_manual_forzada: false,
+    datos_ocr_comprobante: '',
+    monto_contado: costoAdquisicion.value > 0 ? costoAdquisicion.value : '',
     documento_comprobante: null,
-    cuotas: [
-        { comprobante: null, monto: '', fecha_pago: hoyIso },
-    ],
+    cuotas: [crearCuotaVacia()],
 });
 
 const abonoForm = useForm({
     comprobante: null,
     monto: '',
     fecha_pago: hoyIso,
+    fecha_comprobante: hoyIso,
+    nombre_pagador: '',
+    beneficiario: '',
+    numero_comprobante: '',
+    banco_comprobante: '',
+    lectura_manual_forzada: false,
+    datos_ocr_comprobante: '',
 });
-const abonoInputRef = ref(null);
+const claveResetAbono = ref(0);
 
-const costoAdquisicion = computed(() =>
-    Number(props.validacion.costo_adquisicion ?? props.validacion.datos_ingreso?.costo_adquisicion ?? 0),
-);
 const sumaCuotas = computed(() =>
     pagoForm.cuotas.reduce((acc, item) => acc + (Number(item.monto) || 0), 0),
 );
@@ -60,7 +114,7 @@ const agregarCuota = () => {
     if (!puedeAgregarCuota.value) {
         return;
     }
-    pagoForm.cuotas.push({ comprobante: null, monto: '', fecha_pago: hoyIso });
+    pagoForm.cuotas.push(crearCuotaVacia());
 };
 
 const eliminarCuota = (index) => {
@@ -78,9 +132,9 @@ const puedeEnviarFormaPago = computed(() => {
         return Boolean(pagoForm.fecha_vencimiento);
     }
     if (pagoForm.forma_pago === 'contado') {
-        return Boolean(pagoForm.documento_comprobante);
+        return Boolean(pagoForm.documento_comprobante) && Number(pagoForm.monto_contado || costoAdquisicion.value) > 0;
     }
-    if (pagoForm.forma_pago === 'cuotas') {
+    if (pagoForm.forma_pago === 'cuotas' || pagoForm.forma_pago === 'cuotas_contado') {
         if (excedeCostoAdquisicion.value || pagoForm.cuotas.length === 0) {
             return false;
         }
@@ -107,12 +161,31 @@ const enviarFormaPago = () => {
                 return {
                     forma_pago: 'contado',
                     documento_comprobante: data.documento_comprobante,
-                    fecha_pago: data.fecha_pago,
+                    monto: data.monto_contado || costoAdquisicion.value,
+                    fecha_pago: data.fecha_comprobante || data.fecha_pago || hoyIso,
+                    fecha_comprobante: data.fecha_comprobante || hoyIso,
+                    nombre_pagador: data.nombre_pagador,
+                    beneficiario: data.beneficiario,
+                    numero_comprobante: data.numero_comprobante,
+                    banco_comprobante: data.banco_comprobante,
+                    lectura_manual_forzada: Boolean(data.lectura_manual_forzada),
+                    datos_ocr_comprobante: data.datos_ocr_comprobante,
                 };
             }
             return {
-                forma_pago: 'cuotas',
-                cuotas: data.cuotas,
+                forma_pago: 'cuotas_contado',
+                cuotas: data.cuotas.map((c) => ({
+                    comprobante: c.comprobante,
+                    monto: c.monto,
+                    fecha_pago: c.fecha_comprobante || c.fecha_pago || hoyIso,
+                    fecha_comprobante: c.fecha_comprobante || hoyIso,
+                    nombre_pagador: c.nombre_pagador,
+                    beneficiario: c.beneficiario,
+                    numero_comprobante: c.numero_comprobante,
+                    banco_comprobante: c.banco_comprobante,
+                    lectura_manual_forzada: Boolean(c.lectura_manual_forzada),
+                    datos_ocr_comprobante: c.datos_ocr_comprobante,
+                })),
             };
         })
         .post(route('validacion-documentos.pago.store', props.validacion.id), {
@@ -126,17 +199,23 @@ const registrarAbonoAdicional = () => {
     if (!abonoForm.comprobante || Number(abonoForm.monto) <= 0 || abonoExcedeSaldo.value) {
         return;
     }
-    abonoForm.post(route('validacion-documentos.pago.abono', props.validacion.id), {
-        preserveScroll: true,
-        forceFormData: true,
-        onSuccess: () => {
-            abonoForm.reset();
-            abonoForm.fecha_pago = hoyIso;
-            if (abonoInputRef.value) {
-                abonoInputRef.value.value = '';
-            }
-        },
-    });
+    abonoForm
+        .transform((data) => ({
+            ...data,
+            fecha_pago: data.fecha_comprobante || data.fecha_pago || hoyIso,
+            lectura_manual_forzada: Boolean(data.lectura_manual_forzada),
+        }))
+        .post(route('validacion-documentos.pago.abono', props.validacion.id), {
+            preserveScroll: true,
+            forceFormData: true,
+            onSuccess: () => {
+                abonoForm.reset();
+                abonoForm.fecha_pago = hoyIso;
+                abonoForm.fecha_comprobante = hoyIso;
+                claveResetAbono.value += 1;
+            },
+            onFinish: () => abonoForm.transform((data) => data),
+        });
 };
 </script>
 
@@ -148,7 +227,7 @@ const registrarAbonoAdicional = () => {
                     Gestión de Pagos e Ingreso a Inventario
                 </h3>
                 <p class="mt-0.5 text-xs text-gray-300">
-                    Registra la forma de pago (contado, cuotas o crédito) para incorporar el vehículo al inventario y asentar su movimiento en el Kardex.
+                    Registra la forma de pago (contado, cuotas o crédito) con lectura inteligente IA de comprobantes. Se sincroniza automáticamente con Pagos y Costos y Kardex.
                 </p>
             </div>
             <div class="shrink-0 rounded-md border border-yellow-500/40 bg-gray-800 px-4 py-2 text-right">
@@ -169,6 +248,16 @@ const registrarAbonoAdicional = () => {
             Este expediente fue rechazado. Debe reenviarse y aprobarse antes de registrar una forma de pago.
         </div>
 
+        <div
+            v-else-if="validacion.requiere_checklist_previo_pagos"
+            role="alert"
+            class="m-5 rounded-lg border-2 border-amber-300 bg-amber-50 p-4 text-xs text-amber-950"
+        >
+            <p class="font-extrabold">
+                ⏳ Pendiente: El Vendedor debe completar primero el Checklist de Recepción del vehículo (herramientas y estado general) antes de habilitar la carga de comprobantes de pago.
+            </p>
+        </div>
+
         <!-- FORMULARIO ACTIVO DE FORMA DE PAGO -->
         <form
             v-else-if="validacion.estado_revision === 'pendiente_comprobante'"
@@ -183,7 +272,44 @@ const registrarAbonoAdicional = () => {
                 <p v-for="(err, key) in pagoForm.errors" :key="key">{{ err }}</p>
             </div>
 
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <!-- FORMA DE PAGO: PRECARGADA CON EDICIÓN DISCRETA EN PARTICULAR, SELECTOR DIRECTO EN EMPRESA/NUEVOS -->
+            <div v-if="tieneFormaPagoPredefinidaParticular" class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-4 py-2.5">
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span class="font-semibold text-indigo-900">Forma de pago definida en ingreso:</span>
+                        <span class="rounded-full bg-indigo-700 px-3 py-0.5 text-xs font-extrabold text-white">
+                            {{ etiquetaFormaPago(pagoForm.forma_pago) }}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        class="text-[11px] font-semibold text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
+                        @click="editandoFormaPago = !editandoFormaPago"
+                    >
+                        {{ editandoFormaPago ? 'Cerrar cambio' : '✎ Cambiar' }}
+                    </button>
+                </div>
+
+                <div
+                    v-if="editandoFormaPago"
+                    class="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-3 sm:max-w-sm"
+                >
+                    <label for="forma-pago-select" class="block text-[11px] font-semibold text-gray-600">
+                        Corregir forma de pago (solo si hubo error en el ingreso):
+                    </label>
+                    <select
+                        id="forma-pago-select"
+                        v-model="pagoForm.forma_pago"
+                        class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-xs focus:border-indigo-500 focus:ring-indigo-500"
+                    >
+                        <option value="contado">De contado</option>
+                        <option value="credito">Crédito</option>
+                        <option value="cuotas_contado">Cuotas de contado</option>
+                    </select>
+                </div>
+            </div>
+
+            <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                     <label for="forma-pago-select" class="block text-sm font-semibold text-gray-800">
                         Forma de Pago *
@@ -193,9 +319,9 @@ const registrarAbonoAdicional = () => {
                         v-model="pagoForm.forma_pago"
                         class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
                     >
-                        <option value="contado">Contado (pago total)</option>
-                        <option value="cuotas">Cuotas / Abonos múltiples</option>
+                        <option value="contado">De contado</option>
                         <option value="credito">Crédito</option>
+                        <option value="cuotas_contado">Cuotas de contado</option>
                     </select>
                 </div>
             </div>
@@ -245,9 +371,9 @@ const registrarAbonoAdicional = () => {
                 </div>
             </div>
 
-            <!-- OPCIÓN 2: CUOTAS / ABONOS MÚLTIPLES -->
+            <!-- OPCIÓN 2: CUOTAS DE CONTADO / ABONOS MÚLTIPLES CON LECTOR IA REUTILIZABLE -->
             <div
-                v-else-if="pagoForm.forma_pago === 'cuotas'"
+                v-else-if="pagoForm.forma_pago === 'cuotas' || pagoForm.forma_pago === 'cuotas_contado'"
                 class="space-y-4 rounded-lg border border-amber-200 bg-amber-50/40 p-4"
             >
                 <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -290,91 +416,48 @@ const registrarAbonoAdicional = () => {
                     <div
                         v-for="(cuota, idx) in pagoForm.cuotas"
                         :key="idx"
-                        class="grid grid-cols-1 items-end gap-3 rounded-md border border-gray-200 bg-white p-3 sm:grid-cols-12"
+                        class="space-y-2 rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs"
                     >
-                        <div class="sm:col-span-5">
-                            <label :for="`cuota-archivo-${idx}`" class="block text-xs font-medium text-gray-700">
-                                Comprobante #{{ idx + 1 }} *
-                            </label>
-                            <input
-                                :id="`cuota-archivo-${idx}`"
-                                type="file"
-                                accept="image/jpeg,image/png,image/webp,.pdf"
-                                required
-                                class="mt-1 block w-full text-xs text-gray-600 file:mr-2 file:rounded file:border-0 file:bg-emerald-700 file:px-2.5 file:py-1.5 file:text-white hover:file:bg-emerald-600"
-                                @change="cuota.comprobante = $event.target.files[0] || null"
-                            />
-                        </div>
-                        <div class="sm:col-span-3">
-                            <label :for="`cuota-monto-${idx}`" class="block text-xs font-medium text-gray-700">
-                                Valor del abono ($) *
-                            </label>
-                            <input
-                                :id="`cuota-monto-${idx}`"
-                                v-model="cuota.monto"
-                                type="number"
-                                step="0.01"
-                                min="0.01"
-                                required
-                                placeholder="0.00"
-                                class="mt-1 block w-full rounded-md border-gray-300 font-mono text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
-                            />
-                        </div>
-                        <div class="sm:col-span-3">
-                            <label :for="`cuota-fecha-${idx}`" class="block text-xs font-medium text-gray-700">
-                                Fecha de pago
-                            </label>
-                            <input
-                                :id="`cuota-fecha-${idx}`"
-                                v-model="cuota.fecha_pago"
-                                type="date"
-                                class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm"
-                            />
-                        </div>
-                        <div class="flex justify-end sm:col-span-1">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs font-extrabold uppercase tracking-wide text-gray-800">
+                                Comprobante de Cuota #{{ idx + 1 }}
+                            </span>
                             <button
                                 v-if="pagoForm.cuotas.length > 1"
                                 type="button"
-                                class="rounded bg-red-100 px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-200"
+                                class="rounded bg-red-100 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-200"
                                 title="Quitar cuota"
                                 @click="eliminarCuota(idx)"
                             >
-                                ✕
+                                ✕ Quitar
                             </button>
                         </div>
+
+                        <LectorComprobanteForm
+                            :form="cuota"
+                            modulo="validacion_documentos"
+                            campo-monto="monto"
+                            campo-archivo="comprobante"
+                        />
                     </div>
                 </div>
             </div>
 
-            <!-- OPCIÓN 3: CONTADO -->
+            <!-- OPCIÓN 3: CONTADO CON LECTOR IA REUTILIZABLE -->
             <div
                 v-else
-                class="grid grid-cols-1 gap-4 rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 sm:grid-cols-2"
+                class="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4"
             >
-                <div>
-                    <label for="contado-comprobante" class="block text-xs font-semibold text-gray-800">
-                        Comprobante de pago por el valor total ({{ formatearMoneda(costoAdquisicion) }}) *
-                    </label>
-                    <input
-                        id="contado-comprobante"
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,.pdf"
-                        required
-                        class="mt-1 block w-full text-xs text-gray-600 file:mr-2 file:rounded-md file:border-0 file:bg-emerald-700 file:px-3 py-1.5 file:text-white hover:file:bg-emerald-600"
-                        @change="pagoForm.documento_comprobante = $event.target.files[0] || null"
-                    />
-                </div>
-                <div>
-                    <label for="contado-fecha-pago" class="block text-xs font-semibold text-gray-800">
-                        Fecha de pago
-                    </label>
-                    <input
-                        id="contado-fecha-pago"
-                        v-model="pagoForm.fecha_pago"
-                        type="date"
-                        class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
+                <p class="text-xs font-bold text-emerald-950">
+                    Comprobante de pago de contado (Referencia adquisición: {{ formatearMoneda(costoAdquisicion) }})
+                </p>
+
+                <LectorComprobanteForm
+                    :form="pagoForm"
+                    modulo="validacion_documentos"
+                    campo-monto="monto_contado"
+                    campo-archivo="documento_comprobante"
+                />
             </div>
 
             <div class="flex justify-end">
@@ -393,7 +476,7 @@ const registrarAbonoAdicional = () => {
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-3">
                     <span class="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold uppercase text-emerald-800">
-                        Forma de pago: {{ validacion.forma_pago || 'Contado' }}
+                        Forma de pago: {{ etiquetaFormaPago(validacion.forma_pago || 'contado') }}
                     </span>
                     <span class="text-xs text-gray-600">
                         Total pagado: <strong class="font-mono text-gray-900">{{ formatearMoneda(totalPagadoRegistrado) }}</strong>
@@ -432,6 +515,7 @@ const registrarAbonoAdicional = () => {
                         <tr>
                             <th class="px-4 py-2.5">Tipo</th>
                             <th class="px-4 py-2.5">Fecha</th>
+                            <th class="px-4 py-2.5">Ordenante / Ref.</th>
                             <th class="px-4 py-2.5 text-right">Monto</th>
                             <th class="px-4 py-2.5">Registrado por</th>
                             <th class="px-4 py-2.5 text-right">Comprobante</th>
@@ -440,7 +524,17 @@ const registrarAbonoAdicional = () => {
                     <tbody class="divide-y divide-gray-100 bg-white">
                         <tr v-for="pago in validacion.pagos" :key="pago.id_pago">
                             <td class="px-4 py-2.5 font-semibold uppercase text-gray-800">{{ pago.tipo_pago }}</td>
-                            <td class="px-4 py-2.5 text-gray-600">{{ pago.fecha_pago }}</td>
+                            <td class="px-4 py-2.5 text-gray-600">{{ pago.fecha_comprobante || pago.fecha_pago }}</td>
+                            <td class="px-4 py-2.5 text-gray-700">
+                                <div v-if="pago.nombre_pagador" class="font-semibold text-gray-900">
+                                    {{ pago.nombre_pagador }}
+                                </div>
+                                <div class="text-[11px] text-gray-500">
+                                    <span v-if="pago.numero_comprobante" class="font-mono">Ref: {{ pago.numero_comprobante }}</span>
+                                    <span v-if="pago.banco_comprobante"> · {{ pago.banco_comprobante }}</span>
+                                    <span v-if="!pago.nombre_pagador && !pago.numero_comprobante">—</span>
+                                </div>
+                            </td>
                             <td class="px-4 py-2.5 text-right font-mono font-bold text-gray-900">{{ formatearMoneda(pago.monto) }}</td>
                             <td class="px-4 py-2.5 text-gray-600">{{ pago.registrado_por || 'N/D' }}</td>
                             <td class="px-4 py-2.5 text-right">
@@ -456,7 +550,7 @@ const registrarAbonoAdicional = () => {
                 </table>
             </div>
 
-            <!-- AÑADIR OTRO COMPROBANTE / CUOTA MIENTRAS EXISTA SALDO PENDIENTE -->
+            <!-- AÑADIR OTRO COMPROBANTE / CUOTA CON LECTOR IA MIENTRAS EXISTA SALDO PENDIENTE -->
             <form
                 v-if="saldoPendienteRegistrado > 0.009"
                 class="space-y-3 rounded-lg border border-amber-200 bg-amber-50/50 p-4"
@@ -478,48 +572,23 @@ const registrarAbonoAdicional = () => {
                 <p v-if="abonoExcedeSaldo" role="alert" class="text-xs font-semibold text-red-700">
                     El valor ingresado excede el saldo pendiente ({{ formatearMoneda(saldoPendienteRegistrado) }}).
                 </p>
-                <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-12">
-                    <div class="sm:col-span-5">
-                        <label class="block text-xs font-medium text-gray-700">Nuevo comprobante *</label>
-                        <input
-                            ref="abonoInputRef"
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,.pdf"
-                            required
-                            class="mt-1 block w-full text-xs text-gray-600 file:mr-2 file:rounded file:border-0 file:bg-emerald-700 file:px-2.5 file:py-1.5 file:text-white hover:file:bg-emerald-600"
-                            @change="abonoForm.comprobante = $event.target.files[0] || null"
-                        />
-                    </div>
-                    <div class="sm:col-span-3">
-                        <label class="block text-xs font-medium text-gray-700">Valor del abono ($) *</label>
-                        <input
-                            v-model="abonoForm.monto"
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            :max="saldoPendienteRegistrado"
-                            required
-                            placeholder="0.00"
-                            class="mt-1 block w-full rounded-md border-gray-300 font-mono text-sm shadow-sm"
-                        />
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block text-xs font-medium text-gray-700">Fecha</label>
-                        <input
-                            v-model="abonoForm.fecha_pago"
-                            type="date"
-                            class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm"
-                        />
-                    </div>
-                    <div class="sm:col-span-2">
-                        <button
-                            type="submit"
-                            :disabled="abonoForm.processing || !abonoForm.comprobante || Number(abonoForm.monto) <= 0 || abonoExcedeSaldo"
-                            class="w-full rounded-md bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                            {{ abonoForm.processing ? 'Guardando...' : 'Agregar cuota' }}
-                        </button>
-                    </div>
+
+                <LectorComprobanteForm
+                    :key="claveResetAbono"
+                    :form="abonoForm"
+                    modulo="validacion_documentos"
+                    campo-monto="monto"
+                    campo-archivo="comprobante"
+                />
+
+                <div class="flex justify-end">
+                    <button
+                        type="submit"
+                        :disabled="abonoForm.processing || !abonoForm.comprobante || Number(abonoForm.monto) <= 0 || abonoExcedeSaldo"
+                        class="rounded-md bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                        {{ abonoForm.processing ? 'Guardando...' : 'Agregar cuota y sincronizar en Pagos y Costos' }}
+                    </button>
                 </div>
             </form>
         </div>

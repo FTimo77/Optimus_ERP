@@ -157,7 +157,10 @@ class AuditoriaVehicularService
                     $resumenAuditoria['cuv'] = $resumenAnterior['cuv'];
                 }
 
+                $lugarMatricula = trim((string) ($datosMatricula['lugar_matricula'] ?? '')) ?: null;
+
                 $validacionExistente->update([
+                    'lugar_matricula' => $lugarMatricula ?? $validacionExistente->lugar_matricula,
                     'ruta_documento' => $rutaDocumento,
                     'mime_type' => $archivo->getMimeType() ?? 'application/octet-stream',
                     'datos_documento' => $datosMatricula,
@@ -173,8 +176,11 @@ class AuditoriaVehicularService
 
                 $validacion = $validacionExistente->fresh();
             } else {
+                $lugarMatricula = trim((string) ($datosMatricula['lugar_matricula'] ?? '')) ?: null;
+
                 $validacion = ValidacionDocumento::create([
                     'placa' => $placa,
+                    'lugar_matricula' => $lugarMatricula,
                     'categoria_ingreso' => 'particular',
                     'ruta_documento' => $rutaDocumento,
                     'mime_type' => $archivo->getMimeType() ?? 'application/octet-stream',
@@ -227,6 +233,120 @@ class AuditoriaVehicularService
             'campos_axis_pendientes' => $camposAxisPendientes,
             'resumen_auditoria' => $validacion->resumen_auditoria,
         ]);
+    }
+
+    /**
+     * Corrige manualmente la lectura OCR de la matrícula (placa y opcionalmente chasis/motor),
+     * re-ejecuta la auditoría contra las fuentes oficiales y actualiza el expediente.
+     *
+     * @param  Closure(string, string, string): int  $ejecutarAuditoriaCompleta
+     * @return array{placa: string, axis_actualizado: bool, alertas_criticas: int, validacion: ValidacionDocumento}
+     */
+    public function reAuditarConLecturaCorregida(
+        ValidacionDocumento $validacion,
+        string $placaCorregida,
+        ?string $chasisCorregido,
+        ?string $motorCorregido,
+        Closure $ejecutarAuditoriaCompleta,
+    ): array {
+        $placa = $this->geminiOcrService->normalizarPlacaEcuatoriana($placaCorregida);
+
+        $datosMatricula = is_array($validacion->datos_documento) ? $validacion->datos_documento : [];
+        $datosMatricula['placa'] = $placa;
+
+        if ($chasisCorregido !== null && trim($chasisCorregido) !== '') {
+            $datosMatricula['chasis'] = strtoupper(trim($chasisCorregido));
+        }
+        if ($motorCorregido !== null && trim($motorCorregido) !== '') {
+            $datosMatricula['motor'] = strtoupper(trim($motorCorregido));
+        }
+
+        $cedulaPropietario = $datosMatricula['cedula_propietario'] ?? '';
+        $cedulaDoc = is_scalar($cedulaPropietario)
+            ? preg_replace('/[^0-9]/', '', trim((string) $cedulaPropietario))
+            : '';
+
+        if (is_string($cedulaDoc) && preg_match('/^(\d{10})001$/', $cedulaDoc, $partesCedula)) {
+            $cedulaDoc = $partesCedula[1];
+        }
+
+        $archivoTemp = storage_path('app/auditoria_'.bin2hex(random_bytes(12)).'.json');
+        if (file_exists($archivoTemp)) {
+            @unlink($archivoTemp);
+        }
+
+        $codigoSalidaAuditoria = $ejecutarAuditoriaCompleta($placa, $archivoTemp, (string) $cedulaDoc);
+
+        $paquete = null;
+        if (file_exists($archivoTemp)) {
+            $contenidoArchivo = file_get_contents($archivoTemp);
+            @unlink($archivoTemp);
+            $paquete = is_string($contenidoArchivo) ? json_decode($contenidoArchivo, true) : null;
+        } else {
+            Log::warning('Vehicle re-audit after OCR correction did not produce an output file.', [
+                'exit_code' => $codigoSalidaAuditoria,
+                'plate' => $placa,
+            ]);
+        }
+
+        $resumenSRI = $this->procesarSri($paquete);
+        $resumenMultas = $this->procesarMultas($paquete);
+        $nombrePropietarioWeb = is_array($paquete) ? trim((string) ($paquete['propietario']['nombre'] ?? '')) : '';
+
+        [$datosOficialesNuevos, $axisDisponible, $motivoFalloAxis] = $this->procesarAxis(
+            $paquete,
+            $placa,
+            $nombrePropietarioWeb,
+            $resumenSRI,
+            $resumenMultas,
+            is_array($paquete),
+        );
+
+        $resumenAnterior = is_array($validacion->resumen_auditoria) ? $validacion->resumen_auditoria : [];
+
+        if ($axisDisponible) {
+            $datosOficiales = $datosOficialesNuevos;
+            $resumenAuditoria = [
+                'multas' => $resumenMultas,
+                'amt' => $this->procesarFuenteMultaDirecta($paquete, 'amt', 'AMT (Quito)'),
+                'cte' => $this->procesarFuenteMultaDirecta($paquete, 'cte', 'CTE (Comisión de Tránsito)'),
+                'atm' => $this->procesarFuenteMultaDirecta($paquete, 'atm', 'ATM (Guayaquil)'),
+                'sri' => $resumenSRI,
+                'propietarios' => $this->procesarTransferenciasSri($paquete),
+                'fiscalia' => $this->procesarFiscaliaPlaca($paquete),
+                'fiscalia_cedula' => $this->procesarFiscaliaCedula($paquete, (string) $cedulaDoc),
+                'supa' => $this->procesarSupa($paquete, (string) $cedulaDoc),
+                'satje' => $this->procesarSatje($paquete, (string) $cedulaDoc),
+                'total_deudas' => round(($resumenMultas['total'] ?? 0) + ($resumenSRI['total'] ?? 0), 2),
+            ];
+            if (isset($resumenAnterior['cuv'])) {
+                $resumenAuditoria['cuv'] = $resumenAnterior['cuv'];
+            }
+        } else {
+            $datosOficiales = is_array($validacion->datos_oficiales) ? $validacion->datos_oficiales : $datosOficialesNuevos;
+            $resumenAuditoria = $resumenAnterior;
+        }
+
+        [$comparacion, $alertasCriticas] = $this->compararMatriculaConOficiales(
+            $datosMatricula,
+            $datosOficiales,
+            $axisDisponible ? $motivoFalloAxis : null,
+        );
+
+        $validacion->update([
+            'datos_documento' => $datosMatricula,
+            'datos_oficiales' => $datosOficiales,
+            'comparacion' => $comparacion,
+            'resumen_auditoria' => $resumenAuditoria,
+            'alertas_criticas' => $alertasCriticas,
+        ]);
+
+        return [
+            'placa' => $placa,
+            'axis_actualizado' => $axisDisponible,
+            'alertas_criticas' => $alertasCriticas,
+            'validacion' => $validacion->fresh(),
+        ];
     }
 
     /**
@@ -711,15 +831,42 @@ class AuditoriaVehicularService
     }
 
     /**
-     * @return array{total_traspasos: int, mensaje: string}
+     * @return array{total_traspasos: int, fechas_transferencias: list<string>, mensaje: string}
      */
     private function procesarTransferenciasSri(mixed $paquete): array
     {
         $infoSRI = is_array($paquete['sri'] ?? null) ? $paquete['sri'] : [];
+        $fechasRaw = $infoSRI['fechas_transferencias']
+            ?? $infoSRI['transferencias_dominio']
+            ?? [];
+
+        $fechasLimpias = [];
+        if (is_array($fechasRaw)) {
+            foreach ($fechasRaw as $item) {
+                if (is_string($item)) {
+                    $valor = trim($item);
+                } elseif (is_array($item)) {
+                    $valor = trim((string) ($item['fechaDePago'] ?? $item['fecha'] ?? ''));
+                } else {
+                    $valor = '';
+                }
+
+                if ($valor !== '' && ! in_array($valor, $fechasLimpias, true)) {
+                    $fechasLimpias[] = $valor;
+                }
+            }
+        }
+
+        rsort($fechasLimpias);
+
         $totalTransferencias = (int) ($infoSRI['total_transferencias'] ?? 0);
+        if ($totalTransferencias === 0 && $fechasLimpias !== []) {
+            $totalTransferencias = count($fechasLimpias);
+        }
 
         return [
             'total_traspasos' => $totalTransferencias,
+            'fechas_transferencias' => $fechasLimpias,
             'mensaje' => $totalTransferencias > 0
                 ? "Se registran {$totalTransferencias} transferencia(s) de dominio históricas en el SRI."
                 : 'No se registran transferencias de dominio previas en el SRI.',
@@ -747,6 +894,40 @@ class AuditoriaVehicularService
                 'mensaje' => "{$nombreFuente} no respondió en este intento. Verifique manualmente o reintente.",
                 'listado' => [],
             ];
+        }
+
+        if ($clave === 'amt') {
+            $mensajeRawAmt = trim((string) ($raw['message'] ?? $raw['mensaje'] ?? $raw['error'] ?? ''));
+            $codRetornoAmt = trim((string) ($raw['codRetorno'] ?? ''));
+            $noRegistradoAmt = ($raw['no_registrado_amt'] ?? false) === true
+                || (
+                    ($raw['ok'] ?? true) === false
+                    && (
+                        $codRetornoAmt === '0002'
+                        || preg_match('/no se encontr[oó] veh[ií]culo/iu', $mensajeRawAmt) === 1
+                    )
+                );
+
+            if ($noRegistradoAmt) {
+                return [
+                    'ok' => true,
+                    'fuente' => 'AMT',
+                    'nombre' => $nombreFuente,
+                    'no_registrado_amt' => true,
+                    'codRetorno' => $codRetornoAmt !== '' ? $codRetornoAmt : '0002',
+                    'mostrar_multas' => false,
+                    'tiene_multas' => false,
+                    'requiere_revision_manual' => false,
+                    'cantidad' => 0,
+                    'total' => null,
+                    'total_multas' => null,
+                    'error' => null,
+                    'mensaje' => 'Vehículo no registrado en AMT',
+                    'listado' => [],
+                    'propietario_detectado' => null,
+                    'cedula_detectada' => null,
+                ];
+            }
         }
 
         $ok = ($raw['ok'] ?? false) === true;
@@ -817,6 +998,9 @@ class AuditoriaVehicularService
         }
 
         if ($clave === 'amt') {
+            $resultado['no_registrado_amt'] = false;
+            $resultado['mostrar_multas'] = true;
+            $resultado['total_multas'] = $totalReportado;
             $resultado['propietario_detectado'] = is_scalar($raw['propietario_detectado'] ?? null) ? (string) $raw['propietario_detectado'] : null;
             $resultado['cedula_detectada'] = is_scalar($raw['cedula_detectada'] ?? null) ? (string) $raw['cedula_detectada'] : null;
         }

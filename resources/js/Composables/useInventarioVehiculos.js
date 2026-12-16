@@ -158,13 +158,17 @@ export const documentosFaltantes = (auto) => {
     const tipoContratoNombre = (auto.tipo_contrato?.nombre || auto.tipo_contrato_nombre || '').trim().toLowerCase();
     const esFirmaDirecta = tipoContratoNombre === 'firma directa' || auto.requiere_documento_contrato === false;
     if (!esFirmaDirecta) {
-        const estadoContrato = estadoItem('contrato_legalizado');
-        if (auto.contrato_pendiente) {
-            faltantes.push({ texto: 'Contrato (sin archivo)', severidad: 'amber' });
-        } else if (estadoContrato === 'pendiente_recepcion') {
-            faltantes.push({ texto: 'Contrato (pend. recibir)', severidad: 'amber' });
-        } else if (estadoContrato !== 'recibido') {
-            faltantes.push({ texto: 'Contrato', severidad: 'red' });
+        const contratoEnPosesion = Boolean(
+            auto.contrato_en_posesion
+            || auto.control_firmas_contrato?.contrato_en_posesion
+            || auto.control_firmas_contrato?.contrato_en_oficina,
+        );
+        const faltaContratoFisico = auto.falta_contrato_fisico !== undefined
+            ? Boolean(auto.falta_contrato_fisico)
+            : !contratoEnPosesion;
+
+        if (faltaContratoFisico) {
+            faltantes.push({ texto: 'Falta contrato físico', severidad: 'red' });
         }
     }
 

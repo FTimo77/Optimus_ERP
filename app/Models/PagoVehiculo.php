@@ -18,6 +18,13 @@ class PagoVehiculo extends Model
         'monto',
         'tipo_pago',
         'fecha_pago',
+        'fecha_comprobante',
+        'nombre_pagador',
+        'beneficiario',
+        'numero_comprobante',
+        'banco_comprobante',
+        'lectura_manual_forzada',
+        'datos_ocr_comprobante',
         'registrado_por',
     ];
 
@@ -29,6 +36,9 @@ class PagoVehiculo extends Model
         return [
             'monto' => 'decimal:2',
             'fecha_pago' => 'date:Y-m-d',
+            'fecha_comprobante' => 'date:Y-m-d',
+            'lectura_manual_forzada' => 'boolean',
+            'datos_ocr_comprobante' => 'array',
         ];
     }
 

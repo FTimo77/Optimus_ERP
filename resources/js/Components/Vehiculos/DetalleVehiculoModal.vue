@@ -2,6 +2,7 @@
 import DetalleCustodiaDocumentos from '@/Components/Vehiculos/DetalleCustodiaDocumentos.vue';
 import DetalleCustodiaHerramientas from '@/Components/Vehiculos/DetalleCustodiaHerramientas.vue';
 import DetalleExpedienteDocumental from '@/Components/Vehiculos/DetalleExpedienteDocumental.vue';
+import SeccionTramitesAdministrativos from '@/Components/Vehiculos/SeccionTramitesAdministrativos.vue';
 import DetalleGestionLlaves from '@/Components/Vehiculos/DetalleGestionLlaves.vue';
 import DetalleInformacionGeneral from '@/Components/Vehiculos/DetalleInformacionGeneral.vue';
 import DetalleMultasVehiculo from '@/Components/Vehiculos/DetalleMultasVehiculo.vue';
@@ -78,11 +79,8 @@ const esMetodoEmpresaONuevo = computed(() =>
     ['nuevos', 'empresa'].includes(String(props.vehiculo.metodo_ingreso || '').trim().toLowerCase()),
 );
 
-const mostrarCustodiaDocumentos = computed(() =>
-    puedeGestionarCustodiaPatio.value
-    && (!props.vehiculo.venta_documentacion_fisica
-        || props.vehiculo.custodia_actual?.some((c) => c.estado === 'pendiente_recepcion')),
-);
+// La sección C. Entrega - Recepción de Documentos y Llaves es siempre visible para todos los roles
+const mostrarCustodiaDocumentos = computed(() => true);
 
 const mostrarRecepcionDocumentacionVenta = computed(() =>
     (props.usuarioActual?.es_admin || props.usuarioActual?.es_administrativo)
@@ -263,6 +261,19 @@ const seccionesNavegacion = computed(() => {
             titulo: 'Multas / Tránsito',
             icono: '🚦',
             estado: Number(props.vehiculo.multas_pendientes_count || 0) > 0 ? 'alerta' : 'ok',
+        });
+    }
+
+    if (props.usuarioActual?.es_admin || props.usuarioActual?.es_administrativo) {
+        const tr = props.vehiculo.tramites_administrativos || {};
+        const tieneAlertaTramite = Boolean(tr.alerta_verificar_propietario_empresa)
+            || (Boolean(tr.solicitar_matricula) && !Boolean(tr.matricula_saldada))
+            || (Boolean(tr.solicitar_transferencia) && !Boolean(tr.transferencia_saldada));
+        lista.push({
+            id: 'sec-tramites-admin',
+            titulo: 'Matrícula / Traspaso',
+            icono: '📋',
+            estado: tieneAlertaTramite ? 'pendiente' : (tr.transferencia_empresa_verificada ? 'ok' : 'neutro'),
         });
     }
 
@@ -693,6 +704,14 @@ onUnmounted(() => {
                             :vehiculo="vehiculo"
                             @placa-actualizada="(nuevaPlaca) => emit('placa-actualizada', nuevaPlaca)"
                         />
+                    </div>
+
+                    <div
+                        v-if="usuarioActual?.es_admin || usuarioActual?.es_administrativo"
+                        id="sec-tramites-admin"
+                        class="scroll-mt-4"
+                    >
+                        <SeccionTramitesAdministrativos :vehiculo="vehiculo" />
                     </div>
 
                     <div v-if="esMetodoEmpresaONuevo" id="sec-llaves" class="scroll-mt-4">

@@ -126,6 +126,18 @@ const fuentesMultasDirectas = computed(() => {
         { key: 'atm', titulo: 'ATM (Guayaquil)', data: r.atm },
     ].filter((item) => Boolean(item.data));
 });
+
+const esNoRegistradoAmt = (fuente) => {
+    if (fuente?.key !== 'amt' || !fuente?.data) {
+        return false;
+    }
+    if (fuente.data.no_registrado_amt === true) {
+        return true;
+    }
+    const msg = String(fuente.data.message || fuente.data.mensaje || fuente.data.error || '');
+    return String(fuente.data.codRetorno || '') === '0002'
+        || /no se encontr[oó] veh[ií]culo/i.test(msg);
+};
 </script>
 
 <template>
@@ -435,11 +447,13 @@ const fuentesMultasDirectas = computed(() => {
                         role="button"
                         tabindex="0"
                         class="cursor-pointer rounded-lg border p-4 transition"
-                        :class="!fuente.data?.ok
-                            ? 'border-amber-500 bg-amber-950/40 hover:ring-1 hover:ring-amber-400'
-                            : fuente.data?.tiene_multas
-                                ? 'border-red-500 bg-red-950/50 hover:ring-2 hover:ring-red-400'
-                                : 'border-green-600 bg-green-950/40 hover:ring-1 hover:ring-green-400'"
+                        :class="esNoRegistradoAmt(fuente)
+                            ? 'border-slate-500/80 bg-slate-800/60 hover:ring-1 hover:ring-sky-400'
+                            : !fuente.data?.ok
+                                ? 'border-amber-500 bg-amber-950/40 hover:ring-1 hover:ring-amber-400'
+                                : fuente.data?.tiene_multas
+                                    ? 'border-red-500 bg-red-950/50 hover:ring-2 hover:ring-red-400'
+                                    : 'border-green-600 bg-green-950/40 hover:ring-1 hover:ring-green-400'"
                         @click="abrirModulo(fuente.key)"
                         @keydown.enter.prevent="abrirModulo(fuente.key)"
                         @keydown.space.prevent="abrirModulo(fuente.key)"
@@ -448,29 +462,41 @@ const fuentesMultasDirectas = computed(() => {
                             <div class="min-w-0">
                                 <h5
                                     class="text-xs font-extrabold uppercase tracking-wider"
-                                    :class="!fuente.data?.ok
-                                        ? 'text-amber-400'
-                                        : fuente.data?.tiene_multas
-                                            ? 'text-red-400'
-                                            : 'text-green-400'"
+                                    :class="esNoRegistradoAmt(fuente)
+                                        ? 'text-sky-300'
+                                        : !fuente.data?.ok
+                                            ? 'text-amber-400'
+                                            : fuente.data?.tiene_multas
+                                                ? 'text-red-400'
+                                                : 'text-green-400'"
                                 >
-                                    {{ !fuente.data?.ok
-                                        ? `⚠️ ${fuente.titulo} no disponible`
-                                        : fuente.data?.tiene_multas
-                                            ? `🚨 ${fuente.data.cantidad} Multa(s) (${fuente.titulo})`
-                                            : `✅ Sin Multas (${fuente.titulo})` }}
+                                    {{ esNoRegistradoAmt(fuente)
+                                        ? 'ℹ️ Vehículo no registrado en AMT'
+                                        : !fuente.data?.ok
+                                            ? `⚠️ ${fuente.titulo} no disponible`
+                                            : fuente.data?.tiene_multas
+                                                ? `🚨 ${fuente.data.cantidad} Multa(s) (${fuente.titulo})`
+                                                : `✅ Sin Multas (${fuente.titulo})` }}
                                 </h5>
                                 <p class="mt-0.5 text-[11px] text-gray-300">
-                                    {{ !fuente.data?.ok
-                                        ? (fuente.data?.error || fuente.data?.mensaje || 'No se pudo consultar esta entidad.')
-                                        : fuente.data?.tiene_multas && Number(fuente.data?.total || 0) <= 0
-                                            ? 'Multa detectada con valor $0.00: es necesaria revisión manual.'
-                                            : (fuente.data?.mensaje || `Fuente directa: ${fuente.titulo}`) }}
+                                    {{ esNoRegistradoAmt(fuente)
+                                        ? 'Esta placa no figura registrada en el portal de la AMT (Quito).'
+                                        : !fuente.data?.ok
+                                            ? (fuente.data?.error || fuente.data?.mensaje || 'No se pudo consultar esta entidad.')
+                                            : fuente.data?.tiene_multas && Number(fuente.data?.total || 0) <= 0
+                                                ? 'Multa detectada con valor $0.00: es necesaria revisión manual.'
+                                                : (fuente.data?.mensaje || `Fuente directa: ${fuente.titulo}`) }}
                                 </p>
                             </div>
                             <div class="flex shrink-0 flex-col items-end gap-1.5">
                                 <span
-                                    v-if="!fuente.data?.ok"
+                                    v-if="esNoRegistradoAmt(fuente)"
+                                    class="rounded bg-slate-700/80 px-2.5 py-1 text-xs font-bold uppercase text-sky-200"
+                                >
+                                    No registrado
+                                </span>
+                                <span
+                                    v-else-if="!fuente.data?.ok"
                                     class="rounded bg-amber-900/70 px-2.5 py-1 text-xs font-bold uppercase text-amber-300"
                                 >
                                     No disponible
@@ -490,18 +516,18 @@ const fuentesMultasDirectas = computed(() => {
                                 </span>
                                 <span
                                     class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
-                                    :class="fuente.data?.ok && fuente.data?.tiene_multas
+                                    :class="!esNoRegistradoAmt(fuente) && fuente.data?.ok && fuente.data?.tiene_multas
                                         ? 'bg-red-600 text-white shadow-xs'
                                         : 'bg-white/10 text-gray-200'"
                                 >
-                                    {{ fuente.data?.ok && fuente.data?.tiene_multas
+                                    {{ !esNoRegistradoAmt(fuente) && fuente.data?.ok && fuente.data?.tiene_multas
                                         ? 'Verificar en portal oficial ↗'
                                         : 'Consultar fuente ↗' }}
                                 </span>
                             </div>
                         </div>
                         <ul
-                            v-if="fuente.data?.ok && fuente.data?.tiene_multas && fuente.data?.listado?.length"
+                            v-if="!esNoRegistradoAmt(fuente) && fuente.data?.ok && fuente.data?.tiene_multas && fuente.data?.listado?.length"
                             class="mt-3 max-h-36 cursor-text space-y-1.5 overflow-y-auto border-t border-red-800/60 pt-2 text-[11px]"
                             @click.stop
                         >
@@ -552,6 +578,24 @@ const fuentesMultasDirectas = computed(() => {
                             </span>
                             <span class="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-[10px] font-bold text-gray-200">
                                 Consultar fuente ↗
+                            </span>
+                        </div>
+                    </div>
+
+                    <div
+                        v-if="(validacion.resumen_auditoria.propietarios?.fechas_transferencias || []).length > 0"
+                        class="mt-3 border-t border-gray-700/80 pt-2.5"
+                    >
+                        <p class="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                            Fechas de transferencias de dominio:
+                        </p>
+                        <div class="flex flex-wrap gap-1.5">
+                            <span
+                                v-for="(fecha, idx) in validacion.resumen_auditoria.propietarios.fechas_transferencias"
+                                :key="idx"
+                                class="inline-flex items-center gap-1 rounded-md border border-blue-700/60 bg-blue-950/70 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-200"
+                            >
+                                📅 {{ fecha }}
                             </span>
                         </div>
                     </div>

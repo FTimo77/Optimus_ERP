@@ -5,10 +5,15 @@ namespace App\Http\Controllers;
 use App\Models\BodegaElemento;
 use App\Models\BodegaKardex;
 use App\Models\BodegaSolicitudRecepcion;
+use App\Models\Movimientos_vehiculo;
+use App\Models\SolicitudCompraAlistamiento;
+use App\Models\Tipo_movimiento;
 use App\Models\Vehiculo;
+use App\Services\NotificacionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -112,14 +117,67 @@ class BodegaController extends Controller
             ])
             ->values();
 
+        $recepcionesCompra = (Schema::hasTable('solicitudes_compra_alistamiento')
+            && Schema::hasColumn('solicitudes_compra_alistamiento', 'pendiente_recepcion_bodega'))
+            ? SolicitudCompraAlistamiento::query()
+                ->with([
+                    'vehiculo.marca:id_marca,nombre',
+                    'vehiculo.color:id_color,nombre',
+                    'proveedor:id_proveedor,nombre',
+                    'saldadoPor:id,name',
+                    'recibidoBodegaPor:id,name',
+                ])
+                ->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA)
+                ->where(static function ($q): void {
+                    $q->where('pendiente_recepcion_bodega', true)
+                        ->orWhere('recibido_bodega', true);
+                })
+                ->orderByDesc('pendiente_recepcion_bodega')
+                ->orderByDesc('fecha_saldado')
+                ->limit(100)
+                ->get()
+                ->map(static function (SolicitudCompraAlistamiento $sol): array {
+                    $itemsFaltantes = is_array($sol->items_faltantes) ? $sol->items_faltantes : [];
+                    $itemNombre = trim((string) ($itemsFaltantes[0]['item'] ?? ''))
+                        ?: ($sol->categoria_item ?: "Repuesto #{$sol->id}");
+                    $cantidad = max(1, (int) ($itemsFaltantes[0]['cantidad'] ?? 1));
+                    $placa = $sol->vehiculo?->id_vehiculo ?? $sol->placa_referencia ?? "SOL-{$sol->id}";
+
+                    return [
+                        'id' => $sol->id,
+                        'id_vehiculo' => $placa,
+                        'marca' => $sol->vehiculo?->marca?->nombre ?? 'Sin marca',
+                        'modelo' => $sol->vehiculo?->modelo ?? 'Sin modelo',
+                        'anio' => $sol->vehiculo?->anio,
+                        'color' => $sol->vehiculo?->color?->nombre ?? '',
+                        'item_nombre' => $itemNombre,
+                        'categoria_item' => $sol->categoria_item ?: 'Repuesto / Herramienta',
+                        'cantidad' => $cantidad,
+                        'proveedor_nombre' => $sol->proveedor?->nombre ?? 'Proveedor registrado',
+                        'numero_factura' => $sol->numero_factura,
+                        'monto_final' => $sol->monto_final !== null ? (float) $sol->monto_final : null,
+                        'comprado_por' => $sol->saldadoPor?->name ?? 'Compras',
+                        'fecha_compra' => $sol->fecha_saldado?->format('d/m/Y H:i'),
+                        'pendiente_recepcion_bodega' => (bool) $sol->pendiente_recepcion_bodega,
+                        'recibido_bodega' => (bool) $sol->recibido_bodega,
+                        'recibido_bodega_por' => $sol->recibidoBodegaPor?->name,
+                        'recibido_bodega_at' => $sol->recibido_bodega_at?->format('d/m/Y H:i'),
+                        'observacion_bodega' => $sol->observacion_bodega ?? '',
+                    ];
+                })
+                ->values()
+            : collect();
+
         return Inertia::render('Bodega/Index', [
             'solicitudes' => $solicitudes,
+            'recepcionesPendientesCompra' => $recepcionesCompra,
             'elementos' => $elementos,
             'kardex' => $kardex,
             'vehiculosCatalogo' => $vehiculosCatalogo,
             'estadosFisicos' => BodegaElemento::ESTADOS_FISICOS,
             'resumen' => [
                 'solicitudes_pendientes' => $solicitudes->where('estado', 'pendiente')->count(),
+                'recepciones_compra_pendientes' => $recepcionesCompra->where('pendiente_recepcion_bodega', true)->count(),
                 'en_custodia' => $elementos->where('en_custodia', true)->count(),
                 'despachados' => $elementos->where('en_custodia', false)->count(),
                 'movimientos_kardex' => $kardex->count(),
@@ -337,5 +395,123 @@ class BodegaController extends Controller
         });
 
         return back()->with('success', "«{$elemento->nombre}» despachado de vuelta al vehículo {$elemento->id_vehiculo} y registrado en Kardex.");
+    }
+
+    public function confirmarRecepcionCompra(Request $request, SolicitudCompraAlistamiento $solicitud): RedirectResponse
+    {
+        $validated = $request->validate([
+            'ubicacion_bodega' => ['nullable', 'string', 'max:100'],
+            'observacion_bodega' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $usuario = $request->user();
+        $placa = $solicitud->id_vehiculo ?? $solicitud->placa_referencia ?? "SOL-{$solicitud->id}";
+        $nombreItemConfirmado = '';
+
+        DB::transaction(function () use ($solicitud, $validated, $usuario, $placa, &$nombreItemConfirmado): void {
+            $solBloqueada = SolicitudCompraAlistamiento::query()
+                ->whereKey($solicitud->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ((bool) $solBloqueada->recibido_bodega) {
+                throw ValidationException::withMessages([
+                    'solicitud' => 'Esta compra ya fue confirmada como recibida en Bodega.',
+                ]);
+            }
+
+            if (! (bool) $solBloqueada->pendiente_recepcion_bodega) {
+                throw ValidationException::withMessages([
+                    'solicitud' => 'Esta solicitud no se encuentra pendiente de recepción en Bodega.',
+                ]);
+            }
+
+            $itemsFaltantes = is_array($solBloqueada->items_faltantes) ? $solBloqueada->items_faltantes : [];
+            $itemNombre = trim((string) ($itemsFaltantes[0]['item'] ?? ''))
+                ?: ($solBloqueada->categoria_item ?: "Repuesto #{$solBloqueada->id}");
+            $cantidad = max(1, (int) ($itemsFaltantes[0]['cantidad'] ?? 1));
+            $nombreItemConfirmado = $itemNombre;
+
+            $observacion = isset($validated['observacion_bodega']) && trim((string) $validated['observacion_bodega']) !== ''
+                ? trim((string) $validated['observacion_bodega'])
+                : null;
+            $ubicacion = isset($validated['ubicacion_bodega']) && trim((string) $validated['ubicacion_bodega']) !== ''
+                ? trim((string) $validated['ubicacion_bodega'])
+                : null;
+            $ahora = now();
+
+            $solBloqueada->update([
+                'pendiente_recepcion_bodega' => false,
+                'recibido_bodega' => true,
+                'recibido_bodega_at' => $ahora,
+                'recibido_bodega_user_id' => $usuario->id,
+                'observacion_bodega' => $observacion,
+            ]);
+
+            if ($solBloqueada->id_vehiculo !== null) {
+                $elemento = BodegaElemento::query()->create([
+                    'id_vehiculo' => $solBloqueada->id_vehiculo,
+                    'codigo_interno' => null,
+                    'nombre' => mb_substr($itemNombre, 0, 120),
+                    'categoria' => $solBloqueada->categoria_item ?: 'Repuesto / Herramienta Comprada',
+                    'cantidad' => $cantidad,
+                    'estado_fisico' => 'Bueno',
+                    'ubicacion_bodega' => $ubicacion,
+                    'ubicacion_actual' => 'En Bodega',
+                    'en_custodia' => true,
+                    'observaciones' => $observacion ?? "Recibido desde Compras (Solicitud #{$solBloqueada->id}).",
+                ]);
+
+                BodegaKardex::query()->create([
+                    'bodega_elemento_id' => $elemento->id,
+                    'id_vehiculo' => $solBloqueada->id_vehiculo,
+                    'user_id' => $usuario->id,
+                    'tipo_movimiento' => 'Ingreso por Compra',
+                    'cantidad' => $cantidad,
+                    'stock_anterior' => 0,
+                    'stock_nuevo' => $cantidad,
+                    'motivo' => sprintf(
+                        'Recepción física de compra (Solicitud #%d · Placa %s)%s',
+                        $solBloqueada->id,
+                        $placa,
+                        $observacion ? " · Obs.: {$observacion}" : '',
+                    ),
+                ]);
+
+                $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción en Bodega (Compra)']);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $solBloqueada->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                    'id_usuario' => $usuario->id,
+                    'descripcion' => sprintf(
+                        'Recepción física confirmada en Bodega por %s · Ítem comprado: %s (x%d)%s.',
+                        $usuario->name,
+                        $itemNombre,
+                        $cantidad,
+                        $observacion ? " · Obs.: {$observacion}" : '',
+                    ),
+                    'fecha_movimiento' => $ahora,
+                ]);
+            }
+        });
+
+        NotificacionService::enviarARol(
+            ['Alistamiento', 'Jefe de Alistamiento'],
+            [
+                'categoria' => 'bodega_recepcion',
+                'prioridad' => 'media',
+                'titulo' => "Repuesto recibido en Bodega ({$placa})",
+                'mensaje' => "{$usuario->name} confirmó la recepción física en Bodega de «{$nombreItemConfirmado}» para el vehículo {$placa}.",
+                'url_accion' => '/alistamiento',
+                'referencia_placa' => $placa,
+                'actor_nombre' => $usuario->name,
+            ],
+            $usuario->id,
+        );
+
+        return back()->with(
+            'success',
+            "Recepción física confirmada en Bodega para «{$nombreItemConfirmado}» (vehículo {$placa}).",
+        );
     }
 }

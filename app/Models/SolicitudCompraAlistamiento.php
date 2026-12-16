@@ -7,6 +7,25 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SolicitudCompraAlistamiento extends Model
 {
+    public const CATEGORIA_SERVICIO = 'servicio';
+
+    public const CATEGORIA_REPUESTO_HERRAMIENTA = 'repuesto_herramienta';
+
+    public const TIPOS_ORDEN_SERVICIO = [
+        'tapiceria',
+        'volante',
+        'placa',
+        'plasticos',
+        'fluidos',
+        'lavanderia',
+        'pintura',
+        'pulido',
+        'enderezada',
+        'electronica',
+        'mecanica',
+        'servicio',
+    ];
+
     public const TIPOS_TRABAJO_PLACA = [
         'restauracion' => 'Restauración',
         'fabricacion' => 'Fabricación desde cero',
@@ -21,6 +40,7 @@ class SolicitudCompraAlistamiento extends Model
         'id_alistamiento',
         'solicitante_user_id',
         'origen',
+        'categoria_solicitud',
         'categoria_item',
         'tipo_orden',
         'proveedor_id',
@@ -38,6 +58,12 @@ class SolicitudCompraAlistamiento extends Model
         'ruta_comprobante',
         'saldado_por_user_id',
         'fecha_saldado',
+        'servicio_completado_at',
+        'servicio_completado_user_id',
+        'checklist_electrico_completado',
+        'checklist_electrico_datos',
+        'checklist_electrico_at',
+        'checklist_electrico_user_id',
         'fecha_comprobante',
         'nombre_pagador',
         'numero_comprobante',
@@ -48,6 +74,11 @@ class SolicitudCompraAlistamiento extends Model
         'items_faltantes',
         'observaciones',
         'estado',
+        'pendiente_recepcion_bodega',
+        'recibido_bodega',
+        'recibido_bodega_at',
+        'recibido_bodega_user_id',
+        'observacion_bodega',
     ];
 
     /**
@@ -64,10 +95,55 @@ class SolicitudCompraAlistamiento extends Model
             'monto_final' => 'decimal:2',
             'monto_comprobante' => 'decimal:2',
             'fecha_saldado' => 'datetime',
+            'servicio_completado_at' => 'datetime',
+            'checklist_electrico_completado' => 'boolean',
+            'checklist_electrico_datos' => 'array',
+            'checklist_electrico_at' => 'datetime',
             'fecha_comprobante' => 'date:Y-m-d',
             'lectura_manual_forzada' => 'boolean',
+            'pendiente_recepcion_bodega' => 'boolean',
+            'recibido_bodega' => 'boolean',
+            'recibido_bodega_at' => 'datetime',
             'datos_ocr_comprobante' => 'array',
         ];
+    }
+
+    public static function determinarCategoriaSolicitud(
+        ?string $tipoOrden,
+        ?string $categoriaItem,
+        ?string $nombreItem = null,
+    ): string {
+        $tipoNorm = mb_strtolower(trim((string) $tipoOrden), 'UTF-8');
+        if ($tipoNorm !== '' && in_array($tipoNorm, self::TIPOS_ORDEN_SERVICIO, true)) {
+            return self::CATEGORIA_SERVICIO;
+        }
+
+        $texto = mb_strtolower(trim(($categoriaItem ?? '').' '.($nombreItem ?? '')), 'UTF-8');
+        foreach ([
+            'tapicer',
+            'volante',
+            'lavander',
+            'pintur',
+            'pulid',
+            'endereza',
+            'eléctric',
+            'electric',
+            'mecánic',
+            'mecanic',
+            'servicio',
+            'fluidos',
+            'cambio de aceite',
+            'refrigerante',
+            'plástic',
+            'plastic',
+            'placa',
+        ] as $keyword) {
+            if (str_contains($texto, $keyword)) {
+                return self::CATEGORIA_SERVICIO;
+            }
+        }
+
+        return self::CATEGORIA_REPUESTO_HERRAMIENTA;
     }
 
     public function proveedor(): BelongsTo
@@ -98,6 +174,21 @@ class SolicitudCompraAlistamiento extends Model
     public function solicitante(): BelongsTo
     {
         return $this->belongsTo(User::class, 'solicitante_user_id');
+    }
+
+    public function servicioCompletadoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'servicio_completado_user_id');
+    }
+
+    public function checklistElectricoPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'checklist_electrico_user_id');
+    }
+
+    public function recibidoBodegaPor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'recibido_bodega_user_id');
     }
 
     /**
@@ -180,6 +271,7 @@ class SolicitudCompraAlistamiento extends Model
                 default => $categoriaOrigen !== '' ? $categoriaOrigen : 'Herramienta / Accesorio',
             };
 
+            $categoriaSolicitud = self::determinarCategoriaSolicitud('generica', $categoriaItem, $nombreItem);
             $filaExistente = $porClave[$clave] ?? null;
 
             if ($filaExistente !== null) {
@@ -189,6 +281,7 @@ class SolicitudCompraAlistamiento extends Model
                         'placa_referencia' => $placaRef,
                         'solicitante_user_id' => $usuario->id,
                         'origen' => $origen,
+                        'categoria_solicitud' => $categoriaSolicitud,
                         'categoria_item' => $categoriaItem,
                         'tipo_orden' => $filaExistente->tipo_orden ?: 'generica',
                         'items_faltantes' => [$item],
@@ -205,6 +298,7 @@ class SolicitudCompraAlistamiento extends Model
                 'id_alistamiento' => $orden->id_alistamiento,
                 'solicitante_user_id' => $usuario->id,
                 'origen' => $origen,
+                'categoria_solicitud' => $categoriaSolicitud,
                 'categoria_item' => $categoriaItem,
                 'tipo_orden' => 'generica',
                 'items_faltantes' => [$item],
@@ -214,6 +308,130 @@ class SolicitudCompraAlistamiento extends Model
         }
 
         // Eliminar solicitudes individuales pendientes que ya fueron subsanadas antes de entregar
+        foreach ($porClave as $clave => $row) {
+            if (! isset($clavesActivas[$clave]) && $row->estado === 'pendiente') {
+                $row->delete();
+            }
+        }
+
+        return [
+            'total' => count($nombres),
+            'nombres' => $nombres,
+        ];
+    }
+
+    /**
+     * Sincroniza solicitudes individuales de compra a partir del Checklist de Recepción del Vendedor
+     * (incluso si el vehículo o la orden de alistamiento todavía no existen en BD).
+     *
+     * @param  list<array{categoria: string, item: string, detalle: string}>  $itemsFaltantes
+     * @return array{total: int, nombres: list<string>}
+     */
+    public static function sincronizarDesdeChecklistVendedor(
+        User $usuario,
+        string $placa,
+        ?Vehiculo $vehiculo,
+        ?AlistamientoVehiculo $orden,
+        array $itemsFaltantes,
+        ?string $observaciones = null,
+    ): array {
+        $origen = 'Vendedor - Checklist Recepción';
+        $placaRef = strtoupper(trim($placa)) ?: 'SIN-PLACA';
+
+        $existentes = self::query()
+            ->where(static function ($q) use ($placaRef, $vehiculo, $orden): void {
+                $q->where('placa_referencia', $placaRef);
+                if ($vehiculo !== null) {
+                    $q->orWhere('id_vehiculo', $vehiculo->id_vehiculo);
+                }
+                if ($orden !== null) {
+                    $q->orWhere('id_alistamiento', $orden->id_alistamiento);
+                }
+            })
+            ->where('origen', $origen)
+            ->lockForUpdate()
+            ->get();
+
+        if ($itemsFaltantes === []) {
+            foreach ($existentes as $row) {
+                if ($row->exists && $row->estado === 'pendiente') {
+                    $row->delete();
+                }
+            }
+
+            return ['total' => 0, 'nombres' => []];
+        }
+
+        $porClave = [];
+        foreach ($existentes as $row) {
+            if (! $row->exists) {
+                continue;
+            }
+            $itemsRow = is_array($row->items_faltantes) ? $row->items_faltantes : [];
+            if (count($itemsRow) === 1 && is_string($itemsRow[0]['item'] ?? null)) {
+                $clave = mb_strtolower(trim($itemsRow[0]['item']));
+                $porClave[$clave] = $row;
+            }
+        }
+
+        $clavesActivas = [];
+        $nombres = [];
+
+        foreach ($itemsFaltantes as $item) {
+            $nombreItem = trim((string) ($item['item'] ?? ''));
+            if ($nombreItem === '') {
+                continue;
+            }
+            $clave = mb_strtolower($nombreItem);
+            $clavesActivas[$clave] = true;
+            $nombres[] = $nombreItem;
+
+            $categoriaOrigen = (string) ($item['categoria'] ?? '');
+            $categoriaItem = match ($categoriaOrigen) {
+                'Checklist Sencillo' => 'Herramienta / Accesorio',
+                'Sistema Eléctrico' => 'Sistema Eléctrico',
+                'Sistema Mecánico' => 'Sistema Mecánico',
+                'Checklist Completo' => 'Repuesto',
+                default => $categoriaOrigen !== '' ? $categoriaOrigen : 'Herramienta / Accesorio',
+            };
+
+            $categoriaSolicitud = self::determinarCategoriaSolicitud('generica', $categoriaItem, $nombreItem);
+            $filaExistente = $porClave[$clave] ?? null;
+
+            if ($filaExistente !== null) {
+                if ($filaExistente->estado !== 'comprado') {
+                    $filaExistente->update([
+                        'id_vehiculo' => $vehiculo?->id_vehiculo ?? $filaExistente->id_vehiculo,
+                        'placa_referencia' => $placaRef,
+                        'id_alistamiento' => $orden?->id_alistamiento ?? $filaExistente->id_alistamiento,
+                        'solicitante_user_id' => $usuario->id,
+                        'origen' => $origen,
+                        'categoria_solicitud' => $categoriaSolicitud,
+                        'categoria_item' => $categoriaItem,
+                        'tipo_orden' => $filaExistente->tipo_orden ?: 'generica',
+                        'items_faltantes' => [$item],
+                        'observaciones' => $observaciones,
+                    ]);
+                }
+
+                continue;
+            }
+
+            self::create([
+                'id_vehiculo' => $vehiculo?->id_vehiculo,
+                'placa_referencia' => $placaRef,
+                'id_alistamiento' => $orden?->id_alistamiento,
+                'solicitante_user_id' => $usuario->id,
+                'origen' => $origen,
+                'categoria_solicitud' => $categoriaSolicitud,
+                'categoria_item' => $categoriaItem,
+                'tipo_orden' => 'generica',
+                'items_faltantes' => [$item],
+                'observaciones' => $observaciones,
+                'estado' => 'pendiente',
+            ]);
+        }
+
         foreach ($porClave as $clave => $row) {
             if (! isset($clavesActivas[$clave]) && $row->estado === 'pendiente') {
                 $row->delete();

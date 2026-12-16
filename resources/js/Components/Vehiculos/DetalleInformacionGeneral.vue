@@ -114,7 +114,15 @@ const subirContratoVehiculo = () => {
                     </tr>
                     <tr v-if="puedeVerDatosFinancieros">
                         <th class="bg-gray-50 px-4 py-2.5 text-left font-semibold text-gray-600">Precio de adquisición</th>
-                        <td colspan="3" class="px-4 py-2.5 font-bold text-gray-900">{{ formatearMoneda(vehiculo.costo_adquisicion) }}</td>
+                        <td colspan="3" class="px-4 py-2.5 font-bold text-gray-900">
+                            <span>{{ formatearMoneda(vehiculo.costo_adquisicion) }}</span>
+                            <span
+                                v-if="vehiculo.tiene_descuento_multas || Number(vehiculo.descuento_multas || 0) > 0"
+                                class="ml-2 inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800"
+                            >
+                                Descuento por multas aplicado: -{{ formatearMoneda(vehiculo.descuento_multas) }}
+                            </span>
+                        </td>
                     </tr>
                     <tr>
                         <th class="bg-gray-50 px-4 py-2.5 text-left font-semibold text-gray-600">Estado del sistema</th>
@@ -153,6 +161,23 @@ const subirContratoVehiculo = () => {
                                 <span class="text-xs text-gray-500">
                                     {{ rtvInfo.detalle }}
                                 </span>
+                            </div>
+                        </td>
+                    </tr>
+                    <tr v-if="vehiculo.tiene_constancia_compra && vehiculo.constancia_compra_url">
+                        <th class="bg-gray-50 px-4 py-2.5 text-left font-semibold text-gray-600">Constancia de Compra</th>
+                        <td colspan="3" class="px-4 py-2.5">
+                            <div class="flex flex-wrap items-center gap-2.5">
+                                <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
+                                    ✓ Generada en Validación de Documentos
+                                </span>
+                                <a
+                                    :href="vehiculo.constancia_compra_url"
+                                    :download="`Constancia_de_compra_${vehiculo.id_vehiculo}.docx`"
+                                    class="inline-flex items-center rounded-md bg-indigo-700 px-3 py-1 text-xs font-bold text-white shadow-2xs hover:bg-indigo-800"
+                                >
+                                    Descargar Constancia de Compra
+                                </a>
                             </div>
                         </td>
                     </tr>

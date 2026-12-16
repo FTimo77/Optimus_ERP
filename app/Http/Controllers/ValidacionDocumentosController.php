@@ -12,6 +12,7 @@ use App\Models\Movimientos_vehiculo;
 use App\Models\PagoVehiculo;
 use App\Models\Patio;
 use App\Models\Servicio;
+use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_movimiento;
 use App\Models\TipoCliente;
 use App\Models\TipoContrato;
@@ -20,10 +21,15 @@ use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Services\Costos\CostoVehiculoService;
+use App\Services\Inventario\CustodiaDocumentosService;
 use App\Services\NotificacionService;
 use App\Services\VehiculoIngreso\AuditoriaBridgeClient;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
 use App\Services\VehiculoIngreso\AxisCloudService;
+use App\Services\VehiculoIngreso\GeminiMatriculaOcrService;
+use DOMDocument;
+use DOMElement;
+use DOMXPath;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
@@ -45,6 +51,7 @@ use PhpOffice\PhpWord\TemplateProcessor;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
+use ZipArchive;
 
 class ValidacionDocumentosController extends Controller
 {
@@ -108,6 +115,9 @@ class ValidacionDocumentosController extends Controller
             return [
                 'id' => $validacion->id,
                 'placa' => $validacion->placa,
+                'lugar_matricula' => $validacion->lugar_matricula ?: ($validacion->datos_documento['lugar_matricula'] ?? null),
+                'lugar_matricula_cuv' => $validacion->lugar_matricula_cuv,
+                'lugar_emision_cuv' => $validacion->lugar_emision_cuv,
                 'categoria_ingreso' => $validacion->categoria_ingreso ?? 'particular',
                 'marca' => $datosDocumento['marca'] ?? $marcaIngreso ?? 'No detectada',
                 'modelo' => $datosDocumento['modelo'] ?? $modeloIngreso ?? 'No detectado',
@@ -152,6 +162,8 @@ class ValidacionDocumentosController extends Controller
             'subidor:id,name,email',
             'revisor:id,name',
             'firmasActualizador:id,name',
+            'usuarioPosesionContrato:id,name',
+            'usuarioChecklistRecepcion:id,name',
             'listoRetiroConfirmador:id,name',
             'tipoContrato:id_tipo_contrato,nombre,requiere_documento',
             'credito.registrador:id,name',
@@ -187,6 +199,18 @@ class ValidacionDocumentosController extends Controller
                 $datosIngresoParaVista[$campo] = $nombre ?? 'No disponible';
             }
         }
+
+        $descuentoMultasInfo = $this->resolverDescuentoMultasExpediente($validacion);
+        $costoAdquisicionShow = round((float) ($datosIngresoOriginal['costo_adquisicion'] ?? 0), 2);
+        $descuentoAplicadoShow = $descuentoMultasInfo['tiene_descuento_multas']
+            ? $descuentoMultasInfo['descuento_multas']
+            : 0.0;
+        $clausulasPagoConstancia = $this->construirClausulasPagoConstancia(
+            $validacion,
+            $costoAdquisicionShow,
+            $descuentoMultasInfo['tiene_descuento_multas'],
+            $descuentoMultasInfo['descuento_multas'],
+        );
 
         $comparacion = $validacion->comparacion ?? [];
         $ultimaFechaRevisionManual = $validacion->fecha_ultima_revision_manual?->format('Y-m-d') ?? '';
@@ -274,6 +298,19 @@ class ValidacionDocumentosController extends Controller
             ->where('validacion_documento_id', $validacion->id)
             ->first();
 
+        $esParticularShow = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) === 'particular';
+        $checklistRecepcionCompletado = (bool) $validacion->checklist_recepcion_completado;
+        $requiereChecklistPrevioPagos = $esParticularShow
+            && in_array($validacion->estado_revision, ['pendiente_comprobante', 'aprobada'], true)
+            && ! $checklistRecepcionCompletado;
+        $claseTextoChecklist = mb_strtolower(trim((string) (
+            $datosIngresoParaVista['id_clase']
+            ?? ($validacion->datos_documento['clase'] ?? '')
+            ?? ($validacion->datos_oficiales['clase'] ?? '')
+        )), 'UTF-8');
+        $requierePalancasChecklist = str_contains($claseTextoChecklist, 'camion');
+        $puedeCompletarChecklistRecepcion = $request->user()->hasAnyRole(['Vendedor', 'Administrador']);
+
         return Inertia::render('ValidacionDocumentos/Show', [
             'validacion' => [
                 'id' => $validacion->id,
@@ -300,9 +337,14 @@ class ValidacionDocumentosController extends Controller
                 'fecha_ultima_revision_manual' => $validacion->fecha_ultima_revision_manual?->format('Y-m-d'),
                 'cantidad_llaves_confirmadas' => $llavesConfirmadas,
                 'control_firmas' => [
+                    'generacion_actas' => (bool) $validacion->generacion_actas,
                     'firma_nosotros' => (bool) $validacion->firma_nosotros,
                     'firma_proveedor' => (bool) $validacion->firma_proveedor,
                     'contrato_en_oficina' => (bool) $validacion->contrato_en_oficina,
+                    'contrato_en_posesion' => (bool) $validacion->contrato_en_oficina,
+                    'contrato_posesion_at' => $validacion->contrato_posesion_at?->toIso8601String(),
+                    'contrato_posesion_fecha' => $validacion->contrato_posesion_at?->format('d/m/Y H:i'),
+                    'contrato_posesion_usuario' => $validacion->usuarioPosesionContrato?->name,
                     'observacion_firmas' => $validacion->observacion_firmas,
                     'actualizado_por' => $validacion->firmasActualizador?->name,
                     'actualizado_en' => $validacion->firmas_actualizado_en?->toIso8601String(),
@@ -344,6 +386,14 @@ class ValidacionDocumentosController extends Controller
                     ? null
                     : route('validacion-documentos.documento', $validacion),
                 'categoria_ingreso' => $validacion->categoria_ingreso ?? 'particular',
+                'checklist_recepcion_completado' => $checklistRecepcionCompletado,
+                'checklist_recepcion_at' => $validacion->checklist_recepcion_at?->toIso8601String(),
+                'checklist_recepcion_fecha' => $validacion->checklist_recepcion_at?->format('d/m/Y H:i'),
+                'checklist_recepcion_usuario' => $validacion->usuarioChecklistRecepcion?->name,
+                'checklist_recepcion_datos' => $validacion->checklist_recepcion_datos,
+                'requiere_checklist_previo_pagos' => $requiereChecklistPrevioPagos,
+                'puede_completar_checklist_recepcion' => $puedeCompletarChecklistRecepcion,
+                'requiere_palancas' => $requierePalancasChecklist,
                 'cuv_url' => $validacion->ruta_cuv === null
                     ? null
                     : route('validacion-documentos.cuv', $validacion),
@@ -354,7 +404,12 @@ class ValidacionDocumentosController extends Controller
                 'id_tipo_contrato' => $idTipoContratoEfectivo,
                 'tipo_contrato' => $nombreTipoContratoEfectivo,
                 'tipo_contrato_nombre' => $nombreTipoContratoEfectivo,
-                'costo_adquisicion' => (float) ($datosIngresoOriginal['costo_adquisicion'] ?? 0),
+                'costo_adquisicion' => $costoAdquisicionShow,
+                'tiene_descuento_multas' => $descuentoMultasInfo['tiene_descuento_multas'],
+                'descuento_multas' => $descuentoMultasInfo['descuento_multas'],
+                'saldo_neto_vendedor' => max(0.0, round($costoAdquisicionShow - $descuentoAplicadoShow, 2)),
+                'detalle_multas_auditoria' => $this->extraerDetalleMultasAuditoria($validacion),
+                'clausulas_pago_constancia' => $clausulasPagoConstancia,
                 'credito' => $validacion->credito === null ? null : [
                     'id_credito' => $validacion->credito->id_credito,
                     'monto_total' => (float) $validacion->credito->monto_total,
@@ -369,6 +424,12 @@ class ValidacionDocumentosController extends Controller
                     'monto' => (float) $pago->monto,
                     'tipo_pago' => $pago->tipo_pago,
                     'fecha_pago' => $pago->fecha_pago?->format('Y-m-d'),
+                    'fecha_comprobante' => $pago->fecha_comprobante?->format('Y-m-d'),
+                    'nombre_pagador' => $pago->nombre_pagador,
+                    'beneficiario' => $pago->beneficiario,
+                    'numero_comprobante' => $pago->numero_comprobante,
+                    'banco_comprobante' => $pago->banco_comprobante,
+                    'lectura_manual_forzada' => (bool) $pago->lectura_manual_forzada,
                     'registrado_por' => $pago->registrador?->name,
                     'comprobante_url' => route('validacion-documentos.pago.comprobante', [$validacion, $pago]),
                 ])->values(),
@@ -597,12 +658,14 @@ class ValidacionDocumentosController extends Controller
         abort_unless($validacion->estado_revision !== 'borrador', 404);
 
         $validated = $request->validate([
+            'generacion_actas' => ['nullable', 'boolean'],
             'firma_nosotros' => ['required', 'boolean'],
             'firma_proveedor' => ['required', 'boolean'],
             'contrato_en_oficina' => ['required', 'boolean'],
             'observacion_firmas' => ['nullable', 'string', 'max:1000'],
         ]);
 
+        $generacionActas = (bool) ($validated['generacion_actas'] ?? false);
         $firmaNosotros = (bool) $validated['firma_nosotros'];
         $firmaProveedor = (bool) $validated['firma_proveedor'];
         $contratoEnOficina = (bool) $validated['contrato_en_oficina'];
@@ -610,15 +673,18 @@ class ValidacionDocumentosController extends Controller
             ? trim((string) $validated['observacion_firmas'])
             : null;
         $usuarioId = $request->user()->id;
+        $nombreUsuario = $request->user()->name;
         $ahora = now();
 
         DB::transaction(function () use (
             $validacion,
+            $generacionActas,
             $firmaNosotros,
             $firmaProveedor,
             $contratoEnOficina,
             $observacion,
             $usuarioId,
+            $nombreUsuario,
             $ahora,
         ): void {
             $bloqueada = ValidacionDocumento::query()
@@ -626,10 +692,26 @@ class ValidacionDocumentosController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            $estabaEnPosesion = (bool) $bloqueada->contrato_en_oficina;
+            if ($contratoEnOficina) {
+                $posesionAt = ($estabaEnPosesion && $bloqueada->contrato_posesion_at !== null)
+                    ? $bloqueada->contrato_posesion_at
+                    : $ahora;
+                $posesionUserId = ($estabaEnPosesion && $bloqueada->contrato_posesion_user_id !== null)
+                    ? $bloqueada->contrato_posesion_user_id
+                    : $usuarioId;
+            } else {
+                $posesionAt = null;
+                $posesionUserId = null;
+            }
+
             $payload = [
+                'generacion_actas' => $generacionActas,
                 'firma_nosotros' => $firmaNosotros,
                 'firma_proveedor' => $firmaProveedor,
                 'contrato_en_oficina' => $contratoEnOficina,
+                'contrato_posesion_at' => $posesionAt,
+                'contrato_posesion_user_id' => $posesionUserId,
                 'observacion_firmas' => $observacion,
                 'firmas_actualizado_por' => $usuarioId,
                 'firmas_actualizado_en' => $ahora,
@@ -637,7 +719,14 @@ class ValidacionDocumentosController extends Controller
 
             $bloqueada->update($payload);
 
-            if (Vehiculo::query()->whereKey($bloqueada->placa)->exists()) {
+            $vehiculoExistente = Vehiculo::query()->find($bloqueada->placa);
+            if ($vehiculoExistente !== null) {
+                $vehiculoExistente->update([
+                    'contrato_en_posesion' => $contratoEnOficina,
+                    'contrato_posesion_at' => $posesionAt,
+                    'contrato_posesion_user_id' => $posesionUserId,
+                ]);
+
                 Documentos_vehiculo::updateOrCreate(
                     ['id_vehiculo' => $bloqueada->placa],
                     $payload,
@@ -647,13 +736,23 @@ class ValidacionDocumentosController extends Controller
                     'nombre' => 'Control de Firmas de Contrato',
                 ]);
 
-                $resumen = sprintf(
-                    'Control de contrato actualizado — Firma Concesionario: %s | Firma Proveedor/Vendedor: %s | Contrato físico en oficina: %s%s',
-                    $firmaNosotros ? 'Completado' : 'Pendiente',
-                    $firmaProveedor ? 'Completado' : 'Pendiente',
-                    $contratoEnOficina ? 'Completado' : 'Pendiente',
-                    $observacion !== null ? " | Obs: {$observacion}" : '',
-                );
+                if ($contratoEnOficina && ! $estabaEnPosesion) {
+                    $resumen = sprintf(
+                        'Contrato físico confirmado en posesión del concesionario por %s el %s.%s',
+                        $nombreUsuario,
+                        $ahora->format('d/m/Y H:i'),
+                        $observacion !== null ? " | Obs: {$observacion}" : '',
+                    );
+                } else {
+                    $resumen = sprintf(
+                        'Control de contrato actualizado — Generación de actas: %s | Enviado al proveedor / En posesión de notaría: %s | Firma Concesionario: %s | Contrato en posesión de nosotros: %s%s',
+                        $generacionActas ? 'Completado' : 'Pendiente',
+                        $firmaProveedor ? 'Completado' : 'Pendiente',
+                        $firmaNosotros ? 'Completado' : 'Pendiente',
+                        $contratoEnOficina ? 'Completado' : 'Pendiente',
+                        $observacion !== null ? " | Obs: {$observacion}" : '',
+                    );
+                }
 
                 Movimientos_vehiculo::create([
                     'id_vehiculo' => $bloqueada->placa,
@@ -921,14 +1020,63 @@ class ValidacionDocumentosController extends Controller
         return back()->with('success', "Placa del expediente corregida a {$nuevaPlaca}.");
     }
 
-    private function normalizarPlacaValidacion(mixed $placa): string
+    public function corregirLecturaMatricula(Request $request, ValidacionDocumento $validacion): RedirectResponse|JsonResponse
     {
-        $limpia = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim((string) $placa))) ?? '';
-        if (preg_match('/^([A-Z]{3})(\d{3})$/', $limpia, $partes) === 1) {
-            return $partes[1].'0'.$partes[2];
+        set_time_limit(180);
+
+        abort_unless(
+            $validacion->estado_revision === 'pendiente',
+            409,
+            'Solo se puede corregir la lectura de la matrícula mientras el expediente está pendiente.',
+        );
+
+        $validated = $request->validate([
+            'placa' => ['required', 'string', 'min:6', 'max:12'],
+            'chasis' => ['nullable', 'string', 'max:50'],
+            'motor' => ['nullable', 'string', 'max:50'],
+        ]);
+
+        $placaNormalizada = $this->normalizarPlacaValidacion($validated['placa']);
+
+        if (! preg_match('/^[A-Z]{3}\d{3,4}$/', $placaNormalizada) && ! preg_match('/^[A-Z0-9]{6,10}$/', $placaNormalizada)) {
+            throw ValidationException::withMessages([
+                'placa' => 'El formato de placa ingresado no es válido (3 letras iniciales + 3 o 4 números).',
+            ]);
         }
 
-        return $limpia;
+        $resultado = app(AuditoriaVehicularService::class)->reAuditarConLecturaCorregida(
+            $validacion,
+            $placaNormalizada,
+            isset($validated['chasis']) ? (string) $validated['chasis'] : null,
+            isset($validated['motor']) ? (string) $validated['motor'] : null,
+            fn (string $placa, string $archivoTemp, string $cedula): int => $this->ejecutarAuditoriaCompleta(
+                $placa,
+                $archivoTemp,
+                $cedula,
+            ),
+        );
+
+        $mensaje = $resultado['axis_actualizado']
+            ? "Lectura de matrícula corregida a {$resultado['placa']} y re-auditada contra fuentes oficiales."
+            : "Lectura de matrícula corregida a {$resultado['placa']} (fuentes oficiales no respondieron en este intento; se actualizó la comparación local).";
+
+        if ($request->expectsJson() && ! $request->header('X-Inertia')) {
+            return response()->json([
+                'success' => true,
+                'placa' => $resultado['placa'],
+                'axis_actualizado' => $resultado['axis_actualizado'],
+                'alertas_criticas' => $resultado['alertas_criticas'],
+                'message' => $mensaje,
+            ]);
+        }
+
+        return back()->with('success', $mensaje);
+    }
+
+    private function normalizarPlacaValidacion(mixed $placa): string
+    {
+        return app(GeminiMatriculaOcrService::class)
+            ->normalizarPlacaEcuatoriana((string) $placa);
     }
 
     /**
@@ -986,20 +1134,111 @@ class ValidacionDocumentosController extends Controller
             $request->files->set('documento_cuv', $request->file('documento'));
         }
 
-        $request->validate([
-            'documento_cuv' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
-        ]);
+        $diskName = config('filesystems.default', 'r2');
+        $disk = Storage::disk($diskName);
+        $esReintentoSinArchivo = $request->boolean('reintentar_ia')
+            && ! $request->hasFile('documento_cuv')
+            && is_string($validacion->ruta_cuv)
+            && $validacion->ruta_cuv !== ''
+            && $disk->exists($validacion->ruta_cuv);
 
-        $archivo = $request->file('documento_cuv');
-        $mimeType = $archivo->getMimeType();
-        $archivoBytes = file_get_contents($archivo->getRealPath());
+        $rutaCuvAnterior = $validacion->ruta_cuv;
+        $rutaCuvPersistida = $validacion->ruta_cuv;
 
-        if (! is_string($archivoBytes)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'No se pudo leer el documento CUV subido. Vuelve a seleccionarlo e inténtalo otra vez.',
-            ], 422);
+        if ($esReintentoSinArchivo) {
+            $archivoBytes = $disk->get($validacion->ruta_cuv);
+            $mimeType = $disk->mimeType($validacion->ruta_cuv) ?: 'application/pdf';
+        } else {
+            $request->validate([
+                'documento_cuv' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
+            ]);
+
+            $archivo = $request->file('documento_cuv');
+            $mimeType = $archivo->getMimeType();
+            $archivoBytes = file_get_contents($archivo->getRealPath());
+
+            if (! is_string($archivoBytes)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No se pudo leer el documento CUV subido. Vuelve a seleccionarlo e inténtalo otra vez.',
+                ], 422);
+            }
+
+            // 0. Persistir inmediatamente el archivo CUV en almacenamiento privado y en BD ANTES de consultar a la IA
+            $rutaCuvNueva = $archivo->store("validacion-documentos/{$validacion->id}/cuv", $diskName);
+            if (! is_string($rutaCuvNueva)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No se pudo guardar el CUV para revisión. Inténtalo nuevamente.',
+                ], 500);
+            }
+
+            try {
+                DB::transaction(function () use ($validacion, $rutaCuvNueva): void {
+                    $validacionBloqueada = ValidacionDocumento::query()
+                        ->whereKey($validacion->getKey())
+                        ->lockForUpdate()
+                        ->firstOrFail();
+
+                    $validacionBloqueada->update([
+                        'ruta_cuv' => $rutaCuvNueva,
+                    ]);
+                });
+            } catch (Throwable $exception) {
+                $disk->delete($rutaCuvNueva);
+                throw $exception;
+            }
+
+            if ($rutaCuvAnterior !== null
+                && $rutaCuvAnterior !== $rutaCuvNueva
+                && ! $disk->delete($rutaCuvAnterior)) {
+                Log::warning('A replaced CUV could not be removed after saving a new CUV.', [
+                    'validacion_id' => $validacion->id,
+                    'file_path' => $rutaCuvAnterior,
+                ]);
+            }
+
+            $validacion->ruta_cuv = $rutaCuvNueva;
+            $rutaCuvPersistida = $rutaCuvNueva;
         }
+
+        $responderFallbackIa = static function (string $detalleTecnico) use ($validacion, $rutaCuvPersistida): JsonResponse {
+            $mensajeContingencia = 'El archivo del CUV se guardó correctamente, pero el escáner automático con IA no está disponible en este momento. Puedes continuar y aprobar o rechazar la solicitud revisando el archivo manualmente (o reintentar el escaneo IA más tarde).';
+
+            DB::transaction(function () use ($validacion, $mensajeContingencia, $detalleTecnico): void {
+                $validacionBloqueada = ValidacionDocumento::query()
+                    ->whereKey($validacion->getKey())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $resumenAuditoria = is_array($validacionBloqueada->resumen_auditoria)
+                    ? $validacionBloqueada->resumen_auditoria
+                    : [];
+                $cuvPrevio = is_array($resumenAuditoria['cuv'] ?? null) ? $resumenAuditoria['cuv'] : [];
+                $resumenAuditoria['cuv'] = array_merge($cuvPrevio, [
+                    'ia_disponible' => false,
+                    'mensaje_ia' => $mensajeContingencia,
+                    'detalle_ia' => $detalleTecnico,
+                    'intentado_en' => now()->toIso8601String(),
+                ]);
+
+                $validacionBloqueada->update([
+                    'resumen_auditoria' => $resumenAuditoria,
+                ]);
+            });
+
+            return response()->json([
+                'success' => true,
+                'ok' => true,
+                'ia_disponible' => false,
+                'cuv_ia_disponible' => false,
+                'validacion_id' => $validacion->id,
+                'ruta_cuv' => $rutaCuvPersistida,
+                'cuv_url' => route('validacion-documentos.cuv', $validacion),
+                'mensaje_ia' => $mensajeContingencia,
+                'detalle_ia' => $detalleTecnico,
+            ]);
+        };
 
         // 1. Procesamiento de imagen sin perder nitidez en letras pequeñas
         $base64Data = null;
@@ -1039,16 +1278,22 @@ class ValidacionDocumentosController extends Controller
 
         $apiKey = config('services.gemini.api_key');
         if (! is_string($apiKey) || trim($apiKey) === '') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Gemini no está configurado. Define GEMINI_API_KEY en .env y limpia la caché de configuración.',
-            ], 503);
+            Log::warning('Gemini CUV OCR skipped because GEMINI_API_KEY is missing.', [
+                'validacion_id' => $validacion->id,
+            ]);
+
+            return $responderFallbackIa('Gemini no está configurado (GEMINI_API_KEY vacío).');
         }
 
         $prompt = 'Analiza este Certificado Único Vehicular (CUV) emitido por la Agencia Nacional de Tránsito de Ecuador. '
             .'Extrae solo los datos que sean visibles; no inventes ni deduzcas valores. '
+            .'FORMATO ESTRICTO DE PLACA ECUATORIANA: La placa consta de 3 LETRAS iniciales (posiciones 1, 2 y 3) seguidas de 3 o 4 NÚMEROS (posiciones 4 en adelante). '
+            .'Si detectas una forma circular en cualquiera de las 3 primeras posiciones, SIEMPRE es la letra "O" (nunca el número "0"). '
+            .'Si detectas una forma circular a partir de la 4.ª posición en adelante, SIEMPRE es el número "0" (nunca la letra "O"). '
             .'Devuelve únicamente un objeto JSON con estas claves exactas: '
-            .'{"numero_cuv": "", "placa": "", "chasis": "", "motor": "", "marca": "", "modelo": "", "anio": "", "anio_expedicion": "", "fecha_emision": "", "fecha_caduca": "", "ultima_fecha_revision": "", "lugar_revision": "", "color": "", "clase": "", "tipo_vehiculo": "", "servicio": "", "cilindraje": "", "pais": "", "combustible": "", "propietario": "", "cedula_propietario": "", "gravamenes_vigentes": "", "tiene_gravamenes": false, "detalle_gravamenes": [], "bloqueos_vigentes": "", "tiene_bloqueos": false, "detalle_bloqueos": [], "cantidad_propietarios": 0, "tiene_mas_de_un_dueno": false, "historia_dominio": [{"desde": "", "hasta": "", "documento_identidad": "", "nombre": "", "institucion": ""}]}. '
+            .'{"numero_cuv": "", "placa": "", "lugar_matricula": "", "lugar_emision_cuv": "", "chasis": "", "motor": "", "marca": "", "modelo": "", "anio": "", "anio_expedicion": "", "fecha_emision": "", "fecha_caduca": "", "ultima_fecha_revision": "", "lugar_revision": "", "color": "", "clase": "", "tipo_vehiculo": "", "servicio": "", "cilindraje": "", "pais": "", "combustible": "", "propietario": "", "cedula_propietario": "", "gravamenes_vigentes": "", "tiene_gravamenes": false, "detalle_gravamenes": [], "bloqueos_vigentes": "", "tiene_bloqueos": false, "detalle_bloqueos": [], "cantidad_propietarios": 0, "tiene_mas_de_un_dueno": false, "historia_dominio": [{"desde": "", "hasta": "", "documento_identidad": "", "nombre": "", "institucion": ""}]}. '
+            .'REGLA PARA "lugar_matricula": Busca la tabla titulada ".:Historia de Cambios:." (o el historial de matriculación en la parte inferior/reverso del documento). Ubica la fila más reciente cuyo TIPO contenga "MATRICULACION" (ej. "MATRICULACION ANUAL PARA VEHICULOS") y lee la última columna llamada "INSTITUCIÓN" (por ejemplo: "DTM-DIRECCIÓN DE TRÁNSITO TRANSPORTE Y MOVILIDAD DE AMBATO", "AMT - AGENCIA METROPOLITANA DE TRÁNSITO DE QUITO", "ATM - AUTORIDAD DE TRÁNSITO MUNICIPAL DE GUAYAQUIL", etc.). Extrae únicamente el nombre del cantón o ciudad final de esa institución en mayúsculas (ej. "AMBATO", "QUITO", "GUAYAQUIL", "CUENCA"). Si no está en Historia de Cambios, búcalo en el encabezado o sello de la agencia de tránsito. '
+            .'REGLA PARA "lugar_emision_cuv": Extrae la ciudad o agencia donde se emitió/generó el certificado CUV (suele aparecer junto a la fecha de emisión del certificado o pie de firma), como dato informativo. '
             .'En "anio" indica el "Año de Modelo", en "anio_expedicion" el "Último Año Autorizado", en "fecha_emision" la fecha de "Última Matrícula", en "fecha_caduca" la "Fecha Vigencia Matrícula", en "ultima_fecha_revision" la fecha de "Última Revisión" y en "lugar_revision" el "Lugar de Última Revisión". '
             .'En "cedula_propietario" extrae el número de "Documento de Identidad" de DATOS DEL PROPIETARIO (sin el prefijo "CED - "). '
             .'En "gravamenes_vigentes" y "bloqueos_vigentes" copia el texto exacto de "Información de Gravámenes Vigentes" e "Información de Bloqueos Vigentes"; pon "tiene_gravamenes" o "tiene_bloqueos" en true únicamente si existen gravámenes o bloqueos activos (false si dice "NO TIENE REGISTRADOS"). '
@@ -1089,13 +1334,18 @@ class ValidacionDocumentosController extends Controller
                 ]);
         } catch (ConnectionException $exception) {
             Log::warning('Gemini CUV OCR request could not connect.', [
+                'validacion_id' => $validacion->id,
                 'exception' => $exception->getMessage(),
             ]);
 
-            return response()->json([
-                'success' => false,
-                'message' => 'No se pudo conectar con Gemini. Revisa la conexión del servidor e inténtalo otra vez.',
-            ], 503);
+            return $responderFallbackIa('No se pudo conectar con Gemini.');
+        } catch (Throwable $exception) {
+            Log::warning('Gemini CUV OCR request threw an unexpected error.', [
+                'validacion_id' => $validacion->id,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return $responderFallbackIa('Error inesperado al consultar Gemini.');
         }
 
         if (! $responseIA->successful()) {
@@ -1103,39 +1353,34 @@ class ValidacionDocumentosController extends Controller
             $providerStatus = $responseIA->json('error.status');
 
             Log::warning('Gemini CUV OCR request failed.', [
+                'validacion_id' => $validacion->id,
                 'http_status' => $httpStatus,
                 'provider_status' => is_string($providerStatus) ? $providerStatus : null,
             ]);
 
             if (in_array($httpStatus, [401, 403], true)
                 || in_array($providerStatus, ['UNAUTHENTICATED', 'PERMISSION_DENIED', 'API_KEY_INVALID'], true)) {
-                $message = 'Gemini rechazó la clave o sus permisos. Confirma que la clave sea válida y que el proyecto tenga acceso a Gemini API.';
+                $message = 'Gemini rechazó la clave o sus permisos.';
             } elseif ($httpStatus === 429 || $providerStatus === 'RESOURCE_EXHAUSTED') {
-                $message = 'Se alcanzó la cuota o el límite de solicitudes de Gemini. Inténtalo más tarde o revisa el plan del proyecto.';
+                $message = 'Se alcanzó la cuota o el límite de solicitudes de Gemini.';
             } elseif ($httpStatus === 404) {
-                $message = 'No se encontró el modelo de Gemini configurado. Revisa GEMINI_MODEL en .env.';
+                $message = 'No se encontró el modelo de Gemini configurado.';
             } elseif ($httpStatus === 503) {
-                $message = 'Gemini está temporalmente no disponible. El sistema reintentó una vez; espera un momento y vuelve a escanear.';
+                $message = 'Gemini está temporalmente no disponible (HTTP 503).';
             } elseif ($httpStatus === 400) {
-                $message = 'Gemini rechazó el archivo o la solicitud. Confirma el modelo y que el documento sea válido.';
+                $message = 'Gemini rechazó el archivo o la solicitud.';
             } else {
-                $message = "Gemini no pudo procesar el CUV (HTTP {$httpStatus}). Revisa la configuración del servicio.";
+                $message = "Gemini no pudo procesar el CUV (HTTP {$httpStatus}).";
             }
 
-            return response()->json([
-                'success' => false,
-                'message' => $message,
-            ], $httpStatus === 429 ? 503 : 502);
+            return $responderFallbackIa($message);
         }
 
         $textoIA = $responseIA->json('candidates.0.content.parts.0.text');
         $datosCuv = is_string($textoIA) ? json_decode($textoIA, true) : null;
 
         if (! is_array($datosCuv) || empty($datosCuv['placa'])) {
-            return response()->json([
-                'success' => false,
-                'message' => 'La IA no logró identificar una placa legible en el CUV subido.',
-            ], 422);
+            return $responderFallbackIa('La IA no logró identificar una placa legible en el CUV subido.');
         }
 
         // Limpieza de placa ecuatoriana extraída del CUV
@@ -1150,16 +1395,23 @@ class ValidacionDocumentosController extends Controller
         }
 
         if (! preg_match('/^[A-Z0-9]{6,10}$/D', $placaCuv)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'La IA devolvió una placa con formato no válido en el CUV. Verifica el documento e inténtalo otra vez.',
-            ], 422);
+            return $responderFallbackIa('La IA devolvió una placa con formato no válido en el CUV.');
         }
 
         $datosCuv['placa'] = $placaCuv;
+        $normalizadorOcr = app(GeminiMatriculaOcrService::class);
+        if (isset($datosCuv['lugar_matricula']) && is_string($datosCuv['lugar_matricula'])) {
+            $datosCuv['lugar_matricula'] = $normalizadorOcr->normalizarLugarMatricula($datosCuv['lugar_matricula']);
+        }
         $datosMatricula = is_array($validacion->datos_documento) ? $validacion->datos_documento : [];
         if (empty($datosMatricula['placa'])) {
             $datosMatricula['placa'] = $validacion->placa;
+        }
+        if (empty($datosMatricula['lugar_matricula']) && is_string($validacion->lugar_matricula) && trim($validacion->lugar_matricula) !== '') {
+            $datosMatricula['lugar_matricula'] = $validacion->lugar_matricula;
+        }
+        if (isset($datosMatricula['lugar_matricula']) && is_string($datosMatricula['lugar_matricula']) && trim($datosMatricula['lugar_matricula']) !== '') {
+            $datosMatricula['lugar_matricula'] = $normalizadorOcr->normalizarLugarMatricula($datosMatricula['lugar_matricula']);
         }
         $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
 
@@ -1226,6 +1478,7 @@ class ValidacionDocumentosController extends Controller
             'anio' => ['campo' => 'Año de Fabricación', 'documento' => 'anio', 'cuv' => 'anio', 'origen' => 'matricula'],
             'fecha_emision' => ['campo' => 'Fecha de emisión / Última matrícula', 'documento' => 'fecha_emision', 'cuv' => 'fecha_emision', 'origen' => 'matricula'],
             'fecha_caduca' => ['campo' => 'Fecha de caducidad / Vigencia matrícula', 'documento' => 'fecha_caduca', 'cuv' => 'fecha_caduca', 'origen' => 'matricula'],
+            'lugar_matricula' => ['campo' => 'Lugar de Matriculación', 'documento' => 'lugar_matricula', 'cuv' => 'lugar_matricula', 'origen' => 'matricula'],
             'color' => ['campo' => 'Color Principal', 'documento' => 'color', 'cuv' => 'color', 'origen' => 'matricula'],
             'clase' => ['campo' => 'Clase de Vehículo', 'documento' => 'clase', 'cuv' => 'clase', 'origen' => 'matricula'],
             'servicio' => ['campo' => 'Tipo de Servicio', 'documento' => 'servicio', 'cuv' => 'servicio', 'origen' => 'matricula'],
@@ -1289,37 +1542,41 @@ class ValidacionDocumentosController extends Controller
                         ? 'La fecha de revisión enviada en el formulario no coincide con la Última Revisión del CUV.'
                         : 'La fecha de la matrícula no coincide con la fecha del CUV.';
                 }
-            } elseif ($clave === 'lugar_revision') {
-                $lugarUsuarioLimpio = $normalizarTextoSinTildes($valDoc);
+            } elseif (in_array($clave, ['lugar_revision', 'lugar_matricula'], true)) {
+                $lugarBaseLimpio = $normalizarTextoSinTildes($valDoc);
                 $lugarCuvLimpio = $normalizarTextoSinTildes($valCuv);
-                $compactoUsuario = str_replace(' ', '', $lugarUsuarioLimpio);
+                $compactoBase = str_replace(' ', '', $lugarBaseLimpio);
                 $compactoCuv = str_replace(' ', '', $lugarCuvLimpio);
 
-                if ($compactoUsuario === $compactoCuv
-                    || (min(strlen($compactoUsuario), strlen($compactoCuv)) >= 4
-                        && (str_contains($compactoCuv, $compactoUsuario) || str_contains($compactoUsuario, $compactoCuv)))) {
+                if ($compactoBase === $compactoCuv
+                    || (min(strlen($compactoBase), strlen($compactoCuv)) >= 4
+                        && (str_contains($compactoCuv, $compactoBase) || str_contains($compactoBase, $compactoCuv)))) {
                     $coincide = true;
                     $estado = 'coincide';
                 } else {
-                    $stopWordsLugar = ['GAD', 'DE', 'DEL', 'LA', 'EL', 'LOS', 'LAS', 'CENTRO', 'REVISION', 'TECNICA', 'VEHICULAR', 'MUNICIPAL', 'CANTON', 'PROVINCIA', 'EMPRESA', 'PUBLICA', 'TRANSITO', 'MOVILIDAD'];
+                    $stopWordsLugar = ['GAD', 'DE', 'DEL', 'LA', 'EL', 'LOS', 'LAS', 'CENTRO', 'REVISION', 'TECNICA', 'VEHICULAR', 'MUNICIPAL', 'CANTON', 'PROVINCIA', 'EMPRESA', 'PUBLICA', 'TRANSITO', 'MOVILIDAD', 'AGENCIA', 'MATRICULACION', 'ANT', 'AMT', 'ATM', 'CTE'];
                     $extraerPalabrasLugar = static fn (string $txt): array => array_values(array_filter(
                         explode(' ', $txt),
                         static fn (string $w): bool => strlen($w) >= 3 && ! in_array($w, $stopWordsLugar, true),
                     ));
-                    $palabrasUsuario = $extraerPalabrasLugar($lugarUsuarioLimpio);
+                    $palabrasBase = $extraerPalabrasLugar($lugarBaseLimpio);
                     $palabrasCuv = $extraerPalabrasLugar($lugarCuvLimpio);
-                    $interseccionLugar = count(array_intersect($palabrasUsuario, $palabrasCuv));
-                    $minPalabrasLugar = min(count($palabrasUsuario), count($palabrasCuv));
+                    $interseccionLugar = count(array_intersect($palabrasBase, $palabrasCuv));
+                    $minPalabrasLugar = min(count($palabrasBase), count($palabrasCuv));
 
                     if ($minPalabrasLugar > 0 && $interseccionLugar === $minPalabrasLugar) {
                         $coincide = true;
                         $estado = 'coincide';
                     } elseif ($interseccionLugar >= 1) {
                         $estado = 'casi_coincide';
-                        $nota = 'Coincidencia parcial en el lugar de revisión. Confirma la localidad en el CUV.';
+                        $nota = $clave === 'lugar_matricula'
+                            ? 'Coincidencia parcial en el lugar de matriculación. Confirma el cantón/ciudad en el CUV.'
+                            : 'Coincidencia parcial en el lugar de revisión. Confirma la localidad en el CUV.';
                     } else {
                         $estado = 'diferente';
-                        $nota = 'El lugar de revisión enviado en el formulario no coincide con el Lugar de Última Revisión del CUV.';
+                        $nota = $clave === 'lugar_matricula'
+                            ? 'El lugar de matriculación de la matrícula física no coincide con el registrado en el CUV.'
+                            : 'El lugar de revisión enviado en el formulario no coincide con el Lugar de Última Revisión del CUV.';
                     }
                 }
             } elseif ($normDoc === $normCuv) {
@@ -1537,19 +1794,16 @@ class ValidacionDocumentosController extends Controller
             'propietarios' => $alertaPropietarios,
         ];
 
-        $rutaCuvNueva = $archivo->store("validacion-documentos/{$validacion->id}/cuv", config('filesystems.default', 'r2'));
-        if (! is_string($rutaCuvNueva)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'No se pudo guardar el CUV para revisión. Inténtalo nuevamente.',
-            ], 500);
-        }
+        $lugarMatriculaCuv = trim((string) ($datosCuv['lugar_matricula'] ?? '')) ?: null;
+        $lugarEmisionCuv = trim((string) ($datosCuv['lugar_emision_cuv'] ?? '')) ?: null;
 
-        $rutaCuvAnterior = $validacion->ruta_cuv;
         $resumenCuv = [
+            'ia_disponible' => true,
             'alertas_criticas' => $alertasCriticas,
             'alertas_cuv' => $alertasCuv,
             'datos_cuv' => $datosCuv,
+            'lugar_matricula_cuv' => $lugarMatriculaCuv,
+            'lugar_emision_cuv' => $lugarEmisionCuv,
             'comparacion' => $comparacion,
             'propietario_comparacion' => [
                 'nombre_matricula' => $datosMatricula['propietario'] ?? 'No visible',
@@ -1560,51 +1814,38 @@ class ValidacionDocumentosController extends Controller
             'escaneado_en' => now()->toIso8601String(),
         ];
 
-        try {
-            DB::transaction(function () use ($validacion, $rutaCuvNueva, $resumenCuv): void {
-                $validacionBloqueada = ValidacionDocumento::query()
-                    ->whereKey($validacion->getKey())
-                    ->lockForUpdate()
-                    ->firstOrFail();
+        DB::transaction(function () use ($validacion, $rutaCuvPersistida, $resumenCuv, $lugarMatriculaCuv, $lugarEmisionCuv): void {
+            $validacionBloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
 
-                $resumenAuditoria = is_array($validacionBloqueada->resumen_auditoria)
-                    ? $validacionBloqueada->resumen_auditoria
-                    : [];
-                $resumenAuditoria['cuv'] = $resumenCuv;
+            $resumenAuditoria = is_array($validacionBloqueada->resumen_auditoria)
+                ? $validacionBloqueada->resumen_auditoria
+                : [];
+            $resumenAuditoria['cuv'] = $resumenCuv;
 
-                $validacionBloqueada->update([
-                    'ruta_cuv' => $rutaCuvNueva,
-                    'resumen_auditoria' => $resumenAuditoria,
-                ]);
-            });
-        } catch (Throwable $exception) {
-            if (! Storage::disk(config('filesystems.default', 'r2'))->delete($rutaCuvNueva)) {
-                Log::warning('Uploaded CUV could not be removed after scan persistence failed.', [
-                    'validacion_id' => $validacion->id,
-                    'file_path' => $rutaCuvNueva,
-                ]);
-            }
-
-            throw $exception;
-        }
-
-        if ($rutaCuvAnterior !== null
-            && $rutaCuvAnterior !== $rutaCuvNueva
-            && ! Storage::disk(config('filesystems.default', 'r2'))->delete($rutaCuvAnterior)) {
-            Log::warning('A replaced CUV could not be removed after scanning a new CUV.', [
-                'validacion_id' => $validacion->id,
-                'file_path' => $rutaCuvAnterior,
+            $validacionBloqueada->update([
+                'ruta_cuv' => $rutaCuvPersistida,
+                'lugar_matricula_cuv' => $lugarMatriculaCuv,
+                'lugar_emision_cuv' => $lugarEmisionCuv,
+                'resumen_auditoria' => $resumenAuditoria,
             ]);
-        }
+        });
 
         return response()->json([
             'success' => true,
+            'ok' => true,
+            'ia_disponible' => true,
+            'cuv_ia_disponible' => true,
             'validacion_id' => $validacion->id,
             'alertas_criticas' => $alertasCriticas,
             'alertas_cuv' => $alertasCuv,
             'propietario_comparacion' => $resumenCuv['propietario_comparacion'],
             'datos_matricula' => $datosMatricula,
             'datos_cuv' => $datosCuv,
+            'lugar_matricula_cuv' => $lugarMatriculaCuv,
+            'lugar_emision_cuv' => $lugarEmisionCuv,
             'comparacion' => $comparacion,
             'cuv_url' => route('validacion-documentos.cuv', $validacion),
         ]);
@@ -1671,6 +1912,13 @@ class ValidacionDocumentosController extends Controller
 
                 if ($rutaCuvTemporal !== null) {
                     $validacionBloqueada->update(['ruta_cuv' => $rutaCuvTemporal]);
+                }
+
+                $categoriaNormalizada = strtolower(trim((string) ($validacionBloqueada->categoria_ingreso ?? 'particular')));
+                if ($categoriaNormalizada === 'particular' && empty($validacionBloqueada->ruta_cuv)) {
+                    throw ValidationException::withMessages([
+                        'cuv' => 'Para vehículos de categoría Particular es obligatorio subir el CUV antes de aprobar o rechazar la solicitud.',
+                    ]);
                 }
 
                 if ($validated['decision'] === 'aprobada') {
@@ -1790,6 +2038,8 @@ class ValidacionDocumentosController extends Controller
 
     public function subirComprobante(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarChecklistRecepcionCompletadoSiParticular($validacion);
+
         $request->validate([
             'documento_comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
         ]);
@@ -1902,12 +2152,15 @@ class ValidacionDocumentosController extends Controller
 
     public function registrarFormaPago(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarChecklistRecepcionCompletadoSiParticular($validacion);
+
         $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
         $costoAdquisicion = round((float) ($datosIngreso['costo_adquisicion'] ?? 0), 2);
 
-        $formaPago = $request->validate([
-            'forma_pago' => ['required', Rule::in(['contado', 'cuotas', 'credito'])],
+        $formaPagoSolicitada = $request->validate([
+            'forma_pago' => ['required', Rule::in(['contado', 'cuotas', 'cuotas_contado', 'credito'])],
         ])['forma_pago'];
+        $formaPago = $formaPagoSolicitada === 'cuotas_contado' ? 'cuotas' : $formaPagoSolicitada;
 
         $reglasEspecificas = match ($formaPago) {
             'credito' => [
@@ -1916,13 +2169,28 @@ class ValidacionDocumentosController extends Controller
             ],
             'contado' => [
                 'documento_comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+                'monto' => ['nullable', 'numeric', 'gt:0'],
                 'fecha_pago' => ['nullable', 'date'],
+                'fecha_comprobante' => ['nullable', 'date'],
+                'nombre_pagador' => ['nullable', 'string', 'max:180'],
+                'beneficiario' => ['nullable', 'string', 'max:180'],
+                'numero_comprobante' => ['nullable', 'string', 'max:100'],
+                'banco_comprobante' => ['nullable', 'string', 'max:120'],
+                'lectura_manual_forzada' => ['nullable', 'boolean'],
+                'datos_ocr_comprobante' => ['nullable', 'string', 'max:4000'],
             ],
             'cuotas' => [
                 'cuotas' => ['required', 'array', 'min:1'],
                 'cuotas.*.comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
                 'cuotas.*.monto' => ['required', 'numeric', 'gt:0'],
                 'cuotas.*.fecha_pago' => ['nullable', 'date'],
+                'cuotas.*.fecha_comprobante' => ['nullable', 'date'],
+                'cuotas.*.nombre_pagador' => ['nullable', 'string', 'max:180'],
+                'cuotas.*.beneficiario' => ['nullable', 'string', 'max:180'],
+                'cuotas.*.numero_comprobante' => ['nullable', 'string', 'max:100'],
+                'cuotas.*.banco_comprobante' => ['nullable', 'string', 'max:120'],
+                'cuotas.*.lectura_manual_forzada' => ['nullable', 'boolean'],
+                'cuotas.*.datos_ocr_comprobante' => ['nullable', 'string', 'max:4000'],
             ],
         };
 
@@ -1959,11 +2227,28 @@ class ValidacionDocumentosController extends Controller
                 }
 
                 $rutasSubidas[] = $ruta;
+                $datosOcrCuota = null;
+                if (is_string($cuota['datos_ocr_comprobante'] ?? null) && trim($cuota['datos_ocr_comprobante']) !== '') {
+                    $dec = json_decode($cuota['datos_ocr_comprobante'], true);
+                    if (is_array($dec)) {
+                        $datosOcrCuota = $dec;
+                    }
+                }
+                $fechaCompCuota = ! empty($cuota['fecha_comprobante']) ? (string) $cuota['fecha_comprobante'] : null;
+                $fechaPagoCuota = $fechaCompCuota ?: (! empty($cuota['fecha_pago']) ? (string) $cuota['fecha_pago'] : now()->format('Y-m-d'));
+
                 $pagosPreparados[] = [
                     'ruta_comprobante' => $ruta,
                     'monto' => round((float) $cuota['monto'], 2),
                     'tipo_pago' => 'cuota',
-                    'fecha_pago' => ! empty($cuota['fecha_pago']) ? $cuota['fecha_pago'] : now()->format('Y-m-d'),
+                    'fecha_pago' => $fechaPagoCuota,
+                    'fecha_comprobante' => $fechaCompCuota ?? $fechaPagoCuota,
+                    'nombre_pagador' => trim((string) ($cuota['nombre_pagador'] ?? '')) ?: null,
+                    'beneficiario' => trim((string) ($cuota['beneficiario'] ?? '')) ?: null,
+                    'numero_comprobante' => trim((string) ($cuota['numero_comprobante'] ?? '')) ?: null,
+                    'banco_comprobante' => trim((string) ($cuota['banco_comprobante'] ?? '')) ?: null,
+                    'lectura_manual_forzada' => (bool) ($cuota['lectura_manual_forzada'] ?? false),
+                    'datos_ocr_comprobante' => $datosOcrCuota,
                 ];
             }
         } elseif ($formaPago === 'contado') {
@@ -1974,11 +2259,31 @@ class ValidacionDocumentosController extends Controller
             }
 
             $rutasSubidas[] = $ruta;
+            $datosOcrContado = null;
+            if (is_string($validated['datos_ocr_comprobante'] ?? null) && trim($validated['datos_ocr_comprobante']) !== '') {
+                $dec = json_decode($validated['datos_ocr_comprobante'], true);
+                if (is_array($dec)) {
+                    $datosOcrContado = $dec;
+                }
+            }
+            $fechaCompContado = ! empty($validated['fecha_comprobante']) ? (string) $validated['fecha_comprobante'] : null;
+            $fechaPagoContado = $fechaCompContado ?: (! empty($validated['fecha_pago']) ? (string) $validated['fecha_pago'] : now()->format('Y-m-d'));
+            $montoContado = isset($validated['monto']) && (float) $validated['monto'] > 0
+                ? round((float) $validated['monto'], 2)
+                : $costoAdquisicion;
+
             $pagosPreparados[] = [
                 'ruta_comprobante' => $ruta,
-                'monto' => $costoAdquisicion,
+                'monto' => $montoContado,
                 'tipo_pago' => 'contado',
-                'fecha_pago' => ! empty($validated['fecha_pago']) ? $validated['fecha_pago'] : now()->format('Y-m-d'),
+                'fecha_pago' => $fechaPagoContado,
+                'fecha_comprobante' => $fechaCompContado ?? $fechaPagoContado,
+                'nombre_pagador' => trim((string) ($validated['nombre_pagador'] ?? '')) ?: null,
+                'beneficiario' => trim((string) ($validated['beneficiario'] ?? '')) ?: null,
+                'numero_comprobante' => trim((string) ($validated['numero_comprobante'] ?? '')) ?: null,
+                'banco_comprobante' => trim((string) ($validated['banco_comprobante'] ?? '')) ?: null,
+                'lectura_manual_forzada' => (bool) ($validated['lectura_manual_forzada'] ?? false),
+                'datos_ocr_comprobante' => $datosOcrContado,
             ];
         }
 
@@ -2037,16 +2342,28 @@ class ValidacionDocumentosController extends Controller
                         'registrado_por' => $request->user()->id,
                     ]);
                 } else {
+                    $vehiculoParaCosto = Vehiculo::query()->find($validacionBloqueada->placa);
                     foreach ($pagosPreparados as $pagoData) {
-                        PagoVehiculo::create([
+                        $pagoCreado = PagoVehiculo::create([
                             'validacion_documento_id' => $validacionBloqueada->id,
                             'id_vehiculo' => $validacionBloqueada->placa,
                             'ruta_comprobante' => $pagoData['ruta_comprobante'],
                             'monto' => $pagoData['monto'],
                             'tipo_pago' => $pagoData['tipo_pago'],
                             'fecha_pago' => $pagoData['fecha_pago'],
+                            'fecha_comprobante' => $pagoData['fecha_comprobante'] ?? $pagoData['fecha_pago'],
+                            'nombre_pagador' => $pagoData['nombre_pagador'] ?? null,
+                            'beneficiario' => $pagoData['beneficiario'] ?? null,
+                            'numero_comprobante' => $pagoData['numero_comprobante'] ?? null,
+                            'banco_comprobante' => $pagoData['banco_comprobante'] ?? null,
+                            'lectura_manual_forzada' => (bool) ($pagoData['lectura_manual_forzada'] ?? false),
+                            'datos_ocr_comprobante' => $pagoData['datos_ocr_comprobante'] ?? null,
                             'registrado_por' => $request->user()->id,
                         ]);
+
+                        if ($vehiculoParaCosto !== null) {
+                            CostoVehiculoService::registrarDesdePagoAdquisicion($vehiculoParaCosto, $pagoCreado);
+                        }
                     }
                 }
 
@@ -2143,6 +2460,208 @@ class ValidacionDocumentosController extends Controller
         );
     }
 
+    public function guardarChecklistRecepcion(Request $request, ValidacionDocumento $validacion): RedirectResponse
+    {
+        abort_unless(
+            $request->user()->hasAnyRole(['Vendedor', 'Administrador']),
+            403,
+            'Solo los roles Vendedor o Administrador pueden completar el Checklist de Recepción.',
+        );
+
+        $categoria = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular')));
+        abort_unless(
+            $categoria === 'particular' && in_array($validacion->estado_revision, ['pendiente_comprobante', 'aprobada'], true),
+            409,
+            'El Checklist de Recepción previo a comprobantes aplica únicamente a expedientes Particular aprobados.',
+        );
+
+        $validated = $request->validate([
+            'checklist_sencillo' => ['required', 'array'],
+            'checklist_sencillo.gata' => ['required', 'string', Rule::in(['presente', 'faltante'])],
+            'checklist_sencillo.gata_observacion' => ['nullable', 'string', 'max:250'],
+            'checklist_sencillo.llave_ruedas' => ['required', 'string', Rule::in(['presente', 'faltante'])],
+            'checklist_sencillo.llave_ruedas_observacion' => ['nullable', 'string', 'max:250'],
+            'checklist_sencillo.palancas' => ['nullable', 'string', Rule::in(['presente', 'faltante', 'no_aplica'])],
+            'checklist_sencillo.palancas_observacion' => ['nullable', 'string', 'max:250'],
+            'checklist_sencillo.tapacubos' => ['required', 'string', Rule::in(['presente', 'faltante', 'no_aplica'])],
+            'checklist_sencillo.tapacubos_observacion' => ['nullable', 'string', 'max:250'],
+            'checklist_sencillo.estado_llanta_emergencia' => ['required', 'string', Rule::in(['buen_estado', 'desgastada', 'mal_estado', 'no_tiene'])],
+            'checklist_sencillo.llanta_emergencia_observacion' => ['nullable', 'string', 'max:250'],
+            'checklist_sencillo.todo_electrico_ok' => ['required', 'boolean'],
+            'checklist_sencillo.fallos_electricos' => ['nullable', 'array'],
+            'checklist_sencillo.fallos_electricos.*' => ['string', 'max:100'],
+            'checklist_sencillo.fallos_electricos_detalle' => ['nullable', 'string', 'max:500'],
+            'checklist_sencillo.todo_mecanico_ok' => ['required', 'boolean'],
+            'checklist_sencillo.fallos_mecanicos' => ['nullable', 'array'],
+            'checklist_sencillo.fallos_mecanicos.*' => ['string', 'max:100'],
+            'checklist_sencillo.fallos_mecanicos_detalle' => ['nullable', 'string', 'max:500'],
+            'checklist_documentacion' => ['nullable', 'array'],
+            'checklist_documentacion.tiene_matricula' => ['nullable', 'boolean'],
+            'checklist_documentacion.tiene_rtv' => ['nullable', 'boolean'],
+            'checklist_documentacion.tiene_llaves' => ['nullable', 'boolean'],
+            'checklist_documentacion.cantidad_llaves_recibidas' => ['nullable', 'integer', 'min:1', 'max:10'],
+            'checklist_documentacion.observacion' => ['nullable', 'string', 'max:500'],
+            'observaciones' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $usuario = $request->user();
+        $ahora = now();
+        $docChecklist = is_array($validated['checklist_documentacion'] ?? null)
+            ? $validated['checklist_documentacion']
+            : [];
+        $documentosRecibidosAsesor = [];
+        if ((bool) ($docChecklist['tiene_matricula'] ?? false)) {
+            $documentosRecibidosAsesor[] = 'Matrícula física';
+        }
+        if ((bool) ($docChecklist['tiene_rtv'] ?? false)) {
+            $documentosRecibidosAsesor[] = 'Certificado RTV';
+        }
+        $tieneLlavesAsesor = (bool) ($docChecklist['tiene_llaves'] ?? false);
+        $llavesRecibidasAsesor = $tieneLlavesAsesor
+            ? max(1, (int) ($docChecklist['cantidad_llaves_recibidas'] ?? 1))
+            : 0;
+        if ($tieneLlavesAsesor) {
+            $documentosRecibidosAsesor[] = "Llaves del vehículo ({$llavesRecibidasAsesor})";
+        }
+
+        $observacionGeneral = trim((string) ($validated['observaciones'] ?? '')) ?: null;
+        $datosChecklist = [
+            'checklist_sencillo' => $validated['checklist_sencillo'],
+            'checklist_documentacion' => $docChecklist,
+            'documentos_recibidos_asesor' => $documentosRecibidosAsesor,
+            'llaves_recibidas_asesor' => $llavesRecibidasAsesor,
+            'observaciones' => $observacionGeneral,
+        ];
+
+        $claseTexto = mb_strtolower(trim((string) (
+            $validacion->datos_documento['clase']
+            ?? $validacion->datos_oficiales['clase']
+            ?? ''
+        )), 'UTF-8');
+        $requierePalancas = str_contains($claseTexto, 'camion');
+        $itemsFaltantesCompras = AlistamientoVehiculo::extraerItemsFaltantesParaCompras(
+            $validated['checklist_sencillo'],
+            [],
+            $requierePalancas,
+        );
+
+        $resultadoCompras = ['total' => 0, 'nombres' => []];
+
+        DB::transaction(function () use (
+            $validacion,
+            $usuario,
+            $ahora,
+            $datosChecklist,
+            $documentosRecibidosAsesor,
+            $llavesRecibidasAsesor,
+            $itemsFaltantesCompras,
+            $observacionGeneral,
+            &$resultadoCompras,
+        ): void {
+            $bloqueada = ValidacionDocumento::query()
+                ->whereKey($validacion->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $bloqueada->update([
+                'checklist_recepcion_completado' => true,
+                'checklist_recepcion_at' => $ahora,
+                'checklist_recepcion_user_id' => $usuario->id,
+                'checklist_recepcion_datos' => $datosChecklist,
+            ]);
+
+            $vehiculoExistente = Vehiculo::query()->find($bloqueada->placa);
+            if ($vehiculoExistente !== null) {
+                $vehiculoExistente->update([
+                    'llaves_recibidas_asesor' => $llavesRecibidasAsesor,
+                    'documentos_recibidos_asesor' => $documentosRecibidosAsesor,
+                    'checklist_recepcion_asesor_user_id' => $usuario->id,
+                    'checklist_recepcion_asesor_at' => $ahora,
+                ]);
+
+                app(CustodiaDocumentosService::class)->registrarRecepcionDesdeChecklistVendedor(
+                    $vehiculoExistente,
+                    $usuario,
+                    $docChecklist,
+                    $ahora,
+                );
+            }
+
+            $ordenExistente = AlistamientoVehiculo::query()
+                ->where('validacion_documento_id', $bloqueada->id)
+                ->orWhere('id_vehiculo', $bloqueada->placa)
+                ->first();
+
+            if ($ordenExistente !== null) {
+                $ordenExistente->update([
+                    'checklist_sencillo' => $datosChecklist['checklist_sencillo'],
+                    'observaciones' => $observacionGeneral ?? $ordenExistente->observaciones,
+                ]);
+            }
+
+            // Conexión automática con el módulo de Compras (reutilizando lógica del Conductor)
+            $resultadoCompras = SolicitudCompraAlistamiento::sincronizarDesdeChecklistVendedor(
+                $usuario,
+                $bloqueada->placa,
+                $vehiculoExistente,
+                $ordenExistente,
+                $itemsFaltantesCompras,
+                $observacionGeneral,
+            );
+
+            if ($vehiculoExistente !== null) {
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate([
+                    'nombre' => 'Checklist de Recepción (Vendedor)',
+                ]);
+
+                $detalleComprasTexto = $resultadoCompras['total'] > 0
+                    ? ' | Enviados a Compras ('.$resultadoCompras['total'].'): '.implode(', ', $resultadoCompras['nombres'])
+                    : '';
+
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $bloqueada->placa,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $usuario->id,
+                    'descripcion' => "Checklist de recepción (herramientas y estado general) completado por el Vendedor {$usuario->name} previo a carga de comprobantes. Documentos: ".($documentosRecibidosAsesor !== [] ? implode(', ', $documentosRecibidosAsesor) : 'Ninguno')." | Llaves: {$llavesRecibidasAsesor}.{$detalleComprasTexto}",
+                    'fecha_movimiento' => $ahora,
+                ]);
+            }
+        });
+
+        if ($resultadoCompras['total'] > 0) {
+            NotificacionService::enviarARol(
+                ['Compras', 'Administrador'],
+                [
+                    'categoria' => 'compras_solicitud',
+                    'prioridad' => 'media',
+                    'titulo' => "Nueva solicitud a Compras desde Checklist Vendedor ({$validacion->placa})",
+                    'mensaje' => "El Vendedor {$usuario->name} reportó {$resultadoCompras['total']} ítem(s) faltante(s) o con fallo en {$validacion->placa}: ".implode(', ', $resultadoCompras['nombres']).'.',
+                    'url_accion' => '/compras',
+                    'referencia_placa' => $validacion->placa,
+                    'actor_nombre' => $usuario->name,
+                ],
+                $usuario->id,
+            );
+        }
+
+        $mensajeExito = 'Checklist de recepción guardado: documentación y llaves registradas para Entrega-Recepción en Inventario, y comprobantes de pago habilitados.';
+        if ($resultadoCompras['total'] > 0) {
+            $mensajeExito .= ' Se enviaron automáticamente '.$resultadoCompras['total'].' ítem(s) al módulo de Compras: '.implode(', ', $resultadoCompras['nombres']).'.';
+        }
+
+        return back()->with('success', $mensajeExito);
+    }
+
+    private function asegurarChecklistRecepcionCompletadoSiParticular(ValidacionDocumento $validacion): void
+    {
+        $categoria = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular')));
+        if ($categoria === 'particular' && ! (bool) $validacion->checklist_recepcion_completado) {
+            throw ValidationException::withMessages([
+                'checklist_recepcion' => 'El Vendedor debe completar primero el Checklist de Recepción del vehículo (herramientas y estado general) antes de habilitar la carga de comprobantes de pago.',
+            ]);
+        }
+    }
+
     public function descargarComprobantePago(ValidacionDocumento $validacion, PagoVehiculo $pago): StreamedResponse
     {
         abort_unless(
@@ -2175,6 +2694,13 @@ class ValidacionDocumentosController extends Controller
             'comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
             'monto' => ['required', 'numeric', 'gt:0'],
             'fecha_pago' => ['nullable', 'date'],
+            'fecha_comprobante' => ['nullable', 'date'],
+            'nombre_pagador' => ['nullable', 'string', 'max:180'],
+            'beneficiario' => ['nullable', 'string', 'max:180'],
+            'numero_comprobante' => ['nullable', 'string', 'max:100'],
+            'banco_comprobante' => ['nullable', 'string', 'max:120'],
+            'lectura_manual_forzada' => ['nullable', 'boolean'],
+            'datos_ocr_comprobante' => ['nullable', 'string', 'max:4000'],
         ]);
 
         $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
@@ -2207,15 +2733,37 @@ class ValidacionDocumentosController extends Controller
                     ]);
                 }
 
-                PagoVehiculo::create([
+                $datosOcrAbono = null;
+                if (is_string($validated['datos_ocr_comprobante'] ?? null) && trim($validated['datos_ocr_comprobante']) !== '') {
+                    $dec = json_decode($validated['datos_ocr_comprobante'], true);
+                    if (is_array($dec)) {
+                        $datosOcrAbono = $dec;
+                    }
+                }
+                $fechaCompAbono = ! empty($validated['fecha_comprobante']) ? (string) $validated['fecha_comprobante'] : null;
+                $fechaPagoAbono = $fechaCompAbono ?: (! empty($validated['fecha_pago']) ? (string) $validated['fecha_pago'] : now()->format('Y-m-d'));
+
+                $pagoCreado = PagoVehiculo::create([
                     'validacion_documento_id' => $validacionBloqueada->id,
                     'id_vehiculo' => $validacionBloqueada->placa,
                     'ruta_comprobante' => $ruta,
                     'monto' => $montoNuevo,
                     'tipo_pago' => 'cuota',
-                    'fecha_pago' => ! empty($validated['fecha_pago']) ? $validated['fecha_pago'] : now()->format('Y-m-d'),
+                    'fecha_pago' => $fechaPagoAbono,
+                    'fecha_comprobante' => $fechaCompAbono ?? $fechaPagoAbono,
+                    'nombre_pagador' => trim((string) ($validated['nombre_pagador'] ?? '')) ?: null,
+                    'beneficiario' => trim((string) ($validated['beneficiario'] ?? '')) ?: null,
+                    'numero_comprobante' => trim((string) ($validated['numero_comprobante'] ?? '')) ?: null,
+                    'banco_comprobante' => trim((string) ($validated['banco_comprobante'] ?? '')) ?: null,
+                    'lectura_manual_forzada' => (bool) ($validated['lectura_manual_forzada'] ?? false),
+                    'datos_ocr_comprobante' => $datosOcrAbono,
                     'registrado_por' => $request->user()->id,
                 ]);
+
+                $vehiculoExistente = Vehiculo::query()->find($validacionBloqueada->placa);
+                if ($vehiculoExistente !== null) {
+                    CostoVehiculoService::registrarDesdePagoAdquisicion($vehiculoExistente, $pagoCreado);
+                }
 
                 if ($costoAdquisicion > 0 && ($pagadoActual + $montoNuevo) >= ($costoAdquisicion - 0.01)) {
                     Credito::query()
@@ -2460,7 +3008,11 @@ class ValidacionDocumentosController extends Controller
             ], 500);
         }
 
+        $validacion->loadMissing(['pagos', 'credito']);
         $vehiculoDatos = $this->resolverDatosVehiculoContrato($validacion);
+        $descuentoMultasInfo = $this->resolverDescuentoMultasExpediente($validacion);
+        $tieneDescuentoMultas = $descuentoMultasInfo['tiene_descuento_multas'] && $descuentoMultasInfo['descuento_multas'] > 0;
+        $descuentoMultas = $tieneDescuentoMultas ? $descuentoMultasInfo['descuento_multas'] : 0.0;
 
         $nombreCompleto = mb_strtoupper(trim($validated['nombre_completo']), 'UTF-8');
         $cedula = trim($validated['cedula']);
@@ -2493,7 +3045,7 @@ class ValidacionDocumentosController extends Controller
         $costoLetras = $this->montoALetras($costoAdquisicion);
 
         $rutaRelativa = sprintf(
-            'documentos/contratos/contrato_%s_%s.docx',
+            'documentos/contratos/Constancia_de_compra_%s_%s.docx',
             preg_replace('/[^A-Z0-9]/i', '', $validacion->placa) ?: $validacion->id,
             $ahora->format('Ymd_His'),
         );
@@ -2532,9 +3084,23 @@ class ValidacionDocumentosController extends Controller
             $template->setValue('costo_adquisicion', $costoFormateado);
             $template->setValue('costo_letras', $costoLetras);
 
-            $tempFile = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'contrato_compra_'.bin2hex(random_bytes(8)).'.docx';
+            $clausulasPagos = $this->construirClausulasPagoConstancia(
+                $validacion,
+                $costoAdquisicion,
+                $tieneDescuentoMultas,
+                $descuentoMultas,
+                $nombreCompleto,
+            );
+            $debeInyectarDetallePagos = $validacion->pagos->isNotEmpty()
+                || $validacion->credito !== null
+                || $tieneDescuentoMultas;
+
+            $tempFile = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'Constancia_de_compra_'.bin2hex(random_bytes(8)).'.docx';
             try {
                 $template->saveAs($tempFile);
+                if ($debeInyectarDetallePagos && $clausulasPagos !== []) {
+                    $this->inyectarClausulasPagosEnDocx($tempFile, $clausulasPagos);
+                }
                 $contenidoDocx = file_get_contents($tempFile);
                 if (! is_string($contenidoDocx) || $contenidoDocx === '') {
                     throw new RuntimeException('No se pudo leer el archivo temporal del contrato generado.');
@@ -2593,10 +3159,10 @@ class ValidacionDocumentosController extends Controller
             ->whereKey($validacion->placa)
             ->update(['id_cliente_vendedor' => $clienteVendedor->id_cliente]);
 
+        // Registra únicamente la Constancia de compra (nunca sobreescribe el Contrato legal en ruta_contrato)
         Documentos_vehiculo::query()
             ->where('id_vehiculo', $validacion->placa)
             ->update([
-                'ruta_contrato' => $rutaRelativa,
                 'ruta_constancia' => $rutaRelativa,
             ]);
 
@@ -2622,7 +3188,7 @@ class ValidacionDocumentosController extends Controller
 
         return Storage::disk(config('filesystems.default', 'r2'))->download(
             $validacion->ruta_contrato_generado,
-            "contrato-compra-venta-{$validacion->placa}.docx",
+            "Constancia_de_compra_{$validacion->placa}.docx",
             ['X-Content-Type-Options' => 'nosniff'],
         );
     }
@@ -2850,6 +3416,8 @@ class ValidacionDocumentosController extends Controller
                 'chasis' => $vehiculo->chasis ?? '',
                 'motor' => $vehiculo->motor ?? '',
                 'costo_adquisicion' => $vehiculo->costo_adquisicion ?? 0,
+                'tiene_descuento_multas' => (bool) ($vehiculo->tiene_descuento_multas ?? false),
+                'descuento_multas' => round((float) ($vehiculo->descuento_multas ?? 0), 2),
             ];
         }
 
@@ -2870,7 +3438,336 @@ class ValidacionDocumentosController extends Controller
             'chasis' => (string) ($datosIngreso['chasis'] ?? $validacion->datos_documento['chasis'] ?? ''),
             'motor' => (string) ($datosIngreso['motor'] ?? $validacion->datos_documento['motor'] ?? ''),
             'costo_adquisicion' => (float) ($datosIngreso['costo_adquisicion'] ?? 0),
+            'tiene_descuento_multas' => (bool) ($datosIngreso['tiene_descuento_multas'] ?? false),
+            'descuento_multas' => round((float) ($datosIngreso['descuento_multas'] ?? 0), 2),
         ];
+    }
+
+    /**
+     * @return array{tiene_descuento_multas: bool, descuento_multas: float}
+     */
+    private function resolverDescuentoMultasExpediente(ValidacionDocumento $validacion): array
+    {
+        $vehiculo = Vehiculo::query()->find($validacion->placa);
+        $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
+
+        $tiene = $vehiculo !== null
+            ? (bool) ($vehiculo->tiene_descuento_multas ?? false)
+            : (bool) ($datosIngreso['tiene_descuento_multas'] ?? false);
+
+        $monto = $vehiculo !== null
+            ? round((float) ($vehiculo->descuento_multas ?? 0), 2)
+            : round((float) ($datosIngreso['descuento_multas'] ?? 0), 2);
+
+        if (! $tiene || $monto <= 0) {
+            return [
+                'tiene_descuento_multas' => false,
+                'descuento_multas' => 0.0,
+            ];
+        }
+
+        return [
+            'tiene_descuento_multas' => true,
+            'descuento_multas' => $monto,
+        ];
+    }
+
+    /**
+     * @return list<array{entidad: string, concepto: string, fecha: string, valor: float}>
+     */
+    private function extraerDetalleMultasAuditoria(ValidacionDocumento $validacion): array
+    {
+        $resumen = is_array($validacion->resumen_auditoria) ? $validacion->resumen_auditoria : [];
+        $fuentes = [
+            'multas' => 'Autority / ANT',
+            'cte' => 'CTE',
+            'amt' => 'AMT Quito',
+            'atm' => 'ATM Guayaquil',
+        ];
+
+        $resultado = [];
+
+        foreach ($fuentes as $clave => $etiqueta) {
+            $bloque = $resumen[$clave] ?? null;
+            if (! is_array($bloque)) {
+                continue;
+            }
+
+            $listado = $bloque['listado'] ?? [];
+            if (! is_array($listado)) {
+                continue;
+            }
+
+            foreach ($listado as $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+
+                $entidad = trim((string) ($item['entidad'] ?? $item['institucion'] ?? $etiqueta)) ?: $etiqueta;
+                $concepto = trim((string) (
+                    $item['descripcion']
+                    ?? $item['infraccion']
+                    ?? $item['concepto']
+                    ?? $item['articulo']
+                    ?? $item['numero_citacion']
+                    ?? 'Citación de tránsito'
+                ));
+                $fecha = trim((string) ($item['fecha'] ?? $item['fecha_emision'] ?? ''));
+                $valor = round((float) ($item['valor'] ?? $item['total'] ?? $item['monto'] ?? 0), 2);
+
+                $resultado[] = [
+                    'entidad' => $entidad,
+                    'concepto' => $concepto,
+                    'fecha' => $fecha,
+                    'valor' => $valor,
+                ];
+            }
+        }
+
+        return $resultado;
+    }
+
+    /**
+     * @return list<array{
+     *     ordinal: string,
+     *     tipo: string,
+     *     concepto: string,
+     *     monto: float,
+     *     monto_formateado: string,
+     *     monto_letras: string,
+     *     texto_clausula: string
+     * }>
+     */
+    private function construirClausulasPagoConstancia(
+        ValidacionDocumento $validacion,
+        float $costoAdquisicion,
+        bool $tieneDescuentoMultas,
+        float $descuentoMultas,
+        ?string $nombreVendedorRespaldo = null,
+    ): array {
+        $items = [];
+        $indice = 1;
+
+        $vendedorRespaldo = trim((string) (
+            $nombreVendedorRespaldo
+            ?? ($validacion->datos_cedula_cliente['nombre_completo'] ?? '')
+            ?? ($validacion->datos_ingreso['vendedor_nombre'] ?? '')
+        ));
+        if ($vendedorRespaldo === '') {
+            $vendedorRespaldo = trim((string) ($validacion->datos_ingreso['vendedor_nombre'] ?? ''));
+        }
+        if ($vendedorRespaldo === '') {
+            $vendedorRespaldo = 'EL VENDEDOR';
+        }
+
+        $pagos = $validacion->relationLoaded('pagos')
+            ? $validacion->pagos
+            : $validacion->pagos()->get();
+
+        foreach ($pagos as $pago) {
+            $monto = round((float) $pago->monto, 2);
+            if ($monto <= 0) {
+                continue;
+            }
+
+            $ordinal = $this->ordinalPagoEnLetras($indice++);
+            $montoFormateado = number_format($monto, 2, '.', ',');
+            $montoLetras = $this->montoALetras($monto);
+            $tipoEtiqueta = $pago->tipo_pago === 'contado' ? 'Pago de contado' : 'Abono / cuota de contado';
+            $beneficiario = trim((string) ($pago->beneficiario ?? '')) ?: $vendedorRespaldo;
+            $numeroComprobante = trim((string) ($pago->numero_comprobante ?? ''));
+            $refComprobante = $numeroComprobante !== ''
+                ? "mediante comprobante/transferencia Nro. {$numeroComprobante}"
+                : 'mediante comprobante/transferencia bancaria';
+
+            $items[] = [
+                'ordinal' => $ordinal,
+                'tipo' => 'pago',
+                'tipo_pago' => (string) ($pago->tipo_pago ?? 'contado'),
+                'concepto' => $tipoEtiqueta,
+                'beneficiario' => $beneficiario,
+                'numero_comprobante' => $numeroComprobante !== '' ? $numeroComprobante : 'S/N',
+                'monto' => $monto,
+                'monto_formateado' => $montoFormateado,
+                'monto_letras' => $montoLetras,
+                'texto_clausula' => "{$ordinal}. - La suma de {$montoLetras} DÓLARES DE LOS ESTADOS UNIDOS DE AMÉRICA USD ($ {$montoFormateado}), cancelada a favor de {$beneficiario} {$refComprobante}.",
+            ];
+        }
+
+        $credito = $validacion->relationLoaded('credito')
+            ? $validacion->credito
+            : $validacion->credito()->first();
+
+        if ($credito !== null && (float) $credito->monto_total > 0) {
+            $montoCredito = round((float) $credito->monto_total, 2);
+            $ordinal = $this->ordinalPagoEnLetras($indice++);
+            $montoFormateado = number_format($montoCredito, 2, '.', ',');
+            $montoLetras = $this->montoALetras($montoCredito);
+            $fechaVenc = $credito->fecha_vencimiento?->format('Y-m-d') ?? 'según acuerdo';
+
+            $items[] = [
+                'ordinal' => $ordinal,
+                'tipo' => 'credito',
+                'concepto' => "Crédito directo (vencimiento: {$fechaVenc})",
+                'monto' => $montoCredito,
+                'monto_formateado' => $montoFormateado,
+                'monto_letras' => $montoLetras,
+                'texto_clausula' => "{$ordinal}. - La suma de {$montoLetras} DÓLARES DE LOS ESTADOS UNIDOS DE AMÉRICA USD ($ {$montoFormateado}), acordada a crédito con fecha de vencimiento {$fechaVenc}.",
+            ];
+        }
+
+        if ($items === [] && $costoAdquisicion > 0) {
+            $saldoNeto = $tieneDescuentoMultas
+                ? max(0.0, round($costoAdquisicion - $descuentoMultas, 2))
+                : round($costoAdquisicion, 2);
+
+            if ($saldoNeto > 0) {
+                $ordinal = $this->ordinalPagoEnLetras($indice++);
+                $montoFormateado = number_format($saldoNeto, 2, '.', ',');
+                $montoLetras = $this->montoALetras($saldoNeto);
+
+                $items[] = [
+                    'ordinal' => $ordinal,
+                    'tipo' => 'pago',
+                    'concepto' => 'Saldo neto a cancelar de contado al vendedor',
+                    'monto' => $saldoNeto,
+                    'monto_formateado' => $montoFormateado,
+                    'monto_letras' => $montoLetras,
+                    'texto_clausula' => "{$ordinal}. - La suma de {$montoLetras} DÓLARES DE LOS ESTADOS UNIDOS DE AMÉRICA USD ($ {$montoFormateado}), cancelada de contado al vendedor.",
+                ];
+            }
+        }
+
+        if ($tieneDescuentoMultas && $descuentoMultas > 0) {
+            $ordinal = $this->ordinalPagoEnLetras($indice);
+            $montoMultasFormateado = number_format($descuentoMultas, 2, '.', ',');
+            $montoMultasLetras = $this->montoALetras($descuentoMultas);
+
+            $items[] = [
+                'ordinal' => $ordinal,
+                'tipo' => 'descuento_multas',
+                'concepto' => 'Descuento / Retención por Multas de Tránsito',
+                'monto' => round($descuentoMultas, 2),
+                'monto_formateado' => $montoMultasFormateado,
+                'monto_letras' => $montoMultasLetras,
+                'texto_clausula' => "{$ordinal}. - La suma de {$montoMultasLetras} DÓLARES DE LOS ESTADOS UNIDOS DE AMÉRICA USD ($ {$montoMultasFormateado}), corresponde a retención por concepto de descuento de multas de tránsito pendientes registradas sobre el vehículo, valor que se descuenta directamente del precio de adquisición pactado.",
+            ];
+        }
+
+        return $items;
+    }
+
+    private function ordinalPagoEnLetras(int $numero): string
+    {
+        return match ($numero) {
+            1 => 'Uno',
+            2 => 'Dos',
+            3 => 'Tres',
+            4 => 'Cuatro',
+            5 => 'Cinco',
+            6 => 'Seis',
+            7 => 'Siete',
+            8 => 'Ocho',
+            9 => 'Nueve',
+            10 => 'Diez',
+            default => ucfirst($this->numeroALetras($numero)),
+        };
+    }
+
+    /**
+     * Inyecta las cláusulas de pago (incluyendo el descuento por multas) justo después del párrafo CUARTA del .docx.
+     *
+     * @param  list<array{texto_clausula: string}>  $clausulasPagos
+     */
+    private function inyectarClausulasPagosEnDocx(string $rutaDocx, array $clausulasPagos): void
+    {
+        $wordNs = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+        $zip = new ZipArchive;
+        if ($zip->open($rutaDocx) !== true) {
+            throw new RuntimeException('No se pudo abrir el archivo .docx generado para insertar el detalle de pagos.');
+        }
+
+        try {
+            $xml = $zip->getFromName('word/document.xml');
+            if (! is_string($xml) || $xml === '') {
+                return;
+            }
+
+            $dom = new DOMDocument('1.0', 'UTF-8');
+            $dom->preserveWhiteSpace = true;
+            $dom->formatOutput = false;
+            if (! @$dom->loadXML($xml)) {
+                return;
+            }
+
+            $xpath = new DOMXPath($dom);
+            $xpath->registerNamespace('w', $wordNs);
+
+            $parrafoCuarta = null;
+            foreach ($xpath->query('//w:body/w:p') ?: [] as $nodo) {
+                if (! $nodo instanceof DOMElement) {
+                    continue;
+                }
+                $texto = trim(preg_replace('/\s+/u', ' ', $nodo->textContent) ?? '');
+                if (preg_match('/^CUARTA\b/iu', $texto)) {
+                    $parrafoCuarta = $nodo;
+                    break;
+                }
+            }
+
+            if (! $parrafoCuarta instanceof DOMElement || $parrafoCuarta->parentNode === null) {
+                return;
+            }
+
+            // Clona estilo de párrafo y de run de CUARTA para mantener tipografía consistente
+            $pPrOriginal = $xpath->query('./w:pPr', $parrafoCuarta)?->item(0);
+            $rPrOriginal = $xpath->query('.//w:rPr', $parrafoCuarta)?->item(0);
+
+            // Actualiza encabezado de CUARTA conservando estilo
+            while ($parrafoCuarta->firstChild !== null) {
+                $parrafoCuarta->removeChild($parrafoCuarta->firstChild);
+            }
+            if ($pPrOriginal instanceof DOMElement) {
+                $parrafoCuarta->appendChild($pPrOriginal->cloneNode(true));
+            }
+            $runCabecera = $dom->createElementNS($wordNs, 'w:r');
+            if ($rPrOriginal instanceof DOMElement) {
+                $runCabecera->appendChild($rPrOriginal->cloneNode(true));
+            }
+            $tCabecera = $dom->createElementNS($wordNs, 'w:t', 'CUARTA: En la siguiente forma:');
+            $tCabecera->setAttribute('xml:space', 'preserve');
+            $runCabecera->appendChild($tCabecera);
+            $parrafoCuarta->appendChild($runCabecera);
+
+            $nodoReferencia = $parrafoCuarta->nextSibling;
+            foreach ($clausulasPagos as $clausula) {
+                $nuevoP = $dom->createElementNS($wordNs, 'w:p');
+                if ($pPrOriginal instanceof DOMElement) {
+                    $nuevoP->appendChild($pPrOriginal->cloneNode(true));
+                }
+                $nuevoR = $dom->createElementNS($wordNs, 'w:r');
+                if ($rPrOriginal instanceof DOMElement) {
+                    $nuevoR->appendChild($rPrOriginal->cloneNode(true));
+                }
+                $nuevoT = $dom->createElementNS($wordNs, 'w:t', $clausula['texto_clausula']);
+                $nuevoT->setAttribute('xml:space', 'preserve');
+                $nuevoR->appendChild($nuevoT);
+                $nuevoP->appendChild($nuevoR);
+
+                if ($nodoReferencia !== null) {
+                    $parrafoCuarta->parentNode->insertBefore($nuevoP, $nodoReferencia);
+                } else {
+                    $parrafoCuarta->parentNode->appendChild($nuevoP);
+                }
+            }
+
+            $xmlActualizado = $dom->saveXML();
+            if (is_string($xmlActualizado) && $xmlActualizado !== '') {
+                $zip->addFromString('word/document.xml', $xmlActualizado);
+            }
+        } finally {
+            $zip->close();
+        }
     }
 
     private function montoALetras(float $monto): string
@@ -3033,6 +3930,8 @@ class ValidacionDocumentosController extends Controller
             'lugar_revision' => ['nullable', 'string', 'max:150'],
             'kilometraje' => ['nullable', 'integer', 'min:0'],
             'costo_adquisicion' => ['required', 'numeric', 'min:0'],
+            'tiene_descuento_multas' => ['nullable', 'boolean'],
+            'descuento_multas' => ['nullable', 'numeric', 'min:0', 'lte:costo_adquisicion'],
             'precio_venta' => ['nullable', 'numeric', 'min:0', 'gte:costo_adquisicion'],
             'vendedor_cedula' => ['nullable', 'string', 'max:30'],
             'vendedor_nombre' => ['nullable', 'string', 'max:200'],
@@ -3089,6 +3988,22 @@ class ValidacionDocumentosController extends Controller
             'vendedor_direccion',
             'vendedor_correo',
         ]);
+        $atributosVehiculo['tiene_descuento_multas'] = (bool) ($datosValidados['tiene_descuento_multas'] ?? false);
+        $atributosVehiculo['descuento_multas'] = $atributosVehiculo['tiene_descuento_multas']
+            ? round((float) ($datosValidados['descuento_multas'] ?? 0), 2)
+            : 0.00;
+        $atributosVehiculo['contrato_en_posesion'] = (bool) $validacion->contrato_en_oficina;
+        $atributosVehiculo['contrato_posesion_at'] = $validacion->contrato_en_oficina ? $validacion->contrato_posesion_at : null;
+        $atributosVehiculo['contrato_posesion_user_id'] = $validacion->contrato_en_oficina ? $validacion->contrato_posesion_user_id : null;
+        if ((bool) $validacion->checklist_recepcion_completado) {
+            $datosCheck = is_array($validacion->checklist_recepcion_datos) ? $validacion->checklist_recepcion_datos : [];
+            $atributosVehiculo['llaves_recibidas_asesor'] = (int) ($datosCheck['llaves_recibidas_asesor'] ?? 0);
+            $atributosVehiculo['documentos_recibidos_asesor'] = is_array($datosCheck['documentos_recibidos_asesor'] ?? null)
+                ? $datosCheck['documentos_recibidos_asesor']
+                : [];
+            $atributosVehiculo['checklist_recepcion_asesor_user_id'] = $validacion->checklist_recepcion_user_id;
+            $atributosVehiculo['checklist_recepcion_asesor_at'] = $validacion->checklist_recepcion_at;
+        }
 
         $vendedorCedula = trim((string) (
             $datosValidados['vendedor_cedula']
@@ -3147,6 +4062,10 @@ class ValidacionDocumentosController extends Controller
                     ?? null,
             );
         $atributosVehiculo['lugar_revision'] = $datosValidados['lugar_revision'] ?? null;
+        $atributosVehiculo['lugar_matricula'] = $validacion->lugar_matricula
+            ?: (trim((string) ($validacion->datos_documento['lugar_matricula'] ?? '')) ?: null);
+        $atributosVehiculo['lugar_matricula_cuv'] = $validacion->lugar_matricula_cuv;
+        $atributosVehiculo['lugar_emision_cuv'] = $validacion->lugar_emision_cuv;
         $atributosVehiculo['lugar_retiro'] = $datosValidados['lugar_retiro'] ?? $validacion->lugar_retiro;
         $atributosVehiculo['usuario_conductor_id'] = $validacion->usuario_conductor_id
             ?? ($datosValidados['usuario_conductor_id'] ?? null);
@@ -3173,6 +4092,28 @@ class ValidacionDocumentosController extends Controller
             $vehiculo = $vehiculoExistente->fresh();
         } else {
             $vehiculo = Vehiculo::create($atributosVehiculo);
+        }
+
+        // Sincronizar siempre hacia la tabla nativa de custodia los documentos y llaves recibidos por el asesor
+        if ((bool) $validacion->checklist_recepcion_completado) {
+            $checklistPrevioAsesor = is_array($validacion->checklist_recepcion_datos)
+                ? $validacion->checklist_recepcion_datos
+                : [];
+            $docChecklistAsesor = is_array($checklistPrevioAsesor['checklist_documentacion'] ?? null)
+                ? $checklistPrevioAsesor['checklist_documentacion']
+                : [];
+            $vendedorChecklist = $validacion->usuarioChecklistRecepcion
+                ?? ($validacion->checklist_recepcion_user_id ? User::query()->find($validacion->checklist_recepcion_user_id) : null)
+                ?? auth()->user();
+
+            if ($vendedorChecklist instanceof User) {
+                app(CustodiaDocumentosService::class)->registrarRecepcionDesdeChecklistVendedor(
+                    $vehiculo,
+                    $vendedorChecklist,
+                    $docChecklistAsesor,
+                    $validacion->checklist_recepcion_at,
+                );
+            }
         }
 
         // Sincronizar trámites opcionales ya saldados en Validación Documental hacia costos_vehiculos (gastos_acumulados)
@@ -3243,6 +4184,10 @@ class ValidacionDocumentosController extends Controller
                 }
             }
         } elseif ($estadoInicial === 'En Alistamiento' && ! in_array($metodoIngreso, ['empresa', 'nuevos'], true)) {
+            $checklistPrevioVendedor = is_array($validacion->checklist_recepcion_datos)
+                ? $validacion->checklist_recepcion_datos
+                : [];
+
             $ordenParticular = AlistamientoVehiculo::firstOrCreate(
                 ['id_vehiculo' => $vehiculo->id_vehiculo],
                 [
@@ -3250,11 +4195,37 @@ class ValidacionDocumentosController extends Controller
                     'placa_referencia' => $vehiculo->id_vehiculo,
                     'conductor_user_id' => null,
                     'user_id' => $atributosVehiculo['usuario_alistamiento_id'],
-                    'lugar_retiro' => null,
-                    'estado' => 'pendiente',
+                    'lugar_retiro' => $validacion->lugar_retiro ?? ($datosIngreso['lugar_retiro'] ?? null),
+                    'estado' => 'listo_para_retirar',
+                    'ya_en_concesionario' => false,
+                    'checklist_sencillo' => $checklistPrevioVendedor['checklist_sencillo'] ?? null,
+                    'observaciones' => $checklistPrevioVendedor['observaciones'] ?? null,
                     'fecha_inicio' => now(),
                 ],
             );
+
+            if ((bool) $validacion->checklist_recepcion_completado) {
+                SolicitudCompraAlistamiento::query()
+                    ->where('placa_referencia', $vehiculo->id_vehiculo)
+                    ->where('origen', 'Vendedor - Checklist Recepción')
+                    ->update([
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'id_alistamiento' => $ordenParticular->id_alistamiento,
+                    ]);
+
+                $tipoMovChecklist = Tipo_movimiento::firstOrCreate([
+                    'nombre' => 'Checklist de Recepción (Vendedor)',
+                ]);
+                $nombreVendedorChecklist = $validacion->usuarioChecklistRecepcion?->name ?? 'Vendedor';
+
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMovChecklist->id_tipo_movimiento,
+                    'id_usuario' => $validacion->checklist_recepcion_user_id ?? auth()->id(),
+                    'descripcion' => "Checklist de recepción (herramientas y estado general) completado por el Vendedor {$nombreVendedorChecklist} previo a carga de comprobantes.",
+                    'fecha_movimiento' => $validacion->checklist_recepcion_at ?? now(),
+                ]);
+            }
 
             if ($ordenParticular->wasRecentlyCreated) {
                 NotificacionService::enviarARol(
@@ -3262,8 +4233,8 @@ class ValidacionDocumentosController extends Controller
                     [
                         'categoria' => 'alistamiento_retiro',
                         'prioridad' => 'media',
-                        'titulo' => "Vehículo particular en Alistamiento: {$vehiculo->id_vehiculo}",
-                        'mensaje' => "La unidad particular {$vehiculo->id_vehiculo} aprobó Validación Documental y ya está en instalaciones. Define su patio destino y finaliza alistamiento.",
+                        'titulo' => "Vehículo particular listo para recepción/retiro: {$vehiculo->id_vehiculo}",
+                        'mensaje' => "La unidad particular {$vehiculo->id_vehiculo} aprobó Validación Documental. Asigna un Conductor o confirma si ya se encuentra en el concesionario para iniciar Etapa 1.",
                         'url_accion' => '/alistamiento',
                         'referencia_placa' => $vehiculo->id_vehiculo,
                         'actor_nombre' => auth()->user()?->name ?? 'Sistema',
@@ -3307,9 +4278,12 @@ class ValidacionDocumentosController extends Controller
             $documentosVehiculo['ruta_comprobante_pago'] = $validacion->ruta_comprobante_pago;
         }
 
+        $documentosVehiculo['generacion_actas'] = (bool) $validacion->generacion_actas;
         $documentosVehiculo['firma_nosotros'] = (bool) $validacion->firma_nosotros;
         $documentosVehiculo['firma_proveedor'] = (bool) $validacion->firma_proveedor;
         $documentosVehiculo['contrato_en_oficina'] = (bool) $validacion->contrato_en_oficina;
+        $documentosVehiculo['contrato_posesion_at'] = $validacion->contrato_en_oficina ? $validacion->contrato_posesion_at : null;
+        $documentosVehiculo['contrato_posesion_user_id'] = $validacion->contrato_en_oficina ? $validacion->contrato_posesion_user_id : null;
         $documentosVehiculo['observacion_firmas'] = $validacion->observacion_firmas;
         $documentosVehiculo['firmas_actualizado_por'] = $validacion->firmas_actualizado_por;
         $documentosVehiculo['firmas_actualizado_en'] = $validacion->firmas_actualizado_en;

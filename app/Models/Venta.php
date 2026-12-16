@@ -69,6 +69,8 @@ class Venta extends Model
         'ruta_cedula_comprador',
         'datos_cedula_comprador',
         'ruta_constancia_generada',
+        'detalles_negociacion',
+        'ruta_acta_entrega',
         'entrega_documentacion_fisica',
         'utilidad_neta',
     ];
