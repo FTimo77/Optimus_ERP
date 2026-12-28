@@ -3,9 +3,11 @@
 namespace Database\Seeders;
 
 use App\Models\Estado_vehiculo as EstadoVehiculo;
+use App\Models\Patio;
 use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -24,6 +26,7 @@ class RolesAndPermissionsSeeder extends Seeder
             // Comercial / Inventario
             'ver inventario',
             'ver inventario vehiculos',
+            'ingresar vehiculo',
             'ver historico vehiculos',
             'cambiar ubicacion patio',
             'gestionar entrega recepcion patio',
@@ -51,6 +54,10 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver alistamiento',
             'gestionar alistamiento',
             'aprobar alistamiento',
+            'ver alistamiento interno',
+            'gestionar alistamiento interno',
+            'ver alistamiento externo',
+            'gestionar alistamiento externo',
 
             // Compras / Repuestos y Faltantes
             'ver compras',
@@ -74,19 +81,18 @@ class RolesAndPermissionsSeeder extends Seeder
         $admin = Role::firstOrCreate(['name' => 'Administrador']);
         $admin->syncPermissions(Permission::all());
 
-        // 2. Compras (Negocia y registra la compra de autos y repuestos)
+        // 2. Compras (Requerimientos de repuestos/herramientas e Inventario en solo consulta; sin Ingresar Vehículo)
         $compras = Role::firstOrCreate(['name' => 'Compras']);
         $compras->syncPermissions([
             'ver inventario',
-            'editar costo adquisicion',
-            'ver precio de adquisicion',
             'ver compras',
             'gestionar compras',
         ]);
 
-        // 3. Administración (Verifica papeles tras compra aprobada, custodia carpeta física y matrículas; sin acceso a Mis Ventas)
+        // 3. Administración (Verifica papeles, aprueba/rechaza Documentos, ingresa vehículos, Proveedores/Catálogos; sin Mis Ventas)
         $permisosAdministracion = [
             'ver inventario',
+            'ingresar vehiculo',
             'aprobar o rechazar solicitudes de compra',
             'editar costo adquisicion',
             'ver reportes financieros',
@@ -96,16 +102,10 @@ class RolesAndPermissionsSeeder extends Seeder
             'ver costos vehiculos',
             'gestionar costos vehiculos',
         ];
-        $administracion = Role::firstOrCreate(['name' => 'Administracion']);
-        $administracion->syncPermissions($permisosAdministracion);
-
-        // Si existen alias legados (Administrativo / Administración), asegurar que tampoco tengan permisos de Mis Ventas
-        Role::query()
-            ->whereIn('name', ['Administrativo', 'Administración'])
-            ->get()
-            ->each(static function (Role $rolLegado) use ($permisosAdministracion): void {
-                $rolLegado->syncPermissions($permisosAdministracion);
-            });
+        foreach (['Administracion', 'Administración', 'Administrativo'] as $nombreRolAdmin) {
+            $rolAdmin = Role::firstOrCreate(['name' => $nombreRolAdmin]);
+            $rolAdmin->syncPermissions($permisosAdministracion);
+        }
 
         // 3.5 Conductor (Recoge vehículos, levanta fotos/checklist inicial, alerta a Compras y entrega a Alistamiento)
         $conductor = Role::firstOrCreate(['name' => 'Conductor']);
@@ -138,6 +138,26 @@ class RolesAndPermissionsSeeder extends Seeder
         EstadoVehiculo::firstOrCreate(['nombre' => 'En Alistamiento']);
         EstadoVehiculo::firstOrCreate(['nombre' => 'Disponible']);
 
+        if (Schema::hasTable('patios')) {
+            Patio::firstOrCreate(['nombre' => 'Bodega 1']);
+            Patio::firstOrCreate(['nombre' => 'Bodega 2']);
+        }
+
+        // 4.5 Alistamiento Interno y Alistamiento Externo (módulos internos independientes)
+        $alistamientoInterno = Role::firstOrCreate(['name' => 'Alistamiento Interno']);
+        $alistamientoInterno->syncPermissions([
+            'ver inventario',
+            'ver alistamiento interno',
+            'gestionar alistamiento interno',
+        ]);
+
+        $alistamientoExterno = Role::firstOrCreate(['name' => 'Alistamiento Externo']);
+        $alistamientoExterno->syncPermissions([
+            'ver inventario',
+            'ver alistamiento externo',
+            'gestionar alistamiento externo',
+        ]);
+
         // 5. Bodega (Administra el almacén de herramientas y accesorios vehiculares)
         $bodega = Role::firstOrCreate(['name' => 'Bodega']);
         $bodega->syncPermissions([
@@ -161,10 +181,11 @@ class RolesAndPermissionsSeeder extends Seeder
             'generar cotizaciones',
         ]);
 
-        // 7. Vendedor (Asesor Comercial estándar)
+        // 7. Vendedor (Asesor Comercial estándar: Ingreso, Inventario comercial, Documentos parcial, Mis Ventas, Estadísticas propias)
         $vendedor = Role::firstOrCreate(['name' => 'Vendedor']);
         $vendedor->syncPermissions([
             'ver inventario',
+            'ingresar vehiculo',
             'vender vehiculo',
             'reservar vehiculo',
             'generar cotizaciones',

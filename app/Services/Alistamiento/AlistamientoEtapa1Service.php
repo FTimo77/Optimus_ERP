@@ -2,6 +2,8 @@
 
 namespace App\Services\Alistamiento;
 
+use App\Models\AlistamientoInternoActividad;
+use App\Models\AlistamientoInternoOrden;
 use App\Models\AlistamientoServicioFijo;
 use App\Models\AlistamientoTapiceriaPieza;
 use App\Models\AlistamientoVehiculo;
@@ -52,6 +54,19 @@ class AlistamientoEtapa1Service
             'requiere_tapacubos' => false,
             'tapacubos_cantidad' => 1,
             'tapacubos_observacion' => '',
+            'requiere_lijado_externo' => false,
+            'orden_trabajo_interno' => [
+                'niveles' => [
+                    'Techo' => null,
+                    'Asientos' => null,
+                    'Piso' => null,
+                    'Entradas' => null,
+                    'Chasis' => null,
+                ],
+                'items' => [],
+                'total_minutos' => 0,
+                'definida' => false,
+            ],
             'repuestos' => [],
             'accesorios' => [],
         ];
@@ -156,6 +171,12 @@ class AlistamientoEtapa1Service
             }
         }
 
+        $ordenTrabajoInterno = AlistamientoInternoActividad::normalizarOrdenTrabajoInterno(
+            is_array($entrada['orden_trabajo_interno'] ?? null)
+                ? $entrada['orden_trabajo_interno']
+                : [],
+        );
+
         return [
             'cambio_aceite' => $bool($entrada['cambio_aceite'] ?? false),
             'cambio_aceite_observacion' => $str($entrada['cambio_aceite_observacion'] ?? ''),
@@ -182,6 +203,8 @@ class AlistamientoEtapa1Service
             'requiere_tapacubos' => $bool($entrada['requiere_tapacubos'] ?? false),
             'tapacubos_cantidad' => $cantidadTapacubos,
             'tapacubos_observacion' => $str($entrada['tapacubos_observacion'] ?? ''),
+            'requiere_lijado_externo' => $bool($entrada['requiere_lijado_externo'] ?? false),
+            'orden_trabajo_interno' => $ordenTrabajoInterno,
             'repuestos' => $repuestos,
             'accesorios' => $accesorios,
         ];
@@ -657,7 +680,46 @@ class AlistamientoEtapa1Service
                     ? (int) ($inspeccion['piezas_esponja'] ?? 0)
                     : 0;
             }
+            if (Schema::hasColumn('alistamientos_vehiculos', 'requiere_lijado_externo')) {
+                $datosAlistamientoUpdate['requiere_lijado_externo'] = (bool) ($inspeccion['requiere_lijado_externo'] ?? false);
+            }
+            if (Schema::hasColumn('alistamientos_vehiculos', 'orden_trabajo_interno')) {
+                $datosAlistamientoUpdate['orden_trabajo_interno'] = $inspeccion['orden_trabajo_interno'] ?? null;
+            }
             $alistamiento->update($datosAlistamientoUpdate);
+
+            if (Schema::hasTable('alistamiento_interno_ordenes')) {
+                $ordenTrabajo = is_array($inspeccion['orden_trabajo_interno'] ?? null)
+                    ? $inspeccion['orden_trabajo_interno']
+                    : [];
+
+                $ordenInternaPendiente = AlistamientoInternoOrden::query()
+                    ->where('id_vehiculo', $vehiculoBloqueado->id_vehiculo)
+                    ->where('modulo', AlistamientoInternoOrden::MODULO_INTERNO)
+                    ->where('estado', AlistamientoInternoOrden::ESTADO_PENDIENTE)
+                    ->latest('id')
+                    ->first();
+
+                if ($ordenInternaPendiente !== null && ($ordenTrabajo['definida'] ?? false) === true) {
+                    $ordenInternaPendiente->update([
+                        'detalle_orden_trabajo' => $ordenTrabajo,
+                        'minutos_estimados' => (int) ($ordenTrabajo['total_minutos'] ?? 0),
+                    ]);
+                }
+
+                $ordenExternaPendiente = AlistamientoInternoOrden::query()
+                    ->where('id_vehiculo', $vehiculoBloqueado->id_vehiculo)
+                    ->where('modulo', AlistamientoInternoOrden::MODULO_EXTERNO)
+                    ->where('estado', AlistamientoInternoOrden::ESTADO_PENDIENTE)
+                    ->latest('id')
+                    ->first();
+
+                if ($ordenExternaPendiente !== null) {
+                    $ordenExternaPendiente->update([
+                        'requiere_lijado' => (bool) ($inspeccion['requiere_lijado_externo'] ?? false),
+                    ]);
+                }
+            }
 
             // Limpiar solicitudes anteriores de Etapa 1 que sigan en 'pendiente' para reflejar la edición actual
             SolicitudCompraAlistamiento::query()

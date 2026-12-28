@@ -23,6 +23,8 @@ class BodegaController extends Controller
 {
     public function index(Request $request): Response
     {
+        SolicitudCompraAlistamiento::sincronizarRepuestosVehiculosVendidos($request->user());
+
         $solicitudes = BodegaSolicitudRecepcion::query()
             ->with([
                 'vehiculo.marca:id_marca,nombre',
@@ -128,6 +130,10 @@ class BodegaController extends Controller
                     'recibidoBodegaPor:id,name',
                 ])
                 ->where('categoria_solicitud', SolicitudCompraAlistamiento::CATEGORIA_REPUESTO_HERRAMIENTA)
+                ->when(
+                    Schema::hasColumn('solicitudes_compra_alistamiento', 'desvinculado_logico'),
+                    static fn ($q) => $q->where('desvinculado_logico', false),
+                )
                 ->where(static function ($q): void {
                     $q->where('pendiente_recepcion_bodega', true)
                         ->orWhere('recibido_bodega', true);
@@ -168,9 +174,40 @@ class BodegaController extends Controller
                 ->values()
             : collect();
 
+        $stockPermanente = (Schema::hasTable('solicitudes_compra_alistamiento')
+            && Schema::hasColumn('solicitudes_compra_alistamiento', 'disponible_bodega_permanente'))
+            ? SolicitudCompraAlistamiento::query()
+                ->with('vehiculo.marca:id_marca,nombre')
+                ->where('disponible_bodega_permanente', true)
+                ->orderByDesc('desvinculado_at')
+                ->get()
+                ->map(static function (SolicitudCompraAlistamiento $sol): array {
+                    $itemsFaltantes = is_array($sol->items_faltantes) ? $sol->items_faltantes : [];
+                    $descripcion = trim((string) ($itemsFaltantes[0]['item'] ?? ''))
+                        ?: ($sol->categoria_item ?: "Repuesto #{$sol->id}");
+                    $modeloRef = trim((string) ($sol->modelo_referencia ?: trim(implode(' ', array_filter([
+                        $sol->vehiculo?->marca?->nombre,
+                        $sol->vehiculo?->modelo,
+                    ])))));
+
+                    return [
+                        'id' => $sol->id,
+                        'descripcion' => $descripcion,
+                        'categoria_item' => $sol->categoria_item ?: 'Repuesto / Herramienta',
+                        'modelo_referencia' => $modeloRef !== '' ? $modeloRef : 'Sin modelo registrado',
+                        'placa_origen' => $sol->id_vehiculo ?? $sol->placa_referencia ?? "SOL-{$sol->id}",
+                        'motivo_desvinculacion' => $sol->motivo_desvinculacion ?: 'vehiculo_vendido',
+                        'fecha_liberacion' => $sol->desvinculado_at?->format('d/m/Y H:i') ?? $sol->updated_at?->format('d/m/Y H:i'),
+                        'estado_etiqueta' => 'Disponible para reasignar',
+                    ];
+                })
+                ->values()
+            : collect();
+
         return Inertia::render('Bodega/Index', [
             'solicitudes' => $solicitudes,
             'recepcionesPendientesCompra' => $recepcionesCompra,
+            'stockPermanente' => $stockPermanente,
             'elementos' => $elementos,
             'kardex' => $kardex,
             'vehiculosCatalogo' => $vehiculosCatalogo,
@@ -178,6 +215,7 @@ class BodegaController extends Controller
             'resumen' => [
                 'solicitudes_pendientes' => $solicitudes->where('estado', 'pendiente')->count(),
                 'recepciones_compra_pendientes' => $recepcionesCompra->where('pendiente_recepcion_bodega', true)->count(),
+                'stock_permanente_count' => $stockPermanente->count(),
                 'en_custodia' => $elementos->where('en_custodia', true)->count(),
                 'despachados' => $elementos->where('en_custodia', false)->count(),
                 'movimientos_kardex' => $kardex->count(),
@@ -377,6 +415,17 @@ class BodegaController extends Controller
                 'en_custodia' => false,
                 'ubicacion_actual' => 'En Vehículo / Patio',
             ]);
+
+            $motivoIngreso = BodegaKardex::query()
+                ->where('bodega_elemento_id', $elBloqueado->id)
+                ->where('tipo_movimiento', 'Ingreso por Compra')
+                ->value('motivo');
+            if (is_string($motivoIngreso) && preg_match('/Solicitud #(\d+)/', $motivoIngreso, $m) === 1) {
+                SolicitudCompraAlistamiento::query()
+                    ->whereKey((int) $m[1])
+                    ->where('desvinculado_logico', false)
+                    ->update(['estado' => 'despachado']);
+            }
 
             $motivo = isset($validated['motivo']) && trim((string) $validated['motivo']) !== ''
                 ? trim((string) $validated['motivo'])

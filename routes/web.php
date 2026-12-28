@@ -2,17 +2,22 @@
 
 use App\Http\Controllers\AdminCatalogosController;
 use App\Http\Controllers\AlistamientoController;
+use App\Http\Controllers\AlistamientoExternoController;
+use App\Http\Controllers\AlistamientoInternoController;
 use App\Http\Controllers\BodegaController;
 use App\Http\Controllers\ComprasController;
 use App\Http\Controllers\ComprobanteOcrController;
 use App\Http\Controllers\ConductorController;
+use App\Http\Controllers\ContabilidadController;
 use App\Http\Controllers\CostosVehiculoController;
 use App\Http\Controllers\EstadisticasController;
 use App\Http\Controllers\InventarioVehiculoController;
 use App\Http\Controllers\MisVentasController;
 use App\Http\Controllers\NotificacionController;
+use App\Http\Controllers\PagoProveedorController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ProveedorController;
+use App\Http\Controllers\UbicacionVehiculoController;
 use App\Http\Controllers\UsuarioController;
 use App\Http\Controllers\ValidacionDocumentosController;
 use App\Http\Controllers\VehiculoIngresoController;
@@ -39,7 +44,15 @@ Route::get('/dashboard', function (Request $request) {
 
     if (
         $usuario !== null && (
-            $usuario->hasAnyRole(['Administrador', 'Administracion', 'Contabilidad', 'Jefe de Patio'])
+            $usuario->hasAnyRole([
+                'Administrador',
+                'Administracion',
+                'Administración',
+                'Administrativo',
+                'Contabilidad',
+                'Jefe de Patio',
+                'Vendedor',
+            ])
             || $usuario->can('ver reportes financieros')
         )
     ) {
@@ -52,6 +65,12 @@ Route::get('/dashboard', function (Request $request) {
         }
         if ($usuario->hasAnyRole(['Alistamiento', 'Jefe de Alistamiento'])) {
             return to_route('alistamiento.index');
+        }
+        if ($usuario->hasRole('Alistamiento Interno')) {
+            return to_route('alistamiento-interno.index');
+        }
+        if ($usuario->hasRole('Alistamiento Externo')) {
+            return to_route('alistamiento-externo.index');
         }
         if ($usuario->hasRole('Bodega') || $usuario->can('ver bodega')) {
             return to_route('bodega.index');
@@ -102,6 +121,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.precio-venta.update');
     Route::patch('/vehiculos/{vehiculo}/llaves/recibir', [InventarioVehiculoController::class, 'confirmarRecepcionLlaves'])
         ->name('vehiculos.llaves.recibir');
+    Route::post('/vehiculos/{vehiculo}/confirmar-duplicado-llave', [InventarioVehiculoController::class, 'confirmarDuplicadoLlave'])
+        ->name('vehiculos.confirmar-duplicado-llave');
     Route::post('/vehiculos/{vehiculo}/recepcion-documentacion-venta', [InventarioVehiculoController::class, 'confirmarRecepcionDocumentacionVenta'])
         ->name('vehiculos.recepcion-documentacion-venta.store');
     Route::post('/vehiculos/{vehiculo}/matricula-pagada', [InventarioVehiculoController::class, 'marcarMatriculaPagada'])
@@ -123,82 +144,113 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.tramites-admin.comprobante');
     Route::post('/vehiculos/{vehiculo}/confirmar-propietario-empresa', [InventarioVehiculoController::class, 'confirmarPropietarioEmpresa'])
         ->name('vehiculos.confirmar-propietario-empresa');
+    Route::post('/vehiculos/{vehiculo}/solicitar-anulacion', [InventarioVehiculoController::class, 'solicitarAnulacion'])
+        ->name('vehiculos.anulacion.solicitar');
+    Route::post('/vehiculos/anulacion/{solicitud}/aprobar-contabilidad', [InventarioVehiculoController::class, 'aprobarAnulacionContabilidad'])
+        ->middleware(['role:Contabilidad|Administrador'])
+        ->name('vehiculos.anulacion.aprobar-contabilidad');
+    Route::post('/vehiculos/anulacion/{solicitud}/aprobar-admin', [InventarioVehiculoController::class, 'aprobarAnulacionAdmin'])
+        ->middleware(['role:Administrador'])
+        ->name('vehiculos.anulacion.aprobar-admin');
+    Route::post('/vehiculos/anulacion/{solicitud}/rechazar', [InventarioVehiculoController::class, 'rechazarAnulacion'])
+        ->middleware(['role:Contabilidad|Administrador'])
+        ->name('vehiculos.anulacion.rechazar');
+    Route::post('/vehiculos/{vehiculo}/subir-factura-venta', [InventarioVehiculoController::class, 'subirFacturaVenta'])
+        ->middleware(['role:Administrador|Administracion|Administración|Administrativo'])
+        ->name('vehiculos.subir-factura-venta');
 
-    // 2. MÓDULO DE COMPRAS / INGRESO (Para registrar adquisiciones)
-    Route::get('/vehiculos/ingreso', [VehiculoIngresoController::class, 'create'])
-        ->name('vehiculos.create');
-    Route::post('/vehiculos/ingreso', [VehiculoIngresoController::class, 'store'])
-        ->name('vehiculos.store');
+    // 2. MÓDULO DE INGRESO DE VEHÍCULOS (Exclusivo: Vendedor, Administración / Administrativo y Administrador)
+    Route::middleware(['role_or_permission:Administrador|Administracion|Administración|Administrativo|Vendedor|ingresar vehiculo'])->group(function () {
+        Route::get('/vehiculos/ingreso', [VehiculoIngresoController::class, 'create'])
+            ->name('vehiculos.create');
+        Route::post('/vehiculos/ingreso', [VehiculoIngresoController::class, 'store'])
+            ->name('vehiculos.store');
 
-    Route::get('/vehiculos/clientes/buscar', [VehiculoIngresoController::class, 'buscarClientePorCedula'])
-        ->name('vehiculos.clientes.buscar');
+        Route::get('/vehiculos/clientes/buscar', [VehiculoIngresoController::class, 'buscarClientePorCedula'])
+            ->name('vehiculos.clientes.buscar');
 
-    Route::post('/vehiculos/consultar-axis', [VehiculoIngresoController::class, 'consultarAxisCloud'])
-        ->name('vehiculos.consultar.axis');
+        Route::post('/vehiculos/consultar-axis', [VehiculoIngresoController::class, 'consultarAxisCloud'])
+            ->name('vehiculos.consultar.axis');
 
-    Route::post('/vehiculos/catalogos/rapido', [VehiculoIngresoController::class, 'crearCatalogoRapido'])
-        ->name('vehiculos.catalogos.rapido');
+        Route::post('/vehiculos/catalogos/rapido', [VehiculoIngresoController::class, 'crearCatalogoRapido'])
+            ->name('vehiculos.catalogos.rapido');
 
-    Route::post('/vehiculos/escanear-matricula', [VehiculoIngresoController::class, 'escanearYCompararMatricula'])
-        ->name('vehiculos.escanear.matricula');
+        Route::post('/vehiculos/escanear-matricula', [VehiculoIngresoController::class, 'escanearYCompararMatricula'])
+            ->name('vehiculos.escanear.matricula');
 
-    Route::get('/validacion-documentos', [ValidacionDocumentosController::class, 'index'])
-        ->name('validacion-documentos.index');
-    Route::get('/validacion-documentos/{validacion}', [ValidacionDocumentosController::class, 'show'])
-        ->name('validacion-documentos.show');
-    Route::get('/validacion-documentos/{validacion}/documento', [ValidacionDocumentosController::class, 'documento'])
-        ->name('validacion-documentos.documento');
-    Route::get('/validacion-documentos/{validacion}/cuv', [ValidacionDocumentosController::class, 'cuv'])
-        ->name('validacion-documentos.cuv');
-    Route::get('/validacion-documentos/{validacion}/revision', [ValidacionDocumentosController::class, 'descargarRevision'])
-        ->name('validacion-documentos.revision');
-    Route::post('/validacion-documentos/{validacion}/revision', [ValidacionDocumentosController::class, 'guardarRevision'])
-        ->name('validacion-documentos.revision.store');
-    Route::patch('/validacion-documentos/{validacion}/llaves', [ValidacionDocumentosController::class, 'actualizarLlaves'])
-        ->name('validacion-documentos.llaves.update');
-    Route::patch('/validacion-documentos/{validacion}/control-firmas', [ValidacionDocumentosController::class, 'guardarControlFirmas'])
-        ->name('validacion-documentos.control-firmas.update');
-    Route::patch('/validacion-documentos/{validacion}/tramites-opcionales/configurar', [ValidacionDocumentosController::class, 'configurarTramitesOpcionales'])
-        ->name('validacion-documentos.tramites-opcionales.configurar');
-    Route::post('/validacion-documentos/{validacion}/tramites-opcionales/saldar', [ValidacionDocumentosController::class, 'saldarTramiteOpcional'])
-        ->name('validacion-documentos.tramites-opcionales.saldar');
-    Route::get('/validacion-documentos/{validacion}/tramites-opcionales/{tipo}/comprobante', [ValidacionDocumentosController::class, 'descargarComprobanteTramiteOpcional'])
-        ->name('validacion-documentos.tramites-opcionales.comprobante');
-    Route::patch('/validacion-documentos/{validacion}/placa', [ValidacionDocumentosController::class, 'corregirPlaca'])
-        ->name('validacion-documentos.placa.update');
-    Route::patch('/validacion-documentos/{validacion}/corregir-lectura-ia', [ValidacionDocumentosController::class, 'corregirLecturaMatricula'])
-        ->name('validacion-documentos.corregir-lectura-ia');
-    Route::post('/validacion-documentos/{validacion}/escanear-cuv', [ValidacionDocumentosController::class, 'escanearYCompararCuv'])
-        ->name('validacion-documentos.escanear.cuv');
-    Route::post('/validacion-documentos/{validacion}/escanear-matricula', [ValidacionDocumentosController::class, 'escanearMatricula'])
-        ->name('validacion-documentos.escanear.matricula');
-    Route::post('/validacion-documentos/{validacion}/reenviar', [ValidacionDocumentosController::class, 'reenviar'])
-        ->name('validacion-documentos.reenviar');
-    Route::post('/validacion-documentos/{validacion}/listo-para-retirar', [ValidacionDocumentosController::class, 'marcarListoParaRetirar'])
-        ->name('validacion-documentos.listo-para-retirar');
-    Route::patch('/validacion-documentos/{validacion}', [ValidacionDocumentosController::class, 'decidir'])
-        ->name('validacion-documentos.decidir');
-    Route::get('/validacion-documentos/{validacion}/comprobante', [ValidacionDocumentosController::class, 'comprobante'])
-        ->name('validacion-documentos.comprobante');
-    Route::post('/validacion-documentos/{validacion}/comprobante', [ValidacionDocumentosController::class, 'subirComprobante'])
-        ->name('validacion-documentos.comprobante.store');
-    Route::post('/validacion-documentos/{validacion}/forma-pago', [ValidacionDocumentosController::class, 'registrarFormaPago'])
-        ->name('validacion-documentos.pago.store');
-    Route::post('/validacion-documentos/{validacion}/checklist-recepcion', [ValidacionDocumentosController::class, 'guardarChecklistRecepcion'])
-        ->middleware(['role:Vendedor|Administrador'])
-        ->name('validacion-documentos.checklist-recepcion.store');
-    Route::get('/validacion-documentos/{validacion}/pagos/{pago}/comprobante', [ValidacionDocumentosController::class, 'descargarComprobantePago'])
-        ->name('validacion-documentos.pago.comprobante');
-    Route::post('/validacion-documentos/{validacion}/pagos/abono', [ValidacionDocumentosController::class, 'registrarAbonoCuota'])
-        ->name('validacion-documentos.pago.abono');
-    Route::post('/validacion-documentos/{validacion}/escanear-cedula', [ValidacionDocumentosController::class, 'escanearCedula'])
-        ->name('validacion-documentos.escanear.cedula');
-    Route::post('/validacion-documentos/{validacion}/generar-constancia', [ValidacionDocumentosController::class, 'generarConstancia'])
-        ->name('validacion-documentos.generar.constancia');
-    Route::get('/validacion-documentos/{validacion}/contrato', [ValidacionDocumentosController::class, 'descargarContrato'])
-        ->name('validacion-documentos.contrato');
-    Route::get('/validacion-documentos/{validacion}/cedula', [ValidacionDocumentosController::class, 'descargarCedula'])
-        ->name('validacion-documentos.cedula');
+        Route::post('/vehiculos/auditoria-autority', [VehiculoIngresoController::class, 'auditoriaAutority'])
+            ->name('vehiculos.auditoria-autority');
+    });
+
+    // 2.1 MÓDULO DE DOCUMENTOS / VALIDACIÓN DOCUMENTAL (Administrador, Administración / Administrativo y acceso parcial de Vendedor)
+    Route::middleware(['role:Administrador|Administracion|Administración|Administrativo|Vendedor'])->group(function () {
+        Route::get('/validacion-documentos', [ValidacionDocumentosController::class, 'index'])
+            ->name('validacion-documentos.index');
+        Route::get('/validacion-documentos/{validacion}', [ValidacionDocumentosController::class, 'show'])
+            ->name('validacion-documentos.show');
+        Route::get('/validacion-documentos/{validacion}/documento', [ValidacionDocumentosController::class, 'documento'])
+            ->name('validacion-documentos.documento');
+        Route::get('/validacion-documentos/{validacion}/cuv', [ValidacionDocumentosController::class, 'cuv'])
+            ->name('validacion-documentos.cuv');
+        Route::get('/validacion-documentos/{validacion}/revision', [ValidacionDocumentosController::class, 'descargarRevision'])
+            ->name('validacion-documentos.revision');
+        Route::post('/validacion-documentos/{validacion}/revision', [ValidacionDocumentosController::class, 'guardarRevision'])
+            ->name('validacion-documentos.revision.store');
+        Route::patch('/validacion-documentos/{validacion}/llaves', [ValidacionDocumentosController::class, 'actualizarLlaves'])
+            ->name('validacion-documentos.llaves.update');
+        Route::patch('/validacion-documentos/{validacion}/control-firmas', [ValidacionDocumentosController::class, 'guardarControlFirmas'])
+            ->name('validacion-documentos.control-firmas.update');
+        Route::patch('/validacion-documentos/{validacion}/tramites-opcionales/configurar', [ValidacionDocumentosController::class, 'configurarTramitesOpcionales'])
+            ->name('validacion-documentos.tramites-opcionales.configurar');
+        Route::post('/validacion-documentos/{validacion}/tramites-opcionales/saldar', [ValidacionDocumentosController::class, 'saldarTramiteOpcional'])
+            ->name('validacion-documentos.tramites-opcionales.saldar');
+        Route::get('/validacion-documentos/{validacion}/tramites-opcionales/{tipo}/comprobante', [ValidacionDocumentosController::class, 'descargarComprobanteTramiteOpcional'])
+            ->name('validacion-documentos.tramites-opcionales.comprobante');
+        Route::patch('/validacion-documentos/{validacion}/placa', [ValidacionDocumentosController::class, 'corregirPlaca'])
+            ->name('validacion-documentos.placa.update');
+        Route::patch('/validacion-documentos/{validacion}/corregir-lectura-ia', [ValidacionDocumentosController::class, 'corregirLecturaMatricula'])
+            ->name('validacion-documentos.corregir-lectura-ia');
+        Route::post('/validacion-documentos/{validacion}/escanear-cuv', [ValidacionDocumentosController::class, 'escanearYCompararCuv'])
+            ->name('validacion-documentos.escanear.cuv');
+        Route::post('/validacion-documentos/{validacion}/escanear-matricula', [ValidacionDocumentosController::class, 'escanearMatricula'])
+            ->name('validacion-documentos.escanear.matricula');
+        Route::post('/validacion-documentos/{validacion}/reenviar', [ValidacionDocumentosController::class, 'reenviar'])
+            ->name('validacion-documentos.reenviar');
+        Route::post('/validacion-documentos/{validacion}/listo-para-retirar', [ValidacionDocumentosController::class, 'marcarListoParaRetirar'])
+            ->name('validacion-documentos.listo-para-retirar');
+        Route::patch('/validacion-documentos/{validacion}', [ValidacionDocumentosController::class, 'decidir'])
+            ->name('validacion-documentos.decidir');
+        Route::get('/validacion-documentos/{validacion}/comprobante', [ValidacionDocumentosController::class, 'comprobante'])
+            ->name('validacion-documentos.comprobante');
+        Route::post('/validacion-documentos/{validacion}/comprobante', [ValidacionDocumentosController::class, 'subirComprobante'])
+            ->name('validacion-documentos.comprobante.store');
+        Route::post('/validacion-documentos/{validacion}/factura', [ValidacionDocumentosController::class, 'subirFacturaEmpresa'])
+            ->name('validacion-documentos.factura.store');
+        Route::get('/validacion-documentos/{validacion}/factura', [ValidacionDocumentosController::class, 'descargarFacturaEmpresa'])
+            ->name('validacion-documentos.factura.ver');
+        Route::post('/validacion-documentos/{validacion}/forma-pago', [ValidacionDocumentosController::class, 'registrarFormaPago'])
+            ->name('validacion-documentos.pago.store');
+        Route::post('/validacion-documentos/{validacion}/checklist-recepcion', [ValidacionDocumentosController::class, 'guardarChecklistRecepcion'])
+            ->middleware(['role:Vendedor|Administrador'])
+            ->name('validacion-documentos.checklist-recepcion.store');
+        Route::post('/validacion-documentos/{validacion}/enviar-docs-fisicos-admin', [ValidacionDocumentosController::class, 'enviarDocsFisicosAdmin'])
+            ->name('validacion-documentos.enviar-docs-fisicos-admin');
+        Route::get('/validacion-documentos/{validacion}/pagos/{pago}/comprobante', [ValidacionDocumentosController::class, 'descargarComprobantePago'])
+            ->name('validacion-documentos.pago.comprobante');
+        Route::post('/validacion-documentos/{validacion}/pagos/abono', [ValidacionDocumentosController::class, 'registrarAbonoCuota'])
+            ->name('validacion-documentos.pago.abono');
+        Route::patch('/validacion-documentos/{validacion}/decidir-credito', [ValidacionDocumentosController::class, 'decidirCredito'])
+            ->middleware('role:Administrador|Administracion|Administración|Administrativo')
+            ->name('validacion-documentos.credito.decidir');
+        Route::post('/validacion-documentos/{validacion}/escanear-cedula', [ValidacionDocumentosController::class, 'escanearCedula'])
+            ->name('validacion-documentos.escanear.cedula');
+        Route::post('/validacion-documentos/{validacion}/generar-constancia', [ValidacionDocumentosController::class, 'generarConstancia'])
+            ->name('validacion-documentos.generar.constancia');
+        Route::get('/validacion-documentos/{validacion}/contrato', [ValidacionDocumentosController::class, 'descargarContrato'])
+            ->name('validacion-documentos.contrato');
+        Route::get('/validacion-documentos/{validacion}/cedula', [ValidacionDocumentosController::class, 'descargarCedula'])
+            ->name('validacion-documentos.cedula');
+    });
 
     // 3. GESTIÓN DE PROVEEDORES (Compras / Administración / Administrador)
     Route::get('/proveedores', [ProveedorController::class, 'index'])
@@ -219,7 +271,7 @@ Route::middleware(['auth'])->group(function () {
         ->name('usuarios.rol.update');
 
     // 4.1 CONFIGURACIÓN DE CATÁLOGOS MAESTROS (Administrador / Administración)
-    Route::middleware(['role:Administrador|Administracion'])->prefix('admin/catalogos')->name('admin.catalogos.')->group(function () {
+    Route::middleware(['role:Administrador|Administracion|Administración|Administrativo'])->prefix('admin/catalogos')->name('admin.catalogos.')->group(function () {
         Route::get('/', [AdminCatalogosController::class, 'index'])->name('index');
         Route::post('/{catalogo}', [AdminCatalogosController::class, 'store'])->name('store');
         Route::put('/{catalogo}/{id}', [AdminCatalogosController::class, 'update'])->name('update');
@@ -262,12 +314,20 @@ Route::middleware(['auth'])->group(function () {
             ->name('alistamiento.etapa2.saldar');
         Route::post('/alistamiento/{vehiculo}/etapa3/configurar', [AlistamientoController::class, 'configurarEtapa3Servicio'])
             ->name('alistamiento.etapa3.configurar');
+        Route::post('/alistamiento/{vehiculo}/etapa3/solicitar-servicio', [AlistamientoController::class, 'solicitarServicioEtapa3'])
+            ->name('alistamiento.etapa3.solicitar-servicio');
         Route::post('/alistamiento/{vehiculo}/etapa3/saldar', [AlistamientoController::class, 'saldarEtapa3Servicio'])
             ->name('alistamiento.etapa3.saldar');
         Route::post('/alistamiento/{vehiculo}/etapa3/combustible', [AlistamientoController::class, 'guardarCombustibleEtapa3'])
             ->name('alistamiento.etapa3.combustible');
         Route::post('/alistamiento/catalogo-repuestos', [AlistamientoController::class, 'crearItemCatalogo'])
             ->name('alistamiento.catalogo-repuestos.store');
+        Route::post('/alistamiento/ordenes-compra', [AlistamientoController::class, 'crearOrdenCompra'])
+            ->name('alistamiento.ordenes-compra.store');
+        Route::post('/alistamiento/servicios/{solicitud}/iniciar-proceso', [AlistamientoController::class, 'iniciarProcesoServicio'])
+            ->name('alistamiento.servicios.iniciar-proceso');
+        Route::post('/alistamiento/servicios/{solicitud}/finalizar-proceso', [AlistamientoController::class, 'finalizarProcesoServicio'])
+            ->name('alistamiento.servicios.finalizar-proceso');
         Route::post('/alistamiento/servicios/{solicitud}/checklist-electrico', [AlistamientoController::class, 'guardarChecklistElectricoServicio'])
             ->name('alistamiento.servicios.checklist-electrico');
         Route::post('/alistamiento/servicios/{solicitud}/completar', [AlistamientoController::class, 'completarServicio'])
@@ -295,6 +355,54 @@ Route::middleware(['auth'])->group(function () {
         ->middleware(['role:Conductor|Alistamiento|Jefe de Alistamiento|Compras|Administrador'])
         ->name('alistamiento.fotos.ver');
 
+    // 3.5.1 MÓDULO INTERNO: ALISTAMIENTO INTERNO (Orden de Trabajo por áreas/niveles y carga diaria 480 min)
+    Route::middleware(['role:Alistamiento Interno|Administrador'])->group(function () {
+        Route::get('/alistamiento-interno', [AlistamientoInternoController::class, 'index'])
+            ->name('alistamiento-interno.index');
+        Route::post('/alistamiento-interno/vehiculos/{vehiculo}/planificar', [AlistamientoInternoController::class, 'planificar'])
+            ->name('alistamiento-interno.planificar');
+        Route::post('/alistamiento-interno/vehiculos/{vehiculo}/iniciar', [AlistamientoInternoController::class, 'iniciar'])
+            ->name('alistamiento-interno.iniciar');
+        Route::post('/alistamiento-interno/vehiculos/{vehiculo}/liberar', [AlistamientoInternoController::class, 'liberar'])
+            ->name('alistamiento-interno.liberar');
+        Route::post('/alistamiento-interno/vehiculos/{vehiculo}/completar', [AlistamientoInternoController::class, 'completar'])
+            ->name('alistamiento-interno.completar');
+        Route::patch('/alistamiento-interno/actividades/{actividad}', [AlistamientoInternoController::class, 'actualizarActividad'])
+            ->name('alistamiento-interno.actividades.update');
+    });
+
+    // 3.5.2 MÓDULO INTERNO: ALISTAMIENTO EXTERNO (Lijado opcional, pulido/lavado/encerado, hallazgo de pintura y carga 480 min)
+    Route::middleware(['role:Alistamiento Externo|Administrador'])->group(function () {
+        Route::get('/alistamiento-externo', [AlistamientoExternoController::class, 'index'])
+            ->name('alistamiento-externo.index');
+        Route::post('/alistamiento-externo/vehiculos/{vehiculo}/planificar', [AlistamientoExternoController::class, 'planificar'])
+            ->name('alistamiento-externo.planificar');
+        Route::post('/alistamiento-externo/vehiculos/{vehiculo}/iniciar', [AlistamientoExternoController::class, 'iniciar'])
+            ->name('alistamiento-externo.iniciar');
+        Route::post('/alistamiento-externo/vehiculos/{vehiculo}/liberar', [AlistamientoExternoController::class, 'liberar'])
+            ->name('alistamiento-externo.liberar');
+        Route::post('/alistamiento-externo/vehiculos/{vehiculo}/completar', [AlistamientoExternoController::class, 'completar'])
+            ->name('alistamiento-externo.completar');
+        Route::post('/alistamiento-externo/vehiculos/{vehiculo}/pintura', [AlistamientoExternoController::class, 'guardarPintura'])
+            ->name('alistamiento-externo.pintura');
+        Route::patch('/alistamiento-externo/actividades/{actividad}', [AlistamientoExternoController::class, 'actualizarActividad'])
+            ->name('alistamiento-externo.actividades.update');
+    });
+
+    // 3.5.3 MÓDULO DE GESTIÓN DE UBICACIÓN FÍSICA Y MOVIMIENTOS DE VEHÍCULOS
+    Route::prefix('ubicaciones')->name('ubicaciones.')->group(function () {
+        Route::get('/', [UbicacionVehiculoController::class, 'index'])
+            ->name('index');
+        Route::post('/movimientos', [UbicacionVehiculoController::class, 'store'])
+            ->name('movimientos.store');
+        Route::post('/movimientos/{movimiento}/autorizar', [UbicacionVehiculoController::class, 'autorizar'])
+            ->name('movimientos.autorizar');
+        Route::post('/movimientos/{movimiento}/rechazar', [UbicacionVehiculoController::class, 'rechazar'])
+            ->name('movimientos.rechazar');
+        Route::post('/movimientos/{movimiento}/completar', [UbicacionVehiculoController::class, 'completar'])
+            ->name('movimientos.completar');
+    });
+
     // 3.6 MÓDULO DE COMPRAS (Alertas de Faltantes y Repuestos desde Alistamiento)
     Route::middleware(['role:Compras|Administrador'])->group(function () {
         Route::get('/compras', [ComprasController::class, 'index'])
@@ -303,6 +411,10 @@ Route::middleware(['auth'])->group(function () {
             ->name('compras.estado.update');
         Route::post('/compras/{solicitud}/saldar', [ComprasController::class, 'saldar'])
             ->name('compras.saldar');
+        Route::post('/compras/{solicitud}/subir-docs-credito', [ComprasController::class, 'subirDocsCredito'])
+            ->name('compras.subir-docs-credito');
+        Route::post('/compras/{solicitud}/asignar-desde-bodega', [ComprasController::class, 'asignarDesdeBodega'])
+            ->name('compras.asignar-desde-bodega');
         Route::get('/compras/{solicitud}/archivo/{tipo}', [ComprasController::class, 'descargarArchivo'])
             ->whereIn('tipo', ['factura', 'comprobante'])
             ->name('compras.archivo.ver');
@@ -332,12 +444,31 @@ Route::middleware(['auth'])->group(function () {
     Route::patch('/notificaciones/preferencia-correo', [NotificacionController::class, 'actualizarPreferenciaCorreo'])
         ->name('notificaciones.preferencia-correo');
 
-    // 3.9 OCR UNIVERSAL DE COMPROBANTES DE PAGO (Reutilizable por cualquier módulo)
+    // 3.9 OCR UNIVERSAL DE COMPROBANTES DE PAGO Y FACTURAS ELECTRÓNICAS (Reutilizable por cualquier módulo)
     Route::post('/ocr/comprobante', [ComprobanteOcrController::class, 'analizar'])
         ->name('ocr.comprobante');
+    Route::post('/api/facturas/analizar-ocr', [ContabilidadController::class, 'analizarFacturaOcr'])
+        ->name('facturas.analizar-ocr');
 
-    // 3.10 MÓDULO DE PAGOS Y COSTOS POR VEHÍCULO (Administración / Contabilidad / Administrador)
-    Route::middleware(['role:Administrador|Administracion|Contabilidad'])->prefix('costos-vehiculos')->name('costos-vehiculos.')->group(function () {
+    // 3.9B MÓDULO CONTABLE CENTRALIZADO (Libro Central + Config. IVA y Retenciones)
+    Route::middleware(['role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])->prefix('contabilidad')->name('contabilidad.')->group(function () {
+        Route::get('/', [ContabilidadController::class, 'index'])->name('index');
+        Route::post('/asientos', [ContabilidadController::class, 'store'])->name('store');
+        Route::get('/asientos/{asiento}/archivo/{tipo}', [ContabilidadController::class, 'verArchivo'])
+            ->whereIn('tipo', ['factura', 'comprobante'])
+            ->name('archivo.ver');
+        Route::get('/configuracion', [ContabilidadController::class, 'configuracion'])->name('configuracion');
+        Route::patch('/configuracion/iva', [ContabilidadController::class, 'actualizarIva'])->name('configuracion.iva.update');
+        Route::post('/configuracion/retenciones', [ContabilidadController::class, 'storeRetencion'])->name('configuracion.retenciones.store');
+        Route::patch('/configuracion/retenciones/{retencion}', [ContabilidadController::class, 'updateRetencion'])->name('configuracion.retenciones.update');
+        Route::patch('/configuracion/retenciones/{retencion}/toggle', [ContabilidadController::class, 'toggleRetencion'])->name('configuracion.retenciones.toggle');
+    });
+
+    // 3.10 MÓDULO DE COSTOS POR VEHÍCULO (Administración / Contabilidad / Administrador)
+    Route::middleware(['role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])->group(function () {
+        Route::redirect('/costos', '/costos-vehiculos')->name('costos.index');
+    });
+    Route::middleware(['role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])->prefix('costos-vehiculos')->name('costos-vehiculos.')->group(function () {
         Route::get('/', [CostosVehiculoController::class, 'index'])->name('index');
         Route::get('/{vehiculo}', [CostosVehiculoController::class, 'show'])->name('show');
         Route::post('/{vehiculo}', [CostosVehiculoController::class, 'store'])->name('store');
@@ -346,6 +477,19 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/{vehiculo}/{costo}/archivo/{tipo}', [CostosVehiculoController::class, 'verArchivo'])
             ->whereIn('tipo', ['comprobante', 'factura'])
             ->name('archivo.ver');
+    });
+
+    // 3.11 MÓDULO DE PAGO A PROVEEDORES (Órdenes de pago, notarías, lotes empresa y comprobantes privados)
+    Route::middleware(['role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])->prefix('pagos-proveedores')->name('pagos-proveedores.')->group(function () {
+        Route::get('/', [PagoProveedorController::class, 'index'])->name('index');
+        Route::post('/{orden}/marcar-pagado', [PagoProveedorController::class, 'marcarPagado'])->name('marcar-pagado');
+        Route::post('/{orden}/anular', [PagoProveedorController::class, 'anular'])->name('anular');
+        Route::get('/{orden}/comprobante', [PagoProveedorController::class, 'descargarComprobante'])->name('comprobante.ver');
+
+        Route::get('/lotes/{lote}', [PagoProveedorController::class, 'showLote'])->name('lotes.show');
+        Route::post('/lotes/{lote}/pagos', [PagoProveedorController::class, 'registrarPagoLote'])->name('lotes.pagos.store');
+        Route::post('/lotes/{lote}/cuotas/{pago}/saldar', [PagoProveedorController::class, 'saldarCuotaLote'])->name('lotes.cuotas.saldar');
+        Route::get('/lotes/{lote}/cuotas/{pago}/comprobante', [PagoProveedorController::class, 'descargarComprobanteLote'])->name('lotes.cuotas.comprobante');
     });
 
     // 4. MÓDULO DE MIS VENTAS Y RESERVAS (Vendedor / Jefe de Patio / Administrador — bloqueado para Administración)

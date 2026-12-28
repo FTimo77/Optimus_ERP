@@ -5,6 +5,7 @@ namespace App\Services\Alistamiento;
 use App\Models\AlistamientoPreparacionServicio;
 use App\Models\AlistamientoVehiculo;
 use App\Models\Movimientos_vehiculo;
+use App\Models\Proveedor;
 use App\Models\ProveedorLimpiezaInteriores;
 use App\Models\ProveedorPulido;
 use App\Models\RegistroPago;
@@ -130,27 +131,82 @@ class AlistamientoEtapa3Service
                 ]);
             }
 
-            $proveedorNombre = self::resolverProveedorNombre($tipo, $validated);
+            $proveedorGeneral = ! empty($validated['proveedor_id'])
+                ? Proveedor::query()->find((int) $validated['proveedor_id'])
+                : null;
+            $proveedorNombre = $proveedorGeneral?->nombre ?? self::resolverProveedorNombre($tipo, $validated);
+
+            $datosServicio = [
+                'orden_alistamiento_id' => $orden?->id_alistamiento,
+                'es_opcional' => true,
+                'proveedor_nombre' => $proveedorNombre,
+                'proveedor_pulido_id' => $tipo === 'pulido' && ! empty($validated['proveedor_pulido_id'])
+                    ? (int) $validated['proveedor_pulido_id']
+                    : null,
+                'proveedor_limpieza_interiores_id' => $tipo === 'limpieza_interiores' && ! empty($validated['proveedor_limpieza_interiores_id'])
+                    ? (int) $validated['proveedor_limpieza_interiores_id']
+                    : null,
+                'descripcion_trabajo' => self::limpiarTexto($validated['descripcion_trabajo'] ?? null),
+                'estado' => $estadoSolicitado,
+            ];
+            if (Schema::hasColumn('alistamiento_preparacion_servicios', 'proveedor_id')) {
+                $datosServicio['proveedor_id'] = $proveedorGeneral?->id_proveedor;
+            }
 
             $servicio = AlistamientoPreparacionServicio::query()->updateOrCreate(
                 [
                     'id_vehiculo' => $vehiculo->id_vehiculo,
                     'tipo_servicio' => $tipo,
                 ],
-                [
-                    'orden_alistamiento_id' => $orden?->id_alistamiento,
-                    'es_opcional' => true,
-                    'proveedor_nombre' => $proveedorNombre,
-                    'proveedor_pulido_id' => $tipo === 'pulido' && ! empty($validated['proveedor_pulido_id'])
-                        ? (int) $validated['proveedor_pulido_id']
-                        : null,
-                    'proveedor_limpieza_interiores_id' => $tipo === 'limpieza_interiores' && ! empty($validated['proveedor_limpieza_interiores_id'])
-                        ? (int) $validated['proveedor_limpieza_interiores_id']
-                        : null,
-                    'descripcion_trabajo' => self::limpiarTexto($validated['descripcion_trabajo'] ?? null),
-                    'estado' => $estadoSolicitado,
-                ],
+                $datosServicio,
             );
+
+            if ($estadoSolicitado !== 'no_aplica' && Schema::hasTable('solicitudes_compra_alistamiento')) {
+                $etiqueta = AlistamientoPreparacionServicio::TIPOS_ETAPA3[$tipo] ?? ucfirst($tipo);
+                $descripcion = self::limpiarTexto($validated['descripcion_trabajo'] ?? null);
+                $itemPayload = [
+                    'categoria' => $etiqueta,
+                    'item' => "Servicio de {$etiqueta}",
+                    'cantidad' => 1,
+                    'motivo' => 'Solicitado en Etapa 3 de Alistamiento',
+                    'detalle' => $descripcion ?? '',
+                ];
+
+                $solicitudExistente = SolicitudCompraAlistamiento::query()
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->where('origen', 'Etapa 3')
+                    ->where('tipo_orden', $tipo)
+                    ->where('estado', '!=', 'comprado')
+                    ->lockForUpdate()
+                    ->first();
+
+                $datosSolicitud = [
+                    'id_alistamiento' => $orden?->id_alistamiento,
+                    'solicitante_user_id' => $usuario->id,
+                    'categoria_solicitud' => SolicitudCompraAlistamiento::CATEGORIA_SERVICIO,
+                    'categoria_item' => $etiqueta,
+                    'proveedor_id' => $proveedorGeneral?->id_proveedor,
+                    'proveedor_alistamiento_nombre' => $proveedorNombre !== '' ? $proveedorNombre : null,
+                    'items_faltantes' => [$itemPayload],
+                    'observaciones' => $descripcion ?: "Solicitado en Etapa 3 por {$usuario->name}.",
+                ];
+
+                if ($solicitudExistente !== null) {
+                    $solicitudExistente->update($datosSolicitud);
+                } else {
+                    SolicitudCompraAlistamiento::query()->create([
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'placa_referencia' => $vehiculo->id_vehiculo,
+                        'origen' => 'Etapa 3',
+                        'tipo_orden' => $tipo,
+                        'estado' => 'pendiente',
+                        ...(Schema::hasColumn('solicitudes_compra_alistamiento', 'estado_servicio')
+                            ? ['estado_servicio' => SolicitudCompraAlistamiento::ESTADO_SERVICIO_SOLICITADO]
+                            : []),
+                        ...$datosSolicitud,
+                    ]);
+                }
+            }
 
             if ($estadoSolicitado === 'no_aplica') {
                 $etiqueta = AlistamientoPreparacionServicio::TIPOS_ETAPA3[$tipo] ?? $tipo;

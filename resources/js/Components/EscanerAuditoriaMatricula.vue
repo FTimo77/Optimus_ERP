@@ -33,8 +33,34 @@ const escaneandoIA = ref(false);
 const errorAuditoria = ref('');
 const erroresValidacionAuditoria = ref([]);
 
+const esArchivoMatriculaValido = (file) => {
+    if (!file) return false;
+    const nombre = String(file.name || '');
+    const tipo = String(file.type || '').toLowerCase();
+    const extensionValida = /\.(pdf|jpe?g|png|webp)$/i.test(nombre);
+    const mimeValido = [
+        'application/pdf',
+        'application/x-pdf',
+        'application/octet-stream',
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+    ].includes(tipo);
+
+    return extensionValida || mimeValido;
+};
+
 const seleccionarMatricula = (event) => {
-    archivoMatricula.value = event.target.files[0] || null;
+    const file = event.target.files[0] || null;
+    if (file && !esArchivoMatriculaValido(file)) {
+        archivoMatricula.value = null;
+        errorAuditoria.value = 'Formato no admitido. Selecciona un archivo PDF o imagen (JPG, JPEG, PNG o WebP).';
+        erroresValidacionAuditoria.value = [];
+        emit('file-selected', null);
+        return;
+    }
+
+    archivoMatricula.value = file;
     errorAuditoria.value = '';
     erroresValidacionAuditoria.value = [];
     emit('file-selected', archivoMatricula.value);
@@ -127,7 +153,7 @@ defineExpose({ reset });
                         ref="matriculaInput"
                         type="file"
                         :disabled="escaneandoIA"
-                        accept="image/jpeg,image/png,image/webp,.pdf"
+                        accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*"
                         aria-label="Seleccionar matrícula en PDF o imagen"
                         class="text-xs text-gray-300 file:mr-3 file:rounded file:border-0 file:bg-gray-700 file:px-3 file:py-1.5 file:text-white hover:file:bg-gray-600"
                         @change="seleccionarMatricula"

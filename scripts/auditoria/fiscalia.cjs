@@ -28,7 +28,7 @@ async function llamarAjaxFiscalia(browser, criterio, valor) {
                 criterio: String(criterio),
                 valor: String(valor)
             }).toString(),
-            timeoutMs: 18000
+            timeoutMs: 6000
         });
 
         if (res.ok) {
@@ -40,10 +40,14 @@ async function llamarAjaxFiscalia(browser, criterio, valor) {
                 return { ok: true, cabecera, error: null };
             }
             errorDirecto = json?.error ? `Fiscalía devolvió error: ${json.error}` : 'Respuesta inválida de Fiscalía';
+        } else if (res.status === 403 || res.status === 429) {
+            return {
+                ok: false,
+                cabecera: [],
+                error: `Fiscalía bloqueó la consulta directa (HTTP ${res.status} - WAF/geobloqueo)`
+            };
         } else {
-            errorDirecto = res.status === 403
-                ? 'Fiscalía bloqueó la consulta directa (HTTP 403 - posible geobloqueo)'
-                : `Fiscalía devolvió HTTP ${res.status}`;
+            errorDirecto = `Fiscalía devolvió HTTP ${res.status}`;
         }
     } catch (e) {
         errorDirecto = describirErrorRed(e, 'Fiscalía');
@@ -56,32 +60,32 @@ async function llamarAjaxFiscalia(browser, criterio, valor) {
 
     let sesion = null;
     try {
-        sesion = await abrirPaginaAislada(browser, { usarProxy: true });
+        sesion = await abrirPaginaAislada(browser, { usarProxy: true, bloquearCss: true });
         const { page } = sesion;
 
         const respNav = await page.goto(URL_REDIRECT_FISCALIA, {
             waitUntil: 'domcontentloaded',
-            timeout: 25000
+            timeout: 10000
         });
 
-        if (respNav && respNav.status() === 403) {
+        if (respNav && (respNav.status() === 403 || respNav.status() === 429)) {
             return {
                 ok: false,
                 cabecera: [],
-                error: 'Portal de Fiscalía bloqueó el acceso desde este servidor (HTTP 403 - geobloqueo).'
+                error: `Portal de Fiscalía bloqueó el acceso desde este servidor (HTTP ${respNav.status}).`
             };
         }
 
-        // Espera dinámica a que el documento SIAF esté listo en lugar de esperas fijas cortas
+        // Espera dinámica corta a que el documento SIAF esté listo
         await page.waitForFunction(
             () => document.readyState === 'interactive' || document.readyState === 'complete',
-            { timeout: 15000 }
+            { timeout: 5000 }
         ).catch(() => {});
 
         const respuesta = await page.evaluate(async (crit, val) => {
             try {
                 const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 15000);
+                const timer = setTimeout(() => controller.abort(), 8000);
                 const r = await fetch('AJX_consulta_noticiasdelito.php', {
                     method: 'POST',
                     headers: {

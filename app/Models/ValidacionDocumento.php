@@ -54,15 +54,20 @@ class ValidacionDocumento extends Model
         'lugar_matricula_cuv',
         'lugar_emision_cuv',
         'categoria_ingreso',
+        'id_lote_proveedor',
         'ruta_documento',
         'ruta_cuv',
         'ruta_revision',
         'fecha_ultima_revision_manual',
         'cantidad_llaves_confirmadas',
+        'recibio_duplicado',
+        'tiene_segunda_llave',
+        'estado_duplicado_llave',
         'lugar_retiro',
         'usuario_conductor_id',
         'usuario_alistamiento_id',
         'ruta_comprobante_pago',
+        'ruta_factura',
         'ruta_cedula_cliente',
         'ruta_contrato_generado',
         'generacion_actas',
@@ -99,6 +104,10 @@ class ValidacionDocumento extends Model
         'checklist_recepcion_at',
         'checklist_recepcion_user_id',
         'checklist_recepcion_datos',
+        'checklist_docs_fisicos_enviado',
+        'checklist_docs_fisicos_enviado_at',
+        'checklist_docs_fisicos_enviado_user_id',
+        'checklist_docs_fisicos_datos',
         'forma_pago',
         'id_tipo_contrato',
         'subido_por',
@@ -118,6 +127,9 @@ class ValidacionDocumento extends Model
             'datos_documento' => 'encrypted:array',
             'datos_oficiales' => 'encrypted:array',
             'comparacion' => 'encrypted:array',
+            'checklist_docs_fisicos_enviado' => 'boolean',
+            'checklist_docs_fisicos_enviado_at' => 'datetime',
+            'checklist_docs_fisicos_datos' => 'array',
             'resumen_auditoria' => 'encrypted:array',
             'datos_ingreso' => 'encrypted:array',
             'datos_cedula_cliente' => 'encrypted:array',
@@ -149,6 +161,11 @@ class ValidacionDocumento extends Model
     public function subidor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'subido_por');
+    }
+
+    public function loteProveedor(): BelongsTo
+    {
+        return $this->belongsTo(LoteProveedor::class, 'id_lote_proveedor', 'id');
     }
 
     public function revisor(): BelongsTo

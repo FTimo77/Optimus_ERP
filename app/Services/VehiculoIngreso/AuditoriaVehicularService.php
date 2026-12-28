@@ -2,6 +2,8 @@
 
 namespace App\Services\VehiculoIngreso;
 
+use App\Models\Tipo_combustible;
+use App\Models\Transmision;
 use App\Models\ValidacionDocumento;
 use Closure;
 use Illuminate\Http\JsonResponse;
@@ -227,6 +229,10 @@ class AuditoriaVehicularService
             'satje' => $resumenSatje,
             'total_deudas' => round(($resumenMultas['total'] ?? 0) + ($resumenSRI['total'] ?? 0), 2),
             'datos_oficiales' => $datosOficiales,
+            'catalogos' => [
+                'combustibles' => Tipo_combustible::query()->orderBy('nombre')->get(['id_tipo_combustible', 'nombre']),
+                'transmisiones' => Transmision::query()->orderBy('nombre')->get(['id_transmision', 'nombre']),
+            ],
             'ultima_fecha_revision' => $datosOficiales['ultima_fecha_revision'] ?? '',
             'fecha_caducidad_revision' => $datosOficiales['fecha_caducidad_revision'] ?? null,
             'datos_documento' => $datosMatricula,
@@ -396,15 +402,28 @@ class AuditoriaVehicularService
     /**
      * @return array<string, mixed>
      */
-    private function procesarMultas(mixed $paquete): array
+    public function procesarMultas(mixed $paquete): array
     {
         if (! is_array($paquete)) {
             return [
                 'ok' => false,
+                'cargando' => false,
                 'tiene_multas' => false,
                 'cantidad' => 0,
                 'total' => 0.0,
                 'listado' => [],
+            ];
+        }
+
+        if (($paquete['multas']['status'] ?? '') === 'pending') {
+            return [
+                'ok' => false,
+                'cargando' => true,
+                'tiene_multas' => false,
+                'cantidad' => 0,
+                'total' => null,
+                'listado' => [],
+                'mensaje' => 'Consultando multas en Autority...',
             ];
         }
 
@@ -515,19 +534,35 @@ class AuditoriaVehicularService
             $revisionInfo = is_array($rawAxis['lsRevision'] ?? null) ? $rawAxis['lsRevision'] : [];
             $ultimaFechaRevision = $extraerValor($revisionInfo, 'Última Revisión Desde');
 
+            $nombreModeloOficial = $extraerValor($modeloInfo, 'Modelo');
+            $cilindrajeOficial = $extraerValor($otrasInfo, 'Cilindraje') ?: $extraerValor($modeloInfo, 'Cilindraje');
+            $combustibleOficial = $extraerValor($otrasInfo, 'Combustible') ?: $extraerValor($modeloInfo, 'Combustible');
+            $transmisionOficial = $extraerValor($otrasInfo, 'Transmisi') ?: $extraerValor($modeloInfo, 'Transmisi');
+
+            $especificaciones = AxisModeloParser::extraerEspecificaciones(
+                $nombreModeloOficial,
+                $cilindrajeOficial,
+                $combustibleOficial,
+                $transmisionOficial,
+            );
+
             $datosOficiales = [
                 'placa' => $extraerValor($identificacion, 'Placa'),
                 'propietario' => $nombrePropietarioWeb,
                 'chasis' => $extraerValor($identificacion, 'VIN') ?: $extraerValor($identificacion, 'Chasis'),
                 'motor' => $extraerValor($identificacion, 'Motor'),
                 'marca' => $extraerValor($modeloInfo, 'Marca'),
-                'modelo' => $extraerValor($modeloInfo, 'Modelo'),
+                'modelo' => $nombreModeloOficial,
                 'anio' => $extraerValor($modeloInfo, 'Fabricaci'),
                 'pais' => $extraerValor($modeloInfo, 'País') ?: $extraerValor($modeloInfo, 'Pais'),
                 'color' => $extraerValor($otrasInfo, 'Color 1'),
                 'clase' => $extraerValor($otrasInfo, 'Clase'),
                 'tipo_vehiculo' => $extraerValor($otrasInfo, 'Tipo'),
-                'cilindraje' => $extraerValor($otrasInfo, 'Cilindraje'),
+                'cilindraje' => $especificaciones['cilindraje'],
+                'combustible' => $especificaciones['combustible'],
+                'id_tipo_combustible' => $especificaciones['id_tipo_combustible'],
+                'transmision' => $especificaciones['transmision'],
+                'id_transmision' => $especificaciones['id_transmision'],
                 'servicio' => trim((string) ($rawAxis['lsServicio'] ?? '')),
                 'fecha_matricula_desde' => $extraerValor($revisionInfo, 'Matrícula Desde'),
                 'fecha_matricula_hasta' => $extraerValor($revisionInfo, 'Matrícula Hasta'),

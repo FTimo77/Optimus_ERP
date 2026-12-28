@@ -2,6 +2,7 @@
 
 namespace App\Services\Inventario;
 
+use App\Models\AsientoContable;
 use App\Models\BodegaElemento;
 use App\Models\BodegaSolicitudRecepcion;
 use App\Models\CustodiaDocumentoVehiculo;
@@ -9,6 +10,7 @@ use App\Models\CustodiaHerramientaVehiculo;
 use App\Models\MultaVehiculo;
 use App\Models\PagoVehiculo;
 use App\Models\Patio;
+use App\Models\SolicitudAnulacionVehiculo;
 use App\Models\TipoContrato;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
@@ -88,6 +90,17 @@ class InventarioConsultaService
             || $usuario->can('gestionar entrega recepcion patio');
     }
 
+    public function puedeIngresarVehiculo(User $usuario): bool
+    {
+        return $usuario->hasAnyRole([
+            'Administrador',
+            'Administracion',
+            'Administración',
+            'Administrativo',
+            'Vendedor',
+        ]) || $usuario->can('ingresar vehiculo');
+    }
+
     public function puedeDescargarContratoEnInventario(User $usuario): bool
     {
         return $usuario->hasAnyRole([
@@ -95,7 +108,6 @@ class InventarioConsultaService
             'Administracion',
             'Administración',
             'Administrativo',
-            'Compras',
             'Documentacion',
             'Documentación',
             'Contabilidad',
@@ -134,6 +146,10 @@ class InventarioConsultaService
             'clienteVendedor.tipoCliente:id_tipo_cliente,nombre',
             'imagenPrincipal:id_imagen_vehiculo,id_vehiculo,ruta_imagen,es_principal',
         ])
+            ->whereDoesntHave(
+                'estado',
+                static fn ($estadoQuery) => $estadoQuery->whereRaw('LOWER(TRIM(nombre)) = ?', ['inactivo']),
+            )
             ->when(
                 $esSoloVendedor,
                 static fn ($query) => $query->whereDoesntHave(
@@ -145,6 +161,20 @@ class InventarioConsultaService
             ->get();
 
         $placas = $vehiculos->pluck('id_vehiculo')->all();
+
+        $anulacionesActivasPorPlaca = ($placas !== [] && Schema::hasTable('solicitudes_anulacion_vehiculo'))
+            ? SolicitudAnulacionVehiculo::query()
+                ->with([
+                    'solicitante:id,name',
+                    'aprobadoContabilidadPor:id,name',
+                ])
+                ->whereIn('id_vehiculo', $placas)
+                ->whereIn('estado', SolicitudAnulacionVehiculo::ESTADOS_ACTIVOS)
+                ->orderByDesc('id')
+                ->get()
+                ->unique('id_vehiculo')
+                ->keyBy('id_vehiculo')
+            : collect();
 
         // Selección estricta de columnas livianas: evita cargar/descifrar los JSON pesados de auditoría en cada carga
         $validacionesPorPlaca = $placas === []
@@ -159,6 +189,9 @@ class InventarioConsultaService
                     'checklist_recepcion_at',
                     'checklist_recepcion_user_id',
                     'checklist_recepcion_datos',
+                    'recibio_duplicado',
+                    'tiene_segunda_llave',
+                    'estado_duplicado_llave',
                     'id_tipo_contrato',
                     'subido_por',
                     'forma_pago',
@@ -301,6 +334,16 @@ class InventarioConsultaService
                 ->keyBy('id_vehiculo')
             : collect();
 
+        $placasConFacturaVenta = ($esAdministrativo && $placas !== [] && Schema::hasTable('asientos_contables'))
+            ? AsientoContable::query()
+                ->whereIn('id_vehiculo', $placas)
+                ->where('origen_modulo', 'Ventas')
+                ->whereNotNull('ruta_factura')
+                ->where('ruta_factura', '!=', '')
+                ->pluck('id_vehiculo')
+                ->flip()
+            : collect();
+
         $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use (
             $validacionesPorPlaca,
             $ventasPorPlaca,
@@ -310,6 +353,8 @@ class InventarioConsultaService
             $bodegaElementosPorPlaca,
             $bodegaSolicitudesPendientesPorPlaca,
             $custodiasHerramientasPorPlaca,
+            $anulacionesActivasPorPlaca,
+            $placasConFacturaVenta,
         ): array {
             $this->enriquecerVehiculo(
                 $vehiculo,
@@ -325,6 +370,23 @@ class InventarioConsultaService
             $data['precio_venta'] = $vehiculo->precio_venta !== null ? (float) $vehiculo->precio_venta : null;
             $data['precio_final'] = $vehiculo->precio_final !== null ? (float) $vehiculo->precio_final : null;
             $data['kilometraje'] = $vehiculo->kilometraje !== null ? (int) $vehiculo->kilometraje : null;
+
+            $estadoNombreNorm = mb_strtolower(trim((string) ($vehiculo->estado?->nombre ?? '')), 'UTF-8');
+            $data['pendiente_factura_venta'] = $esAdministrativo
+                && $estadoNombreNorm === 'vendido'
+                && ! $placasConFacturaVenta->has($vehiculo->id_vehiculo);
+
+            /** @var ?SolicitudAnulacionVehiculo $anulacionActiva */
+            $anulacionActiva = $anulacionesActivasPorPlaca->get($vehiculo->id_vehiculo);
+            $data['solicitud_anulacion_activa'] = $anulacionActiva === null ? null : [
+                'id' => $anulacionActiva->id,
+                'estado' => $anulacionActiva->estado,
+                'motivo' => $anulacionActiva->motivo,
+                'solicitante_nombre' => $anulacionActiva->solicitante?->name ?? 'Usuario',
+                'solicitado_en' => $anulacionActiva->created_at?->format('d/m/Y H:i'),
+                'aprobado_contabilidad_nombre' => $anulacionActiva->aprobadoContabilidadPor?->name,
+                'aprobado_contabilidad_en' => $anulacionActiva->aprobado_contabilidad_at?->format('d/m/Y H:i'),
+            ];
 
             // Adjuntar información de herramientas de Bodega y Entrega-Recepción en Patio
             $elementosPlaca = $bodegaElementosPorPlaca->get($vehiculo->id_vehiculo, collect());
@@ -425,8 +487,10 @@ class InventarioConsultaService
                 'es_admin' => $usuario->hasRole('Administrador'),
                 'es_administrativo' => $this->puedeSubirContrato($usuario),
                 'es_jefe_patio' => $usuario->hasRole('Jefe de Patio'),
+                'es_contabilidad' => $usuario->hasRole('Contabilidad'),
                 'es_solo_vendedor' => $esSoloVendedor,
                 'puede_ver_datos_financieros' => $puedeVerFinancieros,
+                'puede_ingresar_vehiculo' => $this->puedeIngresarVehiculo($usuario),
                 'puede_subir_contrato' => $this->puedeSubirContrato($usuario),
                 'puede_transferir_patio' => $this->puedeTransferirPatio($usuario),
                 'puede_gestionar_patio' => $this->puedeGestionarPatioYEntregas($usuario),
@@ -639,6 +703,7 @@ class InventarioConsultaService
 
         if (! $aplicaRecepcion) {
             $vehiculo->setAttribute('venta_documentacion_fisica', null);
+            $vehiculo->setAttribute('pendiente_recibir_docs_venta', false);
 
             return;
         }
@@ -676,6 +741,13 @@ class InventarioConsultaService
                 'fecha_recepcion' => $doc['fecha_recepcion'] ?? null,
             ];
         }
+
+        $recepcionCompleta = count($documentosLista) > 0 && $recibidosCount === count($documentosLista);
+        $pendienteRecibirDocsVenta = $estadoVehiculo === 'vendido'
+            && ($entregaGuardada['estado'] ?? null) !== 'recibido_administracion'
+            && ! $recepcionCompleta;
+
+        $vehiculo->setAttribute('pendiente_recibir_docs_venta', $pendienteRecibirDocsVenta);
 
         $vehiculo->setAttribute('venta_documentacion_fisica', [
             'id_venta' => $venta->id_venta,
@@ -1011,7 +1083,17 @@ class InventarioConsultaService
             ?? 'En poder del asesor';
         $obsExtraAsesor = trim((string) ($docChecklist['observacion'] ?? ''));
 
-        foreach (CustodiaDocumentoVehiculo::ITEMS as $clave => $etiqueta) {
+        $incluirDocsFisicosAdmin = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? ''))) === 'particular'
+            || (bool) ($validacion?->checklist_docs_fisicos_enviado ?? false)
+            || $vehiculo->custodias->contains(
+                static fn (CustodiaDocumentoVehiculo $c): bool => array_key_exists($c->item, CustodiaDocumentoVehiculo::ITEMS_DOCS_FISICOS_ADMIN),
+            );
+
+        $itemsCustodia = $incluirDocsFisicosAdmin
+            ? CustodiaDocumentoVehiculo::todosLosItems()
+            : CustodiaDocumentoVehiculo::ITEMS;
+
+        foreach ($itemsCustodia as $clave => $etiqueta) {
             /** @var CustodiaDocumentoVehiculo|null $ultimo */
             $ultimo = $vehiculo->custodias->firstWhere('item', $clave);
 
@@ -1082,6 +1164,55 @@ class InventarioConsultaService
         $vehiculo->setAttribute('custodia_actual', $custodiaActual);
         $vehiculo->setAttribute('entrega_llaves_solicitada', $custodiaLlaves !== null);
         $vehiculo->setAttribute('entrega_llaves_estado', $custodiaLlaves?->estado ?? 'sin_asignar');
+
+        $estadoDuplicado = $vehiculo->estado_duplicado_llave ?? $validacion?->estado_duplicado_llave ?? null;
+        $recibioDuplicado = (bool) ($vehiculo->recibio_duplicado ?? $validacion?->recibio_duplicado ?? false);
+        $tieneSegundaLlave = (bool) ($vehiculo->tiene_segunda_llave ?? $validacion?->tiene_segunda_llave ?? false);
+        $cantidadLlavesCalc = max(
+            (int) ($vehiculo->cantidad_llaves_fisicas ?? 0),
+            (int) ($vehiculo->cantidad_llaves_confirmadas ?? 0),
+            (int) $llavesRecibidasAsesor,
+        );
+        if ($estadoDuplicado === 'recibido') {
+            $cantidadLlavesCalc = max(2, $cantidadLlavesCalc);
+        } elseif (in_array($estadoDuplicado, ['pendiente_seguimiento', 'sin_duplicado'], true)) {
+            $cantidadLlavesCalc = max(1, $cantidadLlavesCalc);
+        }
+        $vehiculo->setAttribute('cantidad_llaves', $cantidadLlavesCalc);
+        $vehiculo->setAttribute('recibio_duplicado', $recibioDuplicado);
+        $vehiculo->setAttribute('tiene_segunda_llave', $tieneSegundaLlave);
+        $vehiculo->setAttribute('estado_duplicado_llave', $estadoDuplicado);
+        $vehiculo->setAttribute('alerta_duplicado_llave', $estadoDuplicado === 'pendiente_seguimiento');
+
+        $filaLlaves = collect($custodiaActual)->firstWhere('item', 'llaves') ?? [];
+        $llavesCustodiaEstadoRaw = (string) ($filaLlaves['estado'] ?? 'sin_asignar');
+        $llavesCustodiaEstado = match ($llavesCustodiaEstadoRaw) {
+            'recibido' => 'Recibido',
+            'pendiente_recepcion' => 'Pendiente',
+            'en_poder_asesor' => 'En poder del asesor',
+            default => 'Sin asignar',
+        };
+        $llavesPendienteRecibir = in_array($llavesCustodiaEstadoRaw, ['pendiente_recepcion', 'en_poder_asesor'], true);
+        $llavesPoseedorNombre = match ($llavesCustodiaEstadoRaw) {
+            'recibido' => $filaLlaves['usuario_recepcion']
+                ?? $filaLlaves['patio_actual']
+                ?? 'Administración',
+            'pendiente_recepcion' => $filaLlaves['usuario_entrega']
+                ?? $filaLlaves['usuario_recepcion']
+                ?? 'En tránsito',
+            'en_poder_asesor' => $filaLlaves['usuario_recepcion']
+                ?? $filaLlaves['usuario_entrega']
+                ?? $asesorFallback?->name
+                ?? 'Vendedor / Asesor',
+            default => (bool) $vehiculo->llaves_en_posesion
+                ? ($vehiculo->patio?->nombre ?? 'Administración')
+                : null,
+        };
+
+        $vehiculo->setAttribute('llaves_custodia_estado', $llavesCustodiaEstado);
+        $vehiculo->setAttribute('llaves_custodia_estado_raw', $llavesCustodiaEstadoRaw);
+        $vehiculo->setAttribute('llaves_poseedor_nombre', $llavesPoseedorNombre);
+        $vehiculo->setAttribute('llaves_pendiente_recibir', $llavesPendienteRecibir);
         $vehiculo->setAttribute('tiene_matricula_cargada', $tieneMatriculaCargada);
         $vehiculo->setAttribute('custodia_rtv_recibida', $custodiaRtv?->estado === 'recibido');
 
@@ -1548,6 +1679,20 @@ class InventarioConsultaService
     private function sincronizarMultasDesdeAuditoria(Collection $vehiculos): void
     {
         $placas = $vehiculos->pluck('id_vehiculo')->all();
+
+        $anulacionesActivasPorPlaca = ($placas !== [] && Schema::hasTable('solicitudes_anulacion_vehiculo'))
+            ? SolicitudAnulacionVehiculo::query()
+                ->with([
+                    'solicitante:id,name',
+                    'aprobadoContabilidadPor:id,name',
+                ])
+                ->whereIn('id_vehiculo', $placas)
+                ->whereIn('estado', SolicitudAnulacionVehiculo::ESTADOS_ACTIVOS)
+                ->orderByDesc('id')
+                ->get()
+                ->unique('id_vehiculo')
+                ->keyBy('id_vehiculo')
+            : collect();
         if ($placas === []) {
             return;
         }

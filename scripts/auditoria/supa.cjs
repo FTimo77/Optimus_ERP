@@ -207,22 +207,11 @@ function describirErrorRed(err) {
     };
 }
 
-async function fetchConReintento(url, opciones, intentos = 2) {
-    let ultimoError;
-    for (let i = 0; i < intentos; i++) {
-        try {
-            return await fetch(url, {
-                ...opciones,
-                signal: AbortSignal.timeout(15000)
-            });
-        } catch (err) {
-            ultimoError = err;
-            if (i + 1 < intentos) {
-                await new Promise(r => setTimeout(r, 1500));
-            }
-        }
-    }
-    throw ultimoError;
+async function fetchConReintento(url, opciones) {
+    return fetch(url, {
+        ...opciones,
+        signal: AbortSignal.timeout(6000)
+    });
 }
 
 async function consultarPensionesSUPA(cedulaBuscada) {

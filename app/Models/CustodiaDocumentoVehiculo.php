@@ -17,6 +17,25 @@ class CustodiaDocumentoVehiculo extends Model
         'llaves' => 'Llaves del vehículo',
     ];
 
+    /**
+     * 3 documentos físicos del Paso 4 (categoría Particular) enviados a Administración.
+     *
+     * @var array<string, string>
+     */
+    public const ITEMS_DOCS_FISICOS_ADMIN = [
+        'acta_entrega' => 'Acta de entrega',
+        'uafe' => 'UAFE',
+        'constancia_firmada' => 'Constancia firmada',
+    ];
+
+    /**
+     * @return array<string, string>
+     */
+    public static function todosLosItems(): array
+    {
+        return [...self::ITEMS, ...self::ITEMS_DOCS_FISICOS_ADMIN];
+    }
+
     protected $fillable = [
         'id_vehiculo',
         'item',

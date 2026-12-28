@@ -103,7 +103,6 @@ Existen tres caminos en `VehiculoIngresoController::store`:
   - Usar `DB::transaction(function () { ... })` junto con `->lockForUpdate()` al mutar estados críticos (como aprobar, rechazar o reenviar expedientes en `ValidacionDocumento`).
 - **Normalización de Placas Ecuatorianas**:
   - Limpiar siempre con `strtoupper(preg_replace('/[^A-Z0-9]/', '', $placa))`.
-  - Si una placa tiene formato de 3 letras y 3 dígitos (`^[A-Z]{3}\d{3}$`), normalizar a 4 dígitos insertando un `0` después de las letras (`ABC123` -> `ABC0123`).
 - **Rutas y Redirecciones**:
   - Usar siempre rutas con nombre (`route('...')`, `to_route('...')`) y mensajes flash en sesión (`->with('success', '...')`).
 - **Formateo**:

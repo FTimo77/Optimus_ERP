@@ -1,6 +1,7 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const path = require('path');
+const { bloquearRecursosPesados } = require('./proxy_helper.cjs');
 
 if (!process.env.PUPPETEER_CACHE_DIR && process.platform === 'win32') {
     process.env.PUPPETEER_CACHE_DIR = 'C:\\Users\\LENOVO\\.cache\\puppeteer';
@@ -192,15 +193,15 @@ async function cerrarSesionTomcatLimpia(page, sesionIniciada) {
     if (!sesionIniciada || page.isClosed()) return;
 
     try {
-        // Cierra explícitamente tanto el contexto del iframe como el portal contenedor para no dejar sesiones huérfanas
+        // Cierra explícitamente tanto el contexto del iframe como el portal contenedor con timeout corto
         await page.goto('https://servicios.axiscloud.ec/AutoServicioConsultaInfracciones/salir.jsp', {
             waitUntil: 'domcontentloaded',
-            timeout: 4000
+            timeout: 2000
         }).catch(() => {});
 
         await page.goto('https://servicios.axiscloud.ec/AutoServicio/salir.jsp', {
             waitUntil: 'domcontentloaded',
-            timeout: 5000
+            timeout: 2000
         }).catch(() => {});
 
         const client = await page.target().createCDPSession().catch(() => null);
@@ -236,6 +237,7 @@ async function consultarMultasCTE(browser, placaBuscada) {
     let sesionIniciada = false;
 
     try {
+        await bloquearRecursosPesados(page, { bloquearCss: false });
         await page.setExtraHTTPHeaders({
             'Accept-Language': 'es-EC,es;q=0.9,en;q=0.8'
         });
@@ -251,36 +253,56 @@ async function consultarMultasCTE(browser, placaBuscada) {
                     resuelto = true;
                     resolve({ error_script: 'Tiempo de espera agotado en CTE AxisCloud (verificación manual requerida)' });
                 }
-            }, 25000);
+            }, 12000);
         });
 
-        page.on('response', async (res) => {
-            if (res.request().method() === 'POST') {
-                urlsPostVistas.push(`${res.status()}:${res.url()}`);
+        const finalizar = (valor) => {
+            if (!resuelto) {
+                resuelto = true;
+                clearTimeout(timerTimeout);
+                resolvePromesa(valor);
             }
-            if (res.url().includes('download_construction.jsp') && res.request().method() === 'POST') {
+        };
+
+        page.on('response', async (res) => {
+            if (resuelto) return;
+            const status = res.status();
+            const url = res.url();
+            if (url.includes('axiscloud.ec') && (status === 403 || status === 429)) {
+                finalizar({ error_script: `Portal CTE bloqueado (HTTP ${status})` });
+                return;
+            }
+            if (res.request().method() === 'POST') {
+                urlsPostVistas.push(`${status}:${url}`);
+            }
+            if (url.includes('download_construction.jsp') && res.request().method() === 'POST') {
                 try {
                     const txt = await res.text();
                     const trimmed = txt ? txt.trim() : '';
-                    if (trimmed && !resuelto && (trimmed.includes('lsTotales') || trimmed.includes('lsError'))) {
-                        resuelto = true;
-                        clearTimeout(timerTimeout);
-                        resolvePromesa(JSON.parse(trimmed));
+                    if (trimmed && /sesiones permitidas/i.test(trimmed)) {
+                        finalizar({ error_script: 'Ha excedido la cantidad de sesiones permitidas. Intente más tarde.' });
+                        return;
+                    }
+                    if (trimmed && (trimmed.includes('lsTotales') || trimmed.includes('lsError'))) {
+                        finalizar(JSON.parse(trimmed));
                     }
                 } catch (e) {}
             }
         });
 
-        await page.goto('https://servicios.axiscloud.ec/AutoServicio/inicio.jsp?ps_empresa=16&ps_accion=P55', {
-            waitUntil: 'networkidle2',
-            timeout: 30000
+        const navResp = await page.goto('https://servicios.axiscloud.ec/AutoServicio/inicio.jsp?ps_empresa=16&ps_accion=P55', {
+            waitUntil: 'domcontentloaded',
+            timeout: 10000
         });
+        if (navResp && (navResp.status() === 403 || navResp.status() === 429)) {
+            return procesarRespuestaCTE({ error_script: `Portal CTE bloqueado (HTTP ${navResp.status()})` }, placaBuscada, { posts: urlsPostVistas });
+        }
         sesionIniciada = true;
 
         let frameConsulta = page.frames().find(f => f.url().includes('ConsultaInfracciones.jsp'));
         if (!frameConsulta) {
-            for (let i = 0; i < 15; i++) {
-                await esperar(300);
+            for (let i = 0; i < 20; i++) {
+                await esperar(150);
                 frameConsulta = page.frames().find(f => f.url().includes('ConsultaInfracciones.jsp'));
                 if (frameConsulta) break;
             }
@@ -292,14 +314,13 @@ async function consultarMultasCTE(browser, placaBuscada) {
             });
         }
 
-        await frameConsulta.waitForSelector('#filtro_busqueda', { timeout: 10000 });
-        await frameConsulta.waitForSelector('#valor_busqueda', { timeout: 10000 });
-        await frameConsulta.waitForSelector('#boton_buscar', { timeout: 10000 });
+        await frameConsulta.waitForSelector('#filtro_busqueda', { timeout: 6000 });
+        await frameConsulta.waitForSelector('#valor_busqueda', { timeout: 6000 });
+        await frameConsulta.waitForSelector('#boton_buscar', { timeout: 6000 });
 
         await frameConsulta.select('#filtro_busqueda', 'PLA');
-        await esperar(250);
         await frameConsulta.click('#valor_busqueda', { clickCount: 3 });
-        await frameConsulta.type('#valor_busqueda', placaBuscada, { delay: 30 });
+        await frameConsulta.type('#valor_busqueda', placaBuscada, { delay: 15 });
 
         const valorActual = await frameConsulta.$eval('#valor_busqueda', el => el.value).catch(() => '');
         if (valorActual.trim().toUpperCase() !== placaBuscada) {
@@ -310,7 +331,6 @@ async function consultarMultasCTE(browser, placaBuscada) {
             }, placaBuscada);
         }
 
-        await esperar(300);
         await frameConsulta.click('#boton_buscar');
 
         const rawJson = await promesaJson;

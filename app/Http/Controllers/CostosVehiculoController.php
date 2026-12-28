@@ -9,6 +9,7 @@ use App\Models\RegistroPago;
 use App\Models\Tipo_movimiento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
+use App\Services\ContabilidadService;
 use App\Services\Costos\CostoVehiculoService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -260,6 +261,7 @@ class CostosVehiculoController extends Controller
 
         try {
             DB::transaction(function () use (
+                $request,
                 $vehiculo,
                 $validated,
                 $usuario,
@@ -315,6 +317,36 @@ class CostosVehiculoController extends Controller
                 }
 
                 $totales = CostoVehiculoService::recalcularGastosAcumulados($vehiculoBloqueado);
+
+                // Registrar en Módulo Contable centralizado (solo costos Manuales para evitar duplicados con Compras/Documentos)
+                app(ContabilidadService::class)->registrarDesdeModulo([
+                    'tipo_movimiento' => 'egreso',
+                    'origen_modulo' => 'Costos',
+                    'referencia_tabla' => 'costos_vehiculos',
+                    'referencia_id' => $costo->id,
+                    'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                    'id_proveedor' => $costo->proveedor_id,
+                    'user_id' => $usuario->id,
+                    'numero_factura' => $costo->numero_factura,
+                    'clave_acceso_sri' => $request->input('clave_acceso_sri') ?: null,
+                    'fecha_emision_factura' => $request->input('fecha_emision_factura') ?: $fechaPago,
+                    'ruc_emisor' => $request->input('ruc_emisor') ?: null,
+                    'razon_social_emisor' => $request->input('razon_social_emisor') ?: null,
+                    'subtotal_0' => $request->filled('subtotal_0') ? (float) $request->input('subtotal_0') : null,
+                    'subtotal_iva' => $request->filled('subtotal_iva') ? (float) $request->input('subtotal_iva') : null,
+                    'porcentaje_iva' => $request->filled('porcentaje_iva') ? (float) $request->input('porcentaje_iva') : null,
+                    'valor_iva' => $request->filled('valor_iva') ? (float) $request->input('valor_iva') : null,
+                    'total_factura' => $monto,
+                    'retencion_ir_id' => $request->filled('retencion_ir_id') ? (int) $request->input('retencion_ir_id') : null,
+                    'retencion_iva_id' => $request->filled('retencion_iva_id') ? (int) $request->input('retencion_iva_id') : null,
+                    'numero_comprobante' => $costo->numero_comprobante,
+                    'fecha_hora_comprobante' => $fechaPago,
+                    'nombre_pagador' => $costo->nombre_pagador,
+                    'ruta_factura' => $rutaFactura,
+                    'ruta_comprobante' => $rutaComprobante,
+                    'estado' => 'pagado',
+                    'datos_ocr_json' => $datosOcr,
+                ]);
 
                 $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Registro de Costo Vehicular']);
                 Movimientos_vehiculo::create([
@@ -394,6 +426,26 @@ class CostosVehiculoController extends Controller
             ]);
 
             $totales = CostoVehiculoService::recalcularGastosAcumulados($vehiculoBloqueado);
+
+            // Actualizar asiento contable de forma idempotente (costo Manual)
+            app(ContabilidadService::class)->registrarDesdeModulo([
+                'tipo_movimiento' => 'egreso',
+                'origen_modulo' => 'Costos',
+                'referencia_tabla' => 'costos_vehiculos',
+                'referencia_id' => $costoBloqueado->id,
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_proveedor' => $costoBloqueado->proveedor_id,
+                'user_id' => $usuario->id,
+                'numero_factura' => $costoBloqueado->numero_factura,
+                'fecha_emision_factura' => $costoBloqueado->fecha_pago?->format('Y-m-d') ?? (string) $validated['fecha_pago'],
+                'total_factura' => $montoNuevo,
+                'numero_comprobante' => $costoBloqueado->numero_comprobante,
+                'fecha_hora_comprobante' => (string) $validated['fecha_pago'],
+                'nombre_pagador' => $costoBloqueado->nombre_pagador,
+                'ruta_factura' => $costoBloqueado->ruta_factura,
+                'ruta_comprobante' => $costoBloqueado->ruta_comprobante,
+                'estado' => 'pagado',
+            ]);
 
             $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Actualización de Costo Vehicular']);
             Movimientos_vehiculo::create([

@@ -2249,3 +2249,869 @@ npm run build
   - `resources/js/Components/Alistamiento/Etapa4CierrePatio.vue`
   - `tests/Feature/AlistamientoEtapa4KilometrajeTest.php`
 - **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-16 — Roles, Permisos, Rutas Protegidas y Desglose Directo del Navbar (`Compras`, `Bodega`, `Alistamiento`, `Vendedor` y `Administración`)
+
+- **Resumen funcional:**
+  - Se reestructuró y sincronizó la matriz de permisos Spatie, middlewares de rutas, redirecciones post-login y navegación superior/móvil:
+    - **`Administración` / `Administrativo` / `Administracion`:** Sincronizados en Spatie con acceso completo administrativo e **Ingresar Vehículo** (`ingresar vehiculo`), manteniendo bloqueado `Mis Ventas`.
+    - **`Vendedor`:** Conserva **Ingresar Vehículo**, **Inventario comercial**, su acceso parcial a **Documentos**, **Mis Ventas** y ahora accede a **Estadísticas** filtradas exclusivamente a sus propias ventas (sin datos financieros internos ni otros vendedores).
+    - **`Compras`, `Bodega` y `Alistamiento`:** Acceso exclusivo a su módulo operativo e **Inventario de Vehículos** en consulta (sin botón ni permiso de **Ingresar Vehículo**, bloqueado con `403 Forbidden`, y sin acceso a Documentos, Proveedores, Catálogos ni módulos ajenos).
+    - **Desglose directo en Navbar (1 clic) sincronizado vía `?tab=...`:**
+      - `Compras`: *Requerimientos Pendientes* (con badge), *Historial / Saldados*, *Inventario de Vehículos*.
+      - `Bodega`: *Recepción de Herramientas* (con badge), *Inventario de Bodega*, *Kardex de Bodega*, *Inventario de Vehículos*.
+      - `Alistamiento`: *Panel de Vehículos* (con badge), *Servicios Externos* (con badge), *Listos para Patio (Etapa 4)*, *Inventario de Vehículos*.
+- **Base de datos / Seeders:**
+  - Actualizado `database/seeders/RolesAndPermissionsSeeder.php` (permiso `ingresar vehiculo`, roles sincronizados con `firstOrCreate` y `syncPermissions`).
+- **Archivos creados o modificados:**
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `routes/web.php`
+  - `app/Http/Middleware/HandleInertiaRequests.php`
+  - `app/Http/Controllers/EstadisticasController.php`
+  - `app/Http/Controllers/ProveedorController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `resources/js/Pages/Compras/Index.vue`
+  - `resources/js/Pages/Bodega/Index.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `resources/js/Pages/vehiculos/Inventario.vue`
+  - `tests/Feature/RolesPermisosMatrizTest.php`
+- **Comandos requeridos en local:** `php artisan db:seed --class=RolesAndPermissionsSeeder`, `php artisan permission:cache-reset` y `npm run build` (todos ejecutados).
+
+
+---
+
+## 2026-12-16 — Validación Documental (Particular) → Compras: Envío Inmediato de Faltantes sin Requerir Registro Previo en `vehiculos`
+
+- **Resumen funcional:**
+  - Se corrigió el flujo entre el **Checklist de Recepción del Vendedor (categoría `Particular`)** y el módulo de **Compras** para que los faltantes reportados antes de subir comprobantes de pago (cuando el vehículo aún no existe en `vehiculos`) se creen, persistan y muestren inmediatamente en **Compras** vinculados al expediente (`validacion_documento_id`), con `placa_referencia` y `vehiculo_descripcion` (`"Marca Modelo Año"`).
+  - En `ComprasController::index()` se cargó la relación directa `validacionDocumento` y se expusieron `placa_mostrar`, `vehiculo_mostrar` y `en_documentos_particular` (mostrando el badge **`📋 Ingreso Particular - En Documentos`** en `Compras/Index.vue` mientras aún no ingresa a patio).
+  - Al ingresar el vehículo definitivamente en `vehiculos` (`ValidacionDocumentosController::crearVehiculoDesdeExpediente()`), se realiza la vinculación retroactiva automática mediante `validacion_documento_id` (y fallback por `placa_referencia`) sin duplicar solicitudes.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_16_160000_add_validacion_and_vehiculo_desc_to_solicitudes_compra_table.php`: agrega `validacion_documento_id` (FK nullable a `validacion_documentos` con `nullOnDelete()`) y `vehiculo_descripcion` (`varchar(255)`, nullable) a `solicitudes_compra_alistamiento`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_16_160000_add_validacion_and_vehiculo_desc_to_solicitudes_compra_table.php`
+  - `app/Models/SolicitudCompraAlistamiento.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/ComprasController.php`
+  - `resources/js/Pages/Compras/Index.vue`
+  - `tests/Feature/ChecklistParticularComprasSinVehiculoTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ejecutados).
+
+
+---
+
+## 2026-12-17 — Ingreso de Vehículos y Auditoría: Extractor Automático Fallback desde el Campo `Modelo` (AxisCloud/SRI)
+
+- **Resumen funcional:**
+  - Se creó el servicio compartido `AxisModeloParser` (`app/Services/VehiculoIngreso/AxisModeloParser.php`) para inferir **Cilindraje** (litros → cc, ej. `2.8` → `2800`), **Transmisión** (`TA`/`AT`/`CVT`/`TIPTRONIC`/`DSG` → `Automática`; `TM`/`MT`/`MEC`/`MANUAL` → `Manual`) y **Tipo de Combustible** (`DIESEL`/`TDI`/`CRDI` → `Diésel`; `HIBRIDO`/`HYBRID` → `Híbrido`; `ELECTRICO`/`EV` → `Eléctrico`; `GLP`; `GASOLINA`/`GAS`/`FLEX` → `Gasolina`) desde el texto del campo `Modelo` **únicamente cuando AxisCloud/SRI no entreguen esas etiquetas explícitamente**.
+  - Si AxisCloud/SRI sí devuelven valores oficiales, se respetan sin sobrescribirlos. La resolución en `tipo_combustibles` y `transmisiones` normaliza mayúsculas y tildes para evitar duplicados (ej. `DIESEL` vs `Diésel`).
+  - Integrado en `AxisCloudService::consultarPorPlaca()`, `AuditoriaVehicularService` (`datos_oficiales` + respuesta JSON de `escanearYCompararMatricula`) y como respaldo en `ValidacionDocumentosController::show()`.
+  - En `resources/js/Pages/vehiculos/Ingreso.vue` se añadieron copias reactivas `listaCombustibles` y `listaTransmisiones`, autocompletando `cilindraje`, `id_tipo_combustible` e `id_transmision` tanto al consultar por placa como al finalizar la auditoría OCR, manteniendo siempre editables todos los campos.
+- **Base de datos:** Sin nuevas migraciones.
+- **Archivos creados o modificados:**
+  - `app/Services/VehiculoIngreso/AxisModeloParser.php`
+  - `app/Services/VehiculoIngreso/AxisCloudService.php`
+  - `app/Services/VehiculoIngreso/AuditoriaVehicularService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/vehiculos/Ingreso.vue`
+  - `tests/Feature/AxisModeloParserTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-17 — Validación Documental: Corrección de Subida de CUV PDF con MIME Alternativo (`application/octet-stream` / `application/x-pdf`)
+
+- **Resumen funcional:**
+  - Se flexibilizó la validación de `documento_cuv` en `ValidacionDocumentosController::escanearYCompararCuv()` y `decidir()` reemplazando la regla estricta `mimes:` por `extensions:pdf,jpg,jpeg,png,webp` + `mimetypes:application/pdf,application/x-pdf,application/acrobat,applications/vnd.pdf,text/pdf,text/x-pdf,application/octet-stream,image/jpeg,image/png,image/webp` y límite de `20 MB` (`max:20480`), con mensajes claros en español.
+  - Al persistir el archivo CUV en almacenamiento privado, se usa `storeAs()` preservando explícitamente la extensión `.pdf` (evitando que Laravel lo guarde como `.bin` cuando `finfo` devuelve `application/octet-stream`), y se normaliza `$mimeType` a `'application/pdf'` antes de enviarlo a Gemini Vision (tanto en subida inicial como en reintento IA).
+  - En `DecisionHumanaCard.vue` se amplió `accept` a `.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*`, se validó por extensión además de `file.type`, y se agregó manejo claro de errores HTTP `413` y `422`.
+- **Base de datos:** Sin nuevas migraciones.
+- **Archivos creados o modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Components/ValidacionDocumentos/DecisionHumanaCard.vue`
+  - `tests/Feature/ValidacionCuvPdfMimeAlternativoTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-17 — Flujo de Llaves y Seguimiento de Duplicado (Checklist Documentos/Conductor + Columna Llaves en Inventario)
+
+- **Resumen funcional:**
+  - Se actualizó el registro de llaves en el componente compartido `ChecklistDocumentacionLlaves.vue` (usado tanto en **Validación de Documentos — categoría `Particular`** como en **Conductor / Alistamiento**) con un flujo guiado de 2 preguntas y 3 escenarios:
+    1. **Duplicado recibido (`recibido`):** 2+ llaves, `recibio_duplicado = true`, `tiene_segunda_llave = true`, sin alerta en Inventario (`🔑 2 llaves`).
+    2. **Sin duplicado pero tiene 2da llave pendiente (`pendiente_seguimiento`):** 1 llave, `recibio_duplicado = false`, `tiene_segunda_llave = true`, muestra alerta **`⚠ 1 llave · Pedir duplicado`** en la columna de Llaves de Inventario con clic rápido para confirmar recepción posterior.
+    3. **Sin duplicado y no tiene 2da llave (`sin_duplicado`):** 1 llave por defecto, `recibio_duplicado = false`, `tiene_segunda_llave = false`, sin alerta (`🔑 1 llave`).
+  - Se añadió el endpoint `POST /vehiculos/{vehiculo}/confirmar-duplicado-llave` (`vehiculos.confirmar-duplicado-llave`) que actualiza a 2 llaves, marca `recibido`, apaga la alerta y registra el movimiento en el Kardex (`movimientos_vehiculos`).
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_17_100000_add_duplicado_llave_columns_to_vehiculos_and_validacion_table.php`: agrega `recibio_duplicado` (`boolean`, default `false`), `tiene_segunda_llave` (`boolean`, default `false`) y `estado_duplicado_llave` (`varchar(30)`, nullable, indexado) en `vehiculos` y `validacion_documentos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_17_100000_add_duplicado_llave_columns_to_vehiculos_and_validacion_table.php`
+  - `app/Models/vehiculo.php`, `app/Models/ValidacionDocumento.php`, `app/Models/AlistamientoVehiculo.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`, `app/Services/Conductor/ConductorService.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`, `app/Http/Controllers/InventarioVehiculoController.php`, `routes/web.php`
+  - `resources/js/Components/Conductor/ChecklistDocumentacionLlaves.vue`, `ModalRecepcionConductor.vue`
+  - `resources/js/Components/ValidacionDocumentos/ChecklistRecepcionVendedorCard.vue`
+  - `resources/js/Pages/vehiculos/Inventario.vue`
+  - `tests/Feature/DuplicadoLlaveSeguimientoTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ejecutados).
+
+
+---
+
+## 2026-12-17 — Inventario: Estado de Custodia y Poseedor Actual en Columna de Llaves
+
+- **Resumen funcional:**
+  - En `InventarioConsultaService`, se añadieron `llaves_custodia_estado`, `llaves_custodia_estado_raw`, `llaves_poseedor_nombre` y `llaves_pendiente_recibir` leídos directamente desde la misma tabla de custodia (`custodia_documentos_vehiculos` / `custodia_actual`) usada por **Matrícula** y **RTV**.
+  - En la columna **Llaves** de `resources/js/Pages/vehiculos/Inventario.vue`, cuando `llaves_pendiente_recibir` es `true` (en poder del asesor/vendedor o solicitud pendiente de confirmar), la celda cambia a alerta **ámbar** mostrando cantidad de llaves, **`⚠ Pendiente recibir`**, **`Tiene: [Nombre]`** y (si aplica) el botón **`⚠ Pedir duplicado`**. Cuando la recepción está confirmada, muestra el badge **verde** con cantidad y **`👤 [Custodio]`**. Hacer clic en la celda abre directamente `sec-custodia-docs`.
+- **Archivos modificados:**
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `resources/js/Pages/vehiculos/Inventario.vue`
+  - `tests/Feature/DuplicadoLlaveSeguimientoTest.php`
+
+
+---
+
+## 2026-12-17 — Validación Documental: Subida Opcional de RTV en Grupo B Sincronizada con Inventario
+
+- **Resumen funcional:**
+  - Se reutilizó la columna existente `ruta_revision` (`validacion_documentos` y `documentos_vehiculos`) y los endpoints `validacion-documentos.revision.store` / `validacion-documentos.revision` para habilitar la subida opcional de **Revisión Técnica Vehicular (RTV)** dentro del **Grupo B** de `ValidacionDocumentos/Show.vue`, ubicada entre `Resumen y Datos de Ingreso` (después del Paso 3) y `Control de firmas y posesión del contrato` (con entrada en la barra lateral).
+  - En `ValidacionDocumentosController::guardarRevision()`, si el vehículo ya existe en `vehiculos`, la RTV se sincroniza inmediatamente en `documentos_vehiculos.ruta_revision` y se registra en el Kardex (`movimientos_vehiculos`); si aún no ha ingresado, `crearVehiculoDesdeExpediente()` la transfiere automáticamente al crearlo.
+  - En `show()` y `descargarRevision()`, se hace lectura bidireccional priorizando `validacion_documentos.ruta_revision` y con fallback a `documentos_vehiculos.ruta_revision` (almacenamiento privado exclusivo, `max:10240`, MIME flexibles para PDF/imágenes).
+- **Base de datos:** Sin nuevas migraciones (se reutilizan `validacion_documentos.ruta_revision` y `documentos_vehiculos.ruta_revision`).
+- **Archivos modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+---
+
+## 2026-12-17 — Validación Documental (Particular): Nuevo Paso 4 Obligatorio — Entrega-Recepción de Documentos Físicos a Administración
+
+- **Resumen funcional:**
+  - Se añadió el **Paso 4 obligatorio** en el stepper superior, barra lateral (**Grupo A**) y cuerpo de `ValidacionDocumentos/Show.vue` **exclusivamente para expedientes de categoría `Particular`** (para `Empresa` y `Nuevos` el flujo se mantiene en 3 pasos).
+  - Permite marcar y enviar a **Administración** los 4 documentos físicos: **`Acta de entrega`** (`acta_entrega`), **`UAFE`** (`uafe`), **`Constancia firmada`** (`constancia_firmada`) y **`Contrato firmado`** (`contrato_firmado`), más observación opcional.
+  - Al enviar (`POST /validacion-documentos/{validacion}/enviar-docs-fisicos-admin`), se registran los 4 ítems directamente en la tabla existente **`custodia_documentos_vehiculos`** (`estado = 'pendiente_recepcion'`), apareciendo automáticamente en la sección **`C. Entrega - Recepción de Documentos y Llaves por Patio`** de Inventario (si el vehículo aún no existe en `vehiculos`, se sincronizan automáticamente al ejecutar `crearVehiculoDesdeExpediente()`). También se registra el evento en el Kardex y se notifica a Administración.
+  - Cuando **Administración** confirma la recepción de cada ítem en Inventario, el estado del Paso 4 en `ValidacionDocumentos/Show.vue` pasa en vivo de **ámbar (En espera)** a **verde (Completado)** mostrando receptor y fecha/hora de cada documento.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_17_101500_add_checklist_docs_fisicos_to_validacion_documentos_table.php`: agrega `checklist_docs_fisicos_enviado`, `checklist_docs_fisicos_enviado_at`, `checklist_docs_fisicos_enviado_user_id` (FK a `users`) y `checklist_docs_fisicos_datos` (`json`) en `validacion_documentos`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_17_101500_add_checklist_docs_fisicos_to_validacion_documentos_table.php`
+  - `app/Models/CustodiaDocumentoVehiculo.php`, `app/Models/ValidacionDocumento.php`
+  - `app/Services/Inventario/CustodiaDocumentosService.php`, `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`, `routes/web.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/Paso4DocsFisicosAdminTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ejecutados).
+
+
+---
+
+## 2026-12-17 — Compras: Soporte para Compras a Crédito con Proveedores y Pestaña "Créditos / Docs. Pendientes"
+
+- **Resumen funcional:**
+  - En el modal de saldado de **Compras** (`Compras/Index.vue`), se añadió el checkbox **`"Esta compra es a crédito con el proveedor"`** (`es_credito`).
+  - Cuando `es_credito = true`: exige seleccionar proveedor, vuelve opcionales **Factura** y **Comprobante de pago** (y el monto si aún no se conoce), confirma la compra inmediatamente, mantiene el envío de recepción física a **Bodega** (`pendiente_recepcion_bodega = true`), marca `docs_credito_pendientes = true` mientras falte cualquiera de los dos respaldos y registra el evento en el Kardex (`movimientos_vehiculos`). Sin marcar crédito, factura y comprobante siguen siendo obligatorios.
+  - Se agregó el **banner informativo ámbar** cuando `totalCreditoPendientes > 0`, el badge **`💳 Crédito · Docs pendientes`** en el listado general, la nueva pestaña **`💳 Créditos / Docs. Pendientes`** (con contador badge dinámico y sincronización `?tab=creditos`), y el modal + endpoint `POST /compras/{solicitud}/subir-docs-credito` (`compras.subir-docs-credito`) para adjuntar factura, comprobante o ambos (almacenados exclusivamente en disco privado `local`). Al completarse ambos documentos, `docs_credito_pendientes` pasa a `false`, se registra `docs_credito_regularizado_at` y queda constancia en el Kardex.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_17_111500_add_credito_columns_to_solicitudes_compra_table.php`: agrega `es_credito` (`boolean`, default `false`), `docs_credito_pendientes` (`boolean`, default `false`) y `docs_credito_regularizado_at` (`timestamp`, nullable) en `solicitudes_compra_alistamiento`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_17_111500_add_credito_columns_to_solicitudes_compra_table.php`
+  - `app/Models/SolicitudCompraAlistamiento.php`
+  - `app/Http/Controllers/ComprasController.php` (`index`, `saldar`, `subirDocsCredito`)
+  - `routes/web.php`
+  - `resources/js/Pages/Compras/Index.vue`
+  - `tests/Feature/ComprasCreditoProveedorTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ejecutados).
+
+
+---
+
+## 2026-12-17 — Compras: Soporte para Compras a Crédito con Proveedores y Pestaña de Regularización
+
+- **Resumen funcional:**
+  - En el modal de saldado de **Compras** (`Compras/Index.vue`), se añadió el checkbox **`Esta compra es a crédito con el proveedor`** (`es_credito`).
+    - Sin marcar: mantiene factura y comprobante obligatorios.
+    - Marcado: exige proveedor, vuelve opcionales factura, comprobante y monto en ese momento, confirma la compra y dispara normalmente el envío a **Bodega** (`pendiente_recepcion_bodega = true`), marcando `docs_credito_pendientes = true` cuando falte factura o comprobante y registrando el evento en el Kardex.
+  - Se agregó el banner informativo ámbar superior cuando `totalCreditoPendientes > 0`, el badge **`💳 Crédito · Docs pendientes`** en el listado general, y la nueva pestaña **`💳 Créditos / Docs. Pendientes`** (con contador badge y sincronización `?tab=creditos`) que lista cada compra a crédito pendiente con badges `⚠ Falta Factura` / `⚠ Falta Comprobante` y el modal **Regularizar Compra a Crédito** (`POST /compras/{solicitud}/subir-docs-credito`).
+  - Al adjuntar ambos respaldos (en disco privado `local`), se limpia `docs_credito_pendientes`, se asigna `docs_credito_regularizado_at = now()`, se actualiza el costo del vehículo si corresponde y se registra la regularización en el Kardex.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_17_111500_add_credito_columns_to_solicitudes_compra_table.php`: agrega `es_credito`, `docs_credito_pendientes` y `docs_credito_regularizado_at` en `solicitudes_compra_alistamiento`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_17_111500_add_credito_columns_to_solicitudes_compra_table.php`
+  - `app/Models/SolicitudCompraAlistamiento.php`
+  - `app/Http/Controllers/ComprasController.php`, `routes/web.php`
+  - `resources/js/Pages/Compras/Index.vue`
+  - `tests/Feature/ComprasCreditoProveedorTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ejecutados).
+
+
+---
+
+## 2026-12-17 — Compras: Soporte para Compras a Crédito con Proveedores y Pestaña "Créditos / Docs. Pendientes"
+
+- **Resumen funcional:**
+  - En el modal de **Saldar / Registrar Compra** (`Compras/Index.vue`), se añadió el checkbox **`Esta compra es a crédito con el proveedor`** (`es_credito`).
+  - Cuando `es_credito` es `true`: exige **Proveedor**, convierte **Factura** y **Comprobante de pago** (y monto si aún no se conoce) en opcionales, confirma la compra de inmediato, mantiene el envío automático de recepción física hacia **Bodega** (`pendiente_recepcion_bodega = true`), marca `docs_credito_pendientes = true` si falta alguno de los dos documentos y registra el evento en el Kardex (`movimientos_vehiculos`).
+  - Si `es_credito` es `false`, el comportamiento sigue exigiendo factura, comprobante y monto obligatorios.
+  - Se añadió un **banner informativo ámbar** en cabecera, la nueva pestaña **`💳 Créditos / Docs. Pendientes`** (con contador badge dinámico) y el badge **`💳 Crédito · Docs pendientes`** en las filas del listado general.
+  - Nuevo endpoint `POST /compras/{solicitud}/subir-docs-credito` (`compras.subir-docs-credito`) y modal **`Regularizar Compra a Crédito`** (reutilizando `<LectorComprobanteForm />` con `:requerido="false"`) para subir solo factura, solo comprobante o ambos en almacenamiento privado `local`. Al completar ambos documentos, actualiza `docs_credito_pendientes = false`, asigna `docs_credito_regularizado_at = now()` y registra la regularización en el Kardex.
+- **Base de datos:**
+  - Nueva migración `database/migrations/2026_12_17_111500_add_credito_columns_to_solicitudes_compra_table.php`: agrega `es_credito` (`boolean`, default `false`), `docs_credito_pendientes` (`boolean`, default `false`) y `docs_credito_regularizado_at` (`timestamp`, nullable) a `solicitudes_compra_alistamiento`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_17_111500_add_credito_columns_to_solicitudes_compra_table.php`
+  - `app/Models/SolicitudCompraAlistamiento.php`
+  - `app/Http/Controllers/ComprasController.php` (`index`, `saldar`, `subirDocsCredito`)
+  - `routes/web.php`
+  - `resources/js/Pages/Compras/Index.vue`
+  - `tests/Feature/ComprasCreditoProveedorTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ejecutados).
+
+
+---
+
+## 2026-12-17 — Alistamiento: Nueva Función «Crear Orden de Compras» Adicional (Reciclaje Bloques C y D)
+
+- **Resumen funcional:**
+  - Se extrajeron los **Bloques C (Catálogo Dinámico de Repuestos)** y **D (Catálogo Dinámico de Accesorios)** de `Etapa1InspeccionCompras.vue` al componente reutilizable `resources/js/Components/Alistamiento/BloquesRepuestosAccesorios.vue` (sin duplicar lógica ni estilos).
+  - Se añadió el botón **`🛒 Crear orden de compras`** (siempre habilitado) en la cabecera de `Alistamiento/Index.vue`, que abre `CrearOrdenCompraModal.vue` con buscador/selector obligatorio de **Vehículo / Placa** (incluyendo vehículos que ya pasaron la Etapa 1) y los Bloques C y D reciclados.
+  - El endpoint `POST /alistamiento/ordenes-compra` (`AlistamientoController::crearOrdenCompra`) reutiliza `AlistamientoEtapa1Service::normalizarInspeccion()` y `construirOrdenesCompras()`, crea las solicitudes individuales en `solicitudes_compra_alistamiento` con `categoria_solicitud = 'repuesto_herramienta'` y `origen = 'Alistamiento - Orden adicional'`, registra el movimiento en el Kardex y notifica a Compras/Administrador.
+- **Base de datos:** Sin nuevas migraciones.
+- **Archivos creados o modificados:**
+  - `routes/web.php`, `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Components/Alistamiento/BloquesRepuestosAccesorios.vue` (nuevo)
+  - `resources/js/Components/Alistamiento/CrearOrdenCompraModal.vue` (nuevo)
+  - `resources/js/Components/Alistamiento/Etapa1InspeccionCompras.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `tests/Feature/AlistamientoOrdenCompraAdicionalTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-17 — Ventas → Compras → Bodega: Desvinculación Lógica por Venta y Stock Permanente Reasignable
+
+- **Resumen funcional:**
+  - **Desvinculación lógica al vender (`Vendido`):** En `InventarioVehiculoController::confirmarRecepcionDocumentacionVenta()`, cuando un vehículo pasa a estado `Vendido`, se invoca `SolicitudCompraAlistamiento::liberarRepuestosPorVenta()` para ubicar automáticamente todas las solicitudes `repuesto_herramienta` aún no despachadas (`estado` distinto de `despachado`, `asignado_bodega` o `cancelado`). No se eliminan filas ni se borran `id_vehiculo`/`placa_referencia`; se marcan `desvinculado_logico = true`, `motivo_desvinculacion = 'vehiculo_vendido'`, `desvinculado_at = now()`, `disponible_bodega_permanente = true` y `modelo_referencia` (`marca + modelo`), registrando cada liberación en `movimientos_vehiculos`.
+  - **Stock permanente en Bodega:** `BodegaController::index()` expone `stockPermanente` y `resumen.stock_permanente_count`. En `resources/js/Pages/Bodega/Index.vue` se añadió la pestaña **`📦 Stock Permanente / Liberados por Venta`** con contador y tabla (Repuesto/Herramienta, Modelo compatible, Vehículo de origen, Fecha de liberación y Estado).
+  - **Alerta inteligente y reasignación en 1 clic en Compras:** `ComprasController::index()` compara cada solicitud pendiente/en gestión (no desvinculada) contra el stock permanente (normalizando ASCII/mayúsculas para `marca + modelo` y nombre del ítem, evitando falsos positivos por marca compartida) y adjunta `coincidencias_bodega`. En `resources/js/Pages/Compras/Index.vue` se muestra el bloque **`📦 Stock disponible en Bodega — No es necesario comprar`** con el botón **`✓ Asignar desde Bodega (Sin comprar)`** y badges para estados `asignado_bodega` y `desvinculado_logico`.
+  - **Endpoint de reasignación:** `POST /compras/{solicitud}/asignar-desde-bodega` (`compras.asignar-desde-bodega`) bloquea ambos registros dentro de `DB::transaction`, marca el ítem libre con `disponible_bodega_permanente = false` y `vehiculo_reasignado_id` (preservando la placa original), resuelve la nueva solicitud en estado `asignado_bodega` con `pendiente_recepcion_bodega = true` sin duplicar gasto, registra Kardex en `movimientos_vehiculos` y notifica a los roles `Bodega` y `Administrador`.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_17_115000_add_stock_permanente_bodega_columns_to_solicitudes_compra_table.php` (agrega `desvinculado_logico`, `motivo_desvinculacion`, `desvinculado_at`, `disponible_bodega_permanente`, `modelo_referencia` y `vehiculo_reasignado_id` en `solicitudes_compra_alistamiento` con índices de nombre corto `sca_desvinculado_idx`, `sca_disp_bodega_perm_idx`, `sca_modelo_ref_idx` y `sca_veh_reasignado_idx`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_17_115000_add_stock_permanente_bodega_columns_to_solicitudes_compra_table.php` (nuevo)
+  - `app/Models/SolicitudCompraAlistamiento.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `app/Http/Controllers/ComprasController.php`
+  - `app/Http/Controllers/BodegaController.php`
+  - `routes/web.php`
+  - `resources/js/Pages/Bodega/Index.vue`
+  - `resources/js/Pages/Compras/Index.vue`
+  - `tests/Feature/StockPermanenteBodegaVentaTest.php` (nuevo)
+- **Rutas, permisos y seguridad:**
+  - `POST /compras/{solicitud}/asignar-desde-bodega` (`compras.asignar-desde-bodega`) protegida bajo `middleware(['auth', 'role:Compras|Administrador'])`.
+  - No se manipulan nuevos archivos confidenciales; se conserva intacto el almacenamiento privado en disco `local`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-17 — Mis Ventas / Inventario: Transición Inmediata a `Vendido` y Alerta en Runtime para Documentos Pendientes
+
+- **Resumen funcional:**
+  - En `MisVentasController` (`registrarFormaPago()` cuando no requiere aprobación de crédito y `aprobarCredito()` cuando se aprueba el crédito), las ventas pasan el vehículo inmediatamente a estado **`Vendido`** en lugar de `Pendiente entrega documentación física`, conservando intactos el flujo de checklist de entrega física y los datos de `ventas`.
+  - En `InventarioConsultaService::adjuntarEntregaDocumentacionVenta()` (consumido por `InventarioVehiculoController::index`), se calcula en **runtime** (sin nuevas columnas ni migraciones en BD) el booleano `pendiente_recibir_docs_venta` cuando el vehículo está en estado `Vendido`, el usuario tiene acceso administrativo (`Administración` / `Administrador`) y el checklist de entrega física aún no fue confirmado como recibido por Administración.
+  - En `resources/js/Pages/Vehiculos/Inventario.vue`, se muestra el badge ámbar **`⚠ Pendiente recibir docs vendedor`** junto al estado `Vendido` únicamente para `Administración` / `Administrador`, y se mantiene el vehículo en la pestaña activa hasta que se complete la recepción.
+- **Base de datos:** Sin migraciones ni nuevas columnas.
+- **Archivos modificados:**
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-17 — Bodega / Mis Ventas: Disparo Automático y Barrido de Seguridad para Traspaso a Inventario Permanente
+
+- **Resumen funcional:**
+  - En `SolicitudCompraAlistamiento::liberarRepuestosPorVenta()` se recarga la relación `estado` y se exige como única condición de vehículo que su estado sea **`Vendido`** (sin esperar estados posteriores como `Entregado` ni bloqueos intermedios). Al liberar, se conserva `id_vehiculo`/`placa_referencia`, se guarda `modelo_referencia`, se registra en `movimientos_vehiculos` y se limpia `pendiente_recepcion_bodega = false`.
+  - Se agregó `SolicitudCompraAlistamiento::fueDespachadoFisicamente()` para evitar liberar repuestos ya despachados físicamente, cubriendo tanto el estado explícito (`despachado`/`entregado`) como el despacho histórico mediante `BodegaElemento` (`en_custodia = false` vinculado por `BodegaKardex` / `observaciones`).
+  - Se agregó `SolicitudCompraAlistamiento::sincronizarRepuestosVehiculosVendidos()` como barrido de seguridad ejecutado al inicio de `BodegaController::index()`, además de filtrar `desvinculado_logico = false` en `recepcionesPendientesCompra` y marcar `estado = 'despachado'` en `BodegaController::despacharElemento()` cuando el elemento proviene de una solicitud de compra.
+  - En `MisVentasController` (`registrarFormaPago()` y `aprobarCredito()`), al pasar el vehículo a **`Vendido`**, se invoca inmediatamente `SolicitudCompraAlistamiento::liberarRepuestosPorVenta()`.
+- **Base de datos:** Sin migraciones ni nuevas columnas.
+- **Archivos modificados:**
+  - `app/Models/SolicitudCompraAlistamiento.php`
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Http/Controllers/BodegaController.php`
+  - `tests/Feature/StockPermanenteBodegaVentaTest.php`
+
+## 2026-12-17 — Alistamiento Etapa 4: Recomendación Inteligente de Patio Destino
+
+- **Resumen funcional:**
+  - Nuevo servicio extensible `App\Services\Vehiculos\RecomendadorPatioService`:
+    - `extraerModeloBase()`: normaliza (mayúsculas, sin tildes), elimina cilindrajes (`2.8`, `1.6L`, `2800`) y sufijos de versión/motor/transmisión/combustible, y reconoce modelos compuestos (`D-MAX`/`D MAX`, `CR-V`, `CX-5`, `LAND CRUISER`, `GRAND VITARA`, etc.). Ej.: `COLORADO HIGH COUNTRY AC 2.8 CD 4X4 TA DIESEL` → `COLORADO`.
+    - `recomendarParaVehiculo()` / `recomendarParaModelo()`: una sola consulta del inventario con estado `Disponible` asignado a patio (excluye el propio vehículo, vendidos y el patio técnico `Alistamiento`), y ranking por pipeline de criterios (`criterios()`): 1) menor `coincidencias_modelo`, 2) menor `total_disponibles`, 3) gancho reservado `indice_ventas_modelo` (`indiceVentasHistoricas()`, hoy `null`) para rotación histórica de Ventas, 4) nombre ASC.
+    - Devuelve `modelo_base_detectado`, `patio_recomendado_id/nombre`, `motivo`, `criterio_aplicado` (`menor_coincidencia_modelo`, `desempate_inventario_total`, `desempate_nombre`) y `ranking_patios`.
+  - `AlistamientoController::index()` adjunta `recomendacion_patio` a cada vehículo listo para Etapa 4 (inventario precargado una sola vez, sin N+1).
+  - `Etapa4CierrePatio.vue`: banner `★ Patio Recomendado`, modelo base, motivo/criterio, botón `Aplicar recomendación`, desglose por patio y conteos en las opciones del `<select>`. Es solo una sugerencia: el usuario puede elegir otro patio.
+- **Base de datos:** Sin migraciones.
+- **Archivos creados o modificados:**
+  - `app/Services/Vehiculos/RecomendadorPatioService.php` (nuevo)
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Components/Alistamiento/Etapa4CierrePatio.vue`
+  - `tests/Feature/RecomendadorPatioServiceTest.php` (nuevo)
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-17 — Alistamiento: Recomendación de Patio Visible desde el Principio (Etapa 1 en Adelante)
+
+- **Resumen funcional:**
+  - En `AlistamientoController::index()`, se eliminó la restricción `listo_para_etapa4` para calcular `recomendacion_patio` en **todos** los vehículos en Alistamiento (sin importar la etapa), manteniendo la precarga única del inventario disponible con `RecomendadorPatioService::cargarInventarioDisponible()`.
+  - En `TarjetaVehiculoAlistamiento.vue` y en el modal de `Alistamiento/Index.vue` (cuando la subpestaña activa es Etapa 1, 2 o 3), se muestra una pastilla/franja compacta con el patio sugerido, el modelo base detectado y el motivo. `Etapa4CierrePatio.vue` conserva el banner completo con el botón `Aplicar recomendación`, el desglose por patio y los conteos en el `<select>`.
+- **Base de datos:** Sin migraciones.
+- **Archivos modificados:**
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `resources/js/Components/Alistamiento/TarjetaVehiculoAlistamiento.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Reestructuración a «Costos», Tarifas/Notaría por Proveedor y Backend de «Pago a Proveedores»
+
+- **Resumen funcional:**
+  - **Módulo `Costos`:** Se renombraron las etiquetas y referencias de «Pagos y Costos» a «Costos» (`AuthenticatedLayout.vue`, `CostosVehiculos/Index.vue`, `AlistamientoController.php`, `InventarioVehiculoController.php`, `routes/web.php`) conservando intactas las rutas `costos-vehiculos.*` y añadiendo el alias `/costos` (`costos.index`) que redirige a `/costos-vehiculos`.
+  - **Notaría y tarifas por proveedor:** Se agregó el tipo `'Notaria' => 'Notaría'` en `Proveedor::TIPOS`, la columna `proveedores.notaria_id` y la tabla `proveedor_tarifas`. `ProveedorController` expone `notarias` y `tiposContrato` en `index()`, permite asignar `notaria_id` y sincronizar `tarifas` en `store()`/`update()`, y bloquea eliminar proveedores con órdenes de pago registradas.
+  - **Orden automática a notaría al aprobar expediente:** En `ValidacionDocumentosController::decidir()`, al aprobar un expediente con `id_tipo_contrato` y proveedor vinculado (`datos_ingreso.id_proveedor` o `vehiculos.id_proveedor`), se busca la notaría asignada y su tarifa activa coincidente con el tipo de contrato y se crea automáticamente una orden en `ordenes_pago_proveedores` (`estado = 'pendiente'`, sin duplicados por `expediente_id` + `concepto`), registrando en `movimientos_vehiculos` cuando el vehículo ya existe. Si falta notaría o tarifa, **no bloquea** la aprobación y retorna `warning` en sesión.
+  - **Módulo `Pago a Proveedores` (Backend):** Nuevo `PagoProveedorController` con `index()` (filtros por `estado`, `proveedor_id` y búsqueda por placa/orden/concepto; responde Inertia o JSON), `marcarPagado()` (comprobante en disco privado `local`), `anular()` (con motivo obligatorio) y `descargarComprobante()` (cabecera `X-Content-Type-Options: nosniff`).
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_18_143000_create_pago_proveedores_y_tarifas_tables.php` (agrega `proveedores.notaria_id`, crea `proveedor_tarifas` y `ordenes_pago_proveedores` con índices/FKs de nombre corto e idempotencia con `Schema::hasTable`/`hasColumn`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_18_143000_create_pago_proveedores_y_tarifas_tables.php` (nuevo)
+  - `app/Models/Proveedor.php`, `app/Models/ProveedorTarifa.php` (nuevo), `app/Models/OrdenPagoProveedor.php` (nuevo)
+  - `app/Http/Controllers/ProveedorController.php`, `app/Http/Controllers/ValidacionDocumentosController.php`, `app/Http/Controllers/PagoProveedorController.php` (nuevo)
+  - `app/Http/Controllers/AlistamientoController.php`, `app/Http/Controllers/InventarioVehiculoController.php`, `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`, `resources/js/Pages/CostosVehiculos/Index.vue`
+  - `tests/Feature/PagoProveedoresNotariaTest.php` (nuevo)
+- **Rutas, permisos y seguridad:**
+  - Grupo `/pagos-proveedores` (`pagos-proveedores.index`, `marcar-pagado`, `anular`, `comprobante.ver`) bajo `middleware(['auth', 'role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])`.
+  - Comprobantes de pago almacenados exclusivamente en disco privado `local` (`pagos-proveedores/{id}/comprobantes`) y servidos con `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-18 — Frontend: Menú «Pago a proveedores», Notaría/Tarifas en Proveedores y Vista `PagosProveedores/Index.vue`
+
+- **Resumen funcional:**
+  - En `AuthenticatedLayout.vue` se mantiene **`Costos`** y se agregó la entrada **`Pago a proveedores`** (barra principal, dropdown escritorio y menú móvil) apuntando a `route('pagos-proveedores.index')` para `Administrador`/`Administración`/`Contabilidad`.
+  - En `resources/js/Pages/Proveedores/Index.vue` se agregaron el selector opcional de **Notaría asignada** (`notaria_id`, oculto cuando el tipo es `Notaria`) y la sección dinámica **Tarifas del proveedor** (`concepto` con `<datalist>` de `tiposContrato`, `monto` y `activo`).
+  - Se creó `resources/js/Pages/PagosProveedores/Index.vue` con tabla (`N° Orden`, `Vehículo / Placa`, `Concepto / Tipo contrato`, `Beneficiario (Notaría / Proveedor)`, `Monto`, `Estado`, `Fecha emisión` y `Acciones`), filtros por estado/proveedor/búsqueda, modales de **Registrar pago** (comprobante privado opcional + observaciones) y **Anular** (motivo obligatorio), y enlaces para ver/descargar comprobante cuando existe.
+- **Base de datos:** Sin migraciones adicionales.
+- **Archivos creados o modificados:**
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `resources/js/Pages/Proveedores/Index.vue`
+  - `resources/js/Pages/PagosProveedores/Index.vue` (nuevo)
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Catálogo Maestro de Notarías y Conexión con Proveedores / Pago a Proveedores
+
+- **Resumen funcional:**
+  - Se creó la tabla y modelo `Notaria` (`notarias`) e integró en el módulo existente de **Catálogos** (`AdminCatalogosController` y `resources/js/Pages/Admin/Catalogos/Index.vue`) bajo el grupo **Comercial y Financiero**, reutilizando sus rutas genéricas (`store`, `update`, `toggle-activo`) y middleware de roles.
+  - Se actualizó `proveedores.notaria_id` para referenciar `notarias.id` y se añadió `ordenes_pago_proveedores.notaria_id` (FK nullable a `notarias.id`).
+  - `ProveedorController` y `Proveedores/Index.vue` ahora leen las notarías activas desde `notarias` (mostrando aviso si aún no hay ninguna registrada en Catálogos).
+  - `ValidacionDocumentosController::generarOrdenPagoNotariaAlAprobar()` resuelve la notaría desde `notarias` y la tarifa activa desde `proveedorOrigen->tarifas`, guardando `notaria_id` en la orden generada.
+  - `PagoProveedorController` carga la relación `notaria` y expone su nombre como beneficiario principal.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_18_144500_create_notarias_table.php` (crea `notarias`, actualiza FK `prov_notaria_cat_fk` en `proveedores.notaria_id` y agrega `ordenes_pago_proveedores.notaria_id`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_18_144500_create_notarias_table.php` (nuevo)
+  - `app/Models/Notaria.php` (nuevo), `app/Models/Proveedor.php`, `app/Models/OrdenPagoProveedor.php`
+  - `app/Http/Controllers/AdminCatalogosController.php`, `app/Http/Controllers/ProveedorController.php`, `app/Http/Controllers/ValidacionDocumentosController.php`, `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/Admin/Catalogos/Index.vue`, `resources/js/Pages/Proveedores/Index.vue`
+  - `tests/Feature/PagoProveedoresNotariaTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-18 — Tarifas de Notaría Movidas de Proveedores a Catálogos → Notarías
+
+- **Resumen funcional:**
+  - Se creó la tabla y modelo `NotariaTarifa` (`notaria_tarifas`) asociada a `Notaria` (`tarifas()`).
+  - En `AdminCatalogosController` y `resources/js/Pages/Admin/Catalogos/Index.vue` se trasladó la gestión dinámica de tarifas (`concepto` / `tipo_contrato` + `monto` + `activo`) dentro del modal de crear/editar **Notarías**, mostrando también el contador de tarifas activas en la tabla.
+  - En `ProveedorController` y `resources/js/Pages/Proveedores/Index.vue` se eliminó la sección/validación de `tarifas`, conservando únicamente el selector **Notaría asignada** (`notaria_id`) con la nota *"Las tarifas se administran en Catálogos → Notarías"*.
+  - En `ValidacionDocumentosController::generarOrdenPagoNotariaAlAprobar()`, la tarifa activa se consulta ahora directamente en `notaria_tarifas` mediante `$notaria->tarifas` (manteniendo el comportamiento no bloqueante con `warning` si falta tarifa).
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_18_150000_create_notaria_tarifas_table.php` (crea `notaria_tarifas` con FK `nt_notaria_fk` a `notarias.id` y único `['notaria_id', 'concepto']`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_18_150000_create_notaria_tarifas_table.php` (nuevo)
+  - `app/Models/NotariaTarifa.php` (nuevo), `app/Models/Notaria.php`
+  - `app/Http/Controllers/AdminCatalogosController.php`, `app/Http/Controllers/ProveedorController.php`, `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/Admin/Catalogos/Index.vue`, `resources/js/Pages/Proveedores/Index.vue`
+  - `tests/Feature/PagoProveedoresNotariaTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-18 — Ingreso de Vehículos (`Empresa`): Selección de Método de Pago en Ingreso y Precarga Bloqueada en Documentos
+
+- **Resumen funcional:**
+  - En `resources/js/Pages/Vehiculos/Ingreso.vue` (flujo de auditoría y formulario manual) se habilitó el selector obligatorio **Método de pago** (`form.forma_pago`) junto a **Costo de adquisición** cuando la categoría es **`empresa`**, con las opciones `contado` (*De contado*), `cuotas` (*Por cuotas*) y `credito` (*A crédito*). Se mantiene intacto el comportamiento de **`particular`** y **`nuevos`**.
+  - En `app/Services/VehiculoIngreso/VehiculoIngresoService.php`, se amplió la validación `required` de `forma_pago` para aplicar tanto a `particular` como a `empresa` (guardándose en la columna existente `validacion_documentos.forma_pago`, sin nuevas migraciones).
+  - En `resources/js/Components/ValidacionDocumentos/GestionPagosCard.vue` (Paso 3 de `ValidacionDocumentos/Show.vue`), cuando `categoria_ingreso === 'empresa'` y ya existe `forma_pago` definido desde Ingreso, el selector se inicializa con ese valor y se muestra bloqueado en solo lectura con el badge **`Definido en Ingreso: [De contado / Por cuotas / A crédito]`**, conservando intactos los campos operativos de cada método.
+- **Base de datos:** Sin migraciones (se reutilizó `validacion_documentos.forma_pago`).
+- **Archivos modificados:**
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `resources/js/Components/ValidacionDocumentos/GestionPagosCard.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Validación de Documentos: Crédito de adquisición (personalizado y > 6 meses)
+
+- **Resumen funcional:** 
+egistrarFormaPago acepta, para `credito`, las modalidades `abierto` (cuotas manuales cuya suma debe igualar costo de adquisición − entrada) y `mayor_6_meses` (meses ≥ 7, `fecha_siguiente_pago` y `cuota_mensual` opcional; sin cuota usa la tasa de `tasas_interes`). Ambas quedan en `creditos.estado = pendiente_aprobacion_credito` hasta que Administrativo/Administrador las apruebe o rechace (`decidirCredito`), con registro en Kardex (`movimientos_vehiculos`). Si no se envía `modalidad_credito` se mantiene el crédito simple anterior. `contado`, `cuotas` y MisVentas no cambian.
+- **Base de datos:** Sin migraciones; se reutilizan `creditos` (`validacion_documento_id`, `id_vehiculo`) y `cuotas_credito` (`id_venta` nulo). Entrada opcional con comprobante en `pagos_vehiculos` (tipo `entrada`).
+- **Archivos modificados:** `app/Http/Controllers/ValidacionDocumentosController.php` (props `credito` ampliado con cuotas y `puede_aprobar_credito` en `show`), `routes/web.php`.
+- **Rutas y seguridad:** `PATCH /validacion-documentos/{validacion}/decidir-credito` (`validacion-documentos.credito.decidir`), middleware `role:Administrador|Administracion|Administración|Administrativo`. Comprobante de entrada en disco privado.
+- **Comandos en local:** ninguno.
+
+## 2026-12-18 — Validación de Documentos (Paso 3): interfaz de Crédito personalizado y > 6 meses
+
+- **Resumen funcional:** en `resources/js/Components/ValidacionDocumentos/GestionPagosCard.vue` (Paso 3 de `ValidacionDocumentos/Show.vue`) la opción `credito` replica el módulo de Mis Ventas: selector Crédito personalizado (cuotas manuales hasta completar saldo a financiar) / Crédito > 6 meses (valor mensual fijo, meses mín. 7, siguiente pago y tabla proyectada), entrada con comprobante opcional, aviso de Pendiente de aprobación y botones Aprobar/Rechazar Crédito solo si `puede_aprobar_credito` (Administrativo/Administrador). `contado`, `cuotas` (con lector OCR) y la forma de pago precargada de `empresa` no cambian.
+- **Base de datos:** sin cambios.
+- **Archivos modificados:** `resources/js/Components/ValidacionDocumentos/GestionPagosCard.vue`.
+- **Rutas:** usa `validacion-documentos.pago.store` y `validacion-documentos.credito.decidir`; comprobantes en disco privado.
+- **Comandos en local:** `npm run build` (ejecutado).
+
+## 2026-12-18 — Lotes de Proveedores (`Empresa`) y Solo Factura en Validación de Documentos
+
+- **Resumen funcional:**
+  - **Agrupación automática por Lote (`Empresa`):** Se crearon las tablas `lotes_proveedores` (modelo `LoteProveedor`) y `lote_pagos_proveedores` (modelo `LotePagoProveedor`), y se añadieron `id_lote_proveedor` y `estado_pago_proveedor` en `vehiculos`, más `id_lote_proveedor` y `ruta_factura` en `validacion_documentos`. Al ingresar un vehículo de categoría `empresa` en `VehiculoIngresoService`, `LoteProveedor::registrarVehiculoEnLote()` busca o crea el lote por `(id_proveedor, fecha_lote = created_at)` (`LOT-YYYYMMDD-P{id_proveedor}`), recalcula `monto_total`, `saldo_pendiente` y `estado` (volviendo a `parcialmente_pagado` si se añade una unidad a un lote ya pagado) sin duplicar totales entre `validacion_documentos` y `vehiculos`, y registra el movimiento en `movimientos_vehiculos`.
+  - **Validación de Documentos (`Empresa` — solo Factura):** En `ValidacionDocumentos/Show.vue` se renderiza el nuevo componente `FacturaEmpresaCard.vue` en lugar de `GestionPagosCard.vue` cuando `categoria_ingreso === 'empresa'`, mostrando el aviso informativo de gestión por lote (con enlace a `Pago a Proveedores` y resumen del lote) y el formulario para subir únicamente la **Factura** (PDF/imagen en disco privado `local`). `ValidacionDocumentosController::subirFacturaEmpresa()` almacena la factura en disco `local`, ingresa el vehículo al inventario y aprueba el expediente; `descargarFacturaEmpresa()` sirve el archivo con `X-Content-Type-Options: nosniff`; y `registrarFormaPago()` rechaza envíos para `empresa`. Las categorías `particular` y `nuevos` y el módulo de Alistamiento no se modifican.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_18_154000_create_lotes_proveedores_tables.php` (con `Schema::hasTable`/`hasColumn` e índices/FKs de nombre corto).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_18_154000_create_lotes_proveedores_tables.php` (nuevo)
+  - `app/Models/LoteProveedor.php` (nuevo), `app/Models/LotePagoProveedor.php` (nuevo), `app/Models/Vehiculo.php`, `app/Models/ValidacionDocumento.php`, `app/Models/Proveedor.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`, `app/Http/Controllers/ValidacionDocumentosController.php`, `routes/web.php`
+  - `resources/js/Components/ValidacionDocumentos/FacturaEmpresaCard.vue` (nuevo), `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/LotesProveedoresEmpresaTest.php` (nuevo)
+- **Rutas, permisos y seguridad:**
+  - `POST /validacion-documentos/{validacion}/factura` (`validacion-documentos.factura.store`) y `GET /validacion-documentos/{validacion}/factura` (`validacion-documentos.factura.ver`) bajo el middleware `auth` existente del módulo. Facturas almacenadas exclusivamente en disco privado `local`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-18 — Pago a Proveedores: Pestaña «Lotes de Vehículos (Empresa)», 4 Modalidades de Pago y Alertas de Vencimiento
+
+- **Resumen funcional:**
+  - **Listado y alertas en `PagoProveedorController@index` / `PagosProveedores/Index.vue`:** Se agregó la pestaña **`Lotes de Vehículos (Empresa)`** con contador de lotes pendientes/parciales y banner superior rojo/ámbar que alerta sobre lotes con saldo pendiente, cuotas vencidas (`< hoy`) o próximas a vencer (`<= 5 días`).
+  - **Detalle del Lote (`PagoProveedorController@showLote` / `PagosProveedores/LoteShow.vue`):** Muestra tarjetas KPI (`Total Lote`, `Pagado`, `Saldo Pendiente`), tabla de vehículos con su `costo_adquisicion` individual y estado de pago, historial de pagos/cuotas con badges (`Pagado`, `Parcialmente pagado`, `Pendiente`, `Próximo a vencer`, `Vencido`) y comprobantes privados.
+  - **4 Modalidades de Pago (`registrarPagoLote` y `saldarCuotaLote`, atómicas con `DB::transaction` y `lockForUpdate`):**
+    1. `contado_lote`: salda todo el saldo pendiente del lote con comprobante obligatorio y marca lote y vehículos como `pagado`.
+    2. `contado_vehiculo`: salda un vehículo específico del lote; deja el lote en `parcialmente_pagado` si quedan otros pendientes o en `pagado` cuando el saldo llega a `$0.00`.
+    3. `50_50`: registra el 50% inicial con comprobante y genera automáticamente la segunda cuota pendiente por el otro 50% con `fecha_vencimiento = now()->addDays(30)`.
+    4. `credito_total`: programa cuotas y fechas de vencimiento editables (con generador mensual automático) sin exigir comprobante al inicio, para saldarlas individualmente con comprobante mediante `saldarCuotaLote`.
+  - **OCR y almacenamiento privado:** Tanto el registro de pago inicial como el modal de saldar cuota reutilizan `<LectorComprobanteForm />` y almacenan todo comprobante exclusivamente en disco privado `local` (`pagos-proveedores/lotes/{id}/comprobantes`), servido bajo `auth` con `X-Content-Type-Options: nosniff` y dejando constancia en `movimientos_vehiculos`.
+- **Base de datos:** Sin nuevas migraciones (usa `lotes_proveedores` y `lote_pagos_proveedores`).
+- **Archivos creados o modificados:**
+  - `routes/web.php`, `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `resources/js/Pages/PagosProveedores/LoteShow.vue` (nuevo)
+  - `tests/Feature/LotesProveedoresEmpresaTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Escáner de Matrícula: Validación Flexible de PDFs con MIME Alternativo (`application/octet-stream` / `application/x-pdf`)
+
+- **Resumen funcional:**
+  - Se reemplazó la regla estricta `mimes:jpg,jpeg,png,webp,pdf` por `extensions:pdf,jpg,jpeg,png,webp` + `mimetypes:application/pdf,application/x-pdf,application/acrobat,applications/vnd.pdf,text/pdf,text/x-pdf,application/octet-stream,image/jpeg,image/png,image/webp` con límite `max:20480` y mensajes en español en `VehiculoIngresoController::escanearYCompararMatricula()`, `ValidacionDocumentosController::escanearMatricula()` y `VehiculoIngresoService` (`documento_matricula`).
+  - En `GeminiMatriculaOcrService::extraerDatosMatricula()`, se normaliza `mime_type` a `'application/pdf'` cuando la extensión es `.pdf` o el MIME detectado es alternativo/genérico (`application/x-pdf`, `application/octet-stream`, etc.) antes de enviarlo en `inline_data` a Gemini Vision.
+  - En `EscanerAuditoriaMatricula.vue` (usado por `Vehiculos/Ingreso.vue` y `ValidacionDocumentos/Show.vue`), se actualizó `accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*"` y se añadió validación por extensión (`/\.pdf$/i`) además de `file.type`.
+- **Base de datos:** Sin migraciones.
+- **Archivos creados o modificados:**
+  - `app/Http/Controllers/VehiculoIngresoController.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Services/VehiculoIngreso/GeminiMatriculaOcrService.php`
+  - `resources/js/Components/EscanerAuditoriaMatricula.vue`
+  - `tests/Feature/MatriculaPdfMimeAlternativoTest.php` (nuevo)
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Lotes de Proveedores y Solo Factura Extendidos a Categoría `Nuevos`
+
+- **Resumen funcional:**
+  - En `VehiculoIngresoService.php` y `ValidacionDocumentosController.php`, se extendió la agrupación automática en `lotes_proveedores` (por `id_proveedor` y `fecha_lote`) y el bloqueo de `registrarFormaPago` / subida exclusiva de **Factura** en disco privado `local` de `'empresa'` a **`['empresa', 'nuevos']`**, registrando en `movimientos_vehiculos` también para `nuevos`.
+  - En `ValidacionDocumentos/Show.vue` y `FacturaEmpresaCard.vue`, el Paso 3 muestra el aviso informativo *"El pago de vehículos categoría Empresa / Nuevos se gestiona por Lote en el módulo Pago a Proveedores."* y solicita únicamente la **Factura** para ambas categorías.
+  - En `PagoProveedorController.php`, `PagosProveedores/Index.vue` y `PagosProveedores/LoteShow.vue`, la pestaña se renombró a **`Lotes de Vehículos (Empresa / Nuevos)`** y cada vehículo en el detalle del lote muestra un badge **`Nuevo`** o **`Empresa`**, manteniendo intactas las 4 modalidades de pago, OCR y alertas de pendientes/vencidos.
+- **Base de datos:** Sin migraciones.
+- **Archivos modificados:**
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `resources/js/Components/ValidacionDocumentos/FacturaEmpresaCard.vue`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `resources/js/Pages/PagosProveedores/LoteShow.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Inventario: Anulación de Vehículo con Doble Aprobación Secuencial (`Contabilidad` → `Administrador`)
+
+- **Resumen funcional:**
+  - Se creó la tabla `solicitudes_anulacion_vehiculo` (modelo `SolicitudAnulacionVehiculo`) y se garantizó el estado **`Inactivo`** en `estado_vehiculos`.
+  - Flujo estricto en 2 aprobaciones secuenciales (en `InventarioVehiculoController`, atómico con `DB::transaction` y `lockForUpdate`):
+    1. `POST /vehiculos/{vehiculo}/solicitar-anulacion`: crea solicitud en `pendiente_contabilidad` con motivo obligatorio, registra en Kardex y notifica a `Contabilidad` (bloquea si ya hay solicitud activa o si el vehículo está `Inactivo`/`Vendido`/`Entregado`).
+    2. `POST /vehiculos/anulacion/{solicitud}/aprobar-contabilidad` (`Contabilidad`/`Administrador`): valida `estado === 'pendiente_contabilidad'`, pasa a `pendiente_admin`, registra en Kardex y notifica a `Administrador` (sin inactivar aún el vehículo).
+    3. `POST /vehiculos/anulacion/{solicitud}/aprobar-admin` (`Administrador`): exige estrictamente `estado === 'pendiente_admin'`, marca la solicitud `aprobada`, pasa el vehículo a estado **`Inactivo`** y registra en Kardex (conservando el registro en BD).
+    4. `POST /vehiculos/anulacion/{solicitud}/rechazar` (`Contabilidad`/`Administrador` según etapa): marca `rechazada` con observación opcional y mantiene el vehículo activo.
+  - `InventarioConsultaService::obtenerDatosDashboard()` excluye los vehículos con estado `Inactivo` del listado (no aparecen ni en Inventario activo ni en Vendidos) y carga `solicitud_anulacion_activa` en una sola consulta sin N+1.
+  - En `Inventario.vue` y `DetalleVehiculoModal.vue`, se agregó el botón **`Anular vehículo`** (modal con motivo obligatorio), los badges **`Anulación pendiente: Contabilidad`** / **`Anulación pendiente: Administrador`** y los botones **Aprobar / Rechazar** habilitados estrictamente según rol y etapa.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_18_173500_create_solicitudes_anulacion_vehiculo_table.php`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_18_173500_create_solicitudes_anulacion_vehiculo_table.php` (nuevo)
+  - `app/Models/SolicitudAnulacionVehiculo.php` (nuevo)
+  - `app/Services/Inventario/InventarioConsultaService.php`, `app/Http/Controllers/InventarioVehiculoController.php`, `routes/web.php`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`, `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `tests/Feature/AnulacionVehiculoDobleAprobacionTest.php` (nuevo)
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-18 — Validación de Documentos (`Empresa` y `Nuevos`): Retiro en Cabecera y Control de Llaves con Duplicado
+
+- **Resumen funcional:**
+  - Exclusivamente para las categorías **`Empresa`** y **`Nuevos`** en `ValidacionDocumentos/Show.vue`:
+    - Se reubicó el botón **`✓ Confirmar Listo para Retirar`** (o el badge `✓ Listo para Retirar` una vez confirmado) a la **cabecera superior** junto al estado del expediente, manteniendo intacta la lógica backend de `ValidacionDocumentosController::marcarListoParaRetirar`.
+    - Se reemplazó el bloque de **Control de Llaves** (antes exclusivo de `Empresa` y solo cantidad numérica) por el flujo de **2 preguntas de duplicado** de `ChecklistDocumentacionLlaves.vue` (solo llaves, sin Matrícula ni RTV), aplicable ahora tanto a **`Empresa`** como a **`Nuevos`**:
+      1. *¿Recibió el duplicado de llave?* (`Sí` → cantidad `2` editable, `estado_duplicado_llave = 'recibido'`).
+      2. Si `No`: *¿El vehículo tiene segunda llave para hacer seguimiento y pedirla en el futuro?* (`Sí` → `1` llave, `estado_duplicado_llave = 'pendiente_seguimiento'`; `No` → `1` llave, `estado_duplicado_llave = 'sin_duplicado'`).
+  - `ValidacionDocumentosController::actualizarLlaves()` persiste `cantidad_llaves_confirmadas`, `recibio_duplicado`, `tiene_segunda_llave` y `estado_duplicado_llave` en `validacion_documentos` y sincroniza esos mismos campos en `vehiculos` (si ya existe en inventario), registrando el movimiento en el Kardex (`movimientos_vehiculos` con tipo `'Recepción de Llaves'`).
+  - Verificado que `InventarioConsultaService.php` e `Inventario.vue` ya exponen y renderizan los 3 estados (`recibido`, `pendiente_seguimiento`, `sin_duplicado`) y la alerta interactiva **`⚠ Pedir duplicado`**.
+- **Base de datos:** Sin nuevas migraciones (las columnas ya existen en `validacion_documentos` y `vehiculos`).
+- **Archivos modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`show`, `actualizarLlaves`)
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-18 — Validación de Documentos: Ocultar Expedientes `empresa` para el Rol `Vendedor`
+
+- **Resumen funcional:**
+  - En `ValidacionDocumentosController`, se agregó el helper `debeOcultarEmpresaParaUsuario(?User $user)` que aplica únicamente cuando el usuario tiene rol **`Vendedor`** y no tiene roles de gestión (`Administrador`, `Administración`, `Administrativo`, `Documentacion`, `Documentación`).
+  - En `index()`, se excluyen los expedientes con `categoria_ingreso = 'empresa'` (comparación `LOWER(TRIM(...))` y conservando `NULL`) tanto del listado como de los contadores `pendientes`, `totalActivas` y `totalHistorial`.
+  - En `show()`, si un usuario solo con rol `Vendedor` intenta abrir un expediente de categoría `empresa` por URL directa, responde con `abort(403, 'No autorizado')`.
+- **Base de datos:** Sin cambios.
+- **Archivos creados o modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`index`, `show`, `debeOcultarEmpresaParaUsuario`)
+  - `tests/Feature/ValidacionDocumentosOcultarEmpresaVendedorTest.php` (nuevo)
+- **Comandos requeridos en local:** Ninguno (solo backend PHP).
+
+## 2026-12-20 — Módulo Contable Centralizado (Esqueleto Base: IVA Configurable, Retenciones y OCR de Facturas)
+
+- **Resumen funcional:**
+  - Se creó la infraestructura base del **Módulo Contable centralizado** (solo para registros nuevos desde hoy, sin backfill), preparado para IVA configurable desde BD (`15%` inicial), cálculo de retenciones (IR / IVA) con códigos SRI, lectura OCR de PDF/imagen de facturas electrónicas y futura generación de XML SRI.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_20_190000_create_modulo_contable_tables.php` (idempotente con `Schema::hasTable`):
+    - `configuracion_fiscal`: `id`, `clave` (unique), `nombre`, `valor` (`decimal(8,4)`), `activo`. Seed inicial idempotente: `iva_general = 15.0000`.
+    - `configuracion_retenciones`: `id`, `codigo_sri`, `tipo` (`IR`|`IVA`), `nombre`, `porcentaje`, `activo`. Seed inicial básico Ecuador (IR: 1%, 1.75%, 2.75%, 8%, 10%; IVA: 10%, 20%, 30%, 70%, 100%).
+    - `asientos_contables`: tabla central con `tipo_movimiento` (`egreso`|`ingreso`|`cxp`), `origen_modulo`, índice único compuesto `[referencia_tabla, referencia_id]`, `id_vehiculo` (`string(20)`, placa normalizada coincidiendo con `vehiculos.id_vehiculo`), `id_proveedor`, `user_id`, datos de factura electrónica SRI (`numero_factura`, `clave_acceso_sri`, `fecha_emision_factura`, `ruc_emisor`, `razon_social_emisor`), desglose IVA, retenciones (`retencion_ir_id`, `retencion_iva_id`, FKs `nullOnDelete`), datos de comprobante, rutas privadas (`ruta_factura`, `ruta_comprobante` en disco `local`), `estado` y `datos_ocr_json`.
+- **Archivos creados:**
+  - `database/migrations/2026_12_20_190000_create_modulo_contable_tables.php`
+  - `app/Models/ConfiguracionFiscal.php`, `app/Models/ConfiguracionRetencion.php`, `app/Models/AsientoContable.php`
+  - `app/Services/FacturaOcrService.php` (reutiliza `escanear_gemini.cjs` para leer PDF/imagen de facturas electrónicas SRI)
+  - `app/Services/ContabilidadService.php` (`obtenerIvaVigente`, `calcularTotalesYRetenciones`, `registrarDesdeModulo`)
+- **Seguridad y almacenamiento:** Los campos `ruta_factura` y `ruta_comprobante` almacenan únicamente rutas relativas en el disco privado `'local'`.
+- **Comandos requeridos en local:** `php artisan migrate --force` (ya ejecutado).
+
+## 2026-12-20 — Módulo Contable Centralizado: Controlador, Rutas, Vistas Vue y Menú Agrupado
+
+- **Resumen funcional:**
+  - Se creó la interfaz y navegación completa del **Módulo Contable** agrupando **Libro Central (Facturas y Pagos)**, **Costos por Vehículo**, **Pago a Proveedores y Lotes** y **Config. IVA y Retenciones** bajo el menú **Contabilidad** en `AuthenticatedLayout.vue` (escritorio en modo plano/agrupado y menú móvil), sin romper ni alterar las rutas existentes de Costos ni Pago a Proveedores.
+  - En `Contabilidad/Index.vue`, se incorporaron 5 tarjetas KPI (Total Facturado, Total IVA, Total Retenciones, Total Neto Pagado, Pendiente por Pagar), filtros por `origen_modulo`, `estado` y búsqueda (`numero_factura`, `placa`, `proveedor`, `ruc_emisor`, `numero_comprobante`), tabla unificada con enlaces privados a `Factura` / `Comprobante` y modal de registro con el nuevo componente reutilizable `<LectorFacturaIA />` (lectura OCR de PDF/imagen vía `POST /api/facturas/analizar-ocr` y cálculo en vivo de IVA, retenciones IR/IVA y `total_neto_a_pagar`).
+  - En `Contabilidad/Configuracion.vue`, se habilitó la edición del porcentaje de IVA vigente (`iva_general`, `15%` inicial) y el CRUD inline + activación/desactivación de `configuracion_retenciones`.
+- **Rutas, permisos y seguridad:**
+  - `POST /api/facturas/analizar-ocr` (`facturas.analizar-ocr`, bajo `auth`).
+  - Bajo `middleware(['role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])` y prefijo `/contabilidad`:
+    - `GET /contabilidad` (`contabilidad.index`), `POST /contabilidad/asientos` (`contabilidad.store`), `GET /contabilidad/asientos/{asiento}/archivo/{tipo}` (`contabilidad.archivo.ver`).
+    - `GET /contabilidad/configuracion` (`contabilidad.configuracion`), `PATCH /contabilidad/configuracion/iva` (`contabilidad.configuracion.iva.update`), `POST /contabilidad/configuracion/retenciones`, `PATCH /contabilidad/configuracion/retenciones/{retencion}`, `PATCH /contabilidad/configuracion/retenciones/{retencion}/toggle`.
+  - **Almacenamiento privado (`local`):** `archivo_factura` y `archivo_comprobante` se guardan exclusivamente en el disco `'local'` (`contabilidad/facturas` y `contabilidad/comprobantes`) y se sirven mediante `Storage::disk('local')->response(...)` con `'X-Content-Type-Options' => 'nosniff'`.
+- **Archivos creados o modificados:**
+  - `app/Http/Controllers/ContabilidadController.php` (nuevo)
+  - `routes/web.php`
+  - `resources/js/Components/Contabilidad/LectorFacturaIA.vue` (nuevo)
+  - `resources/js/Pages/Contabilidad/Index.vue` (nuevo)
+  - `resources/js/Pages/Contabilidad/Configuracion.vue` (nuevo)
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-20 — Contabilidad y Proveedores: Retenciones Predeterminadas por Proveedor y Autocompletado OCR
+
+- **Resumen funcional:**
+  - Se vincularon retenciones predeterminadas (`IR` e `IVA`) al perfil de cada proveedor para automatizar su selección y el cálculo de `valor_retencion_ir`, `valor_retencion_iva` y `total_neto_a_pagar` al leer facturas electrónicas PDF con IA.
+  - En **Proveedores** (`ProveedorController` + `Proveedores/Index.vue`), se agregó la sección **"Retenciones predeterminadas (Opcional)"** con selectores de Retención IR y Retención IVA por defecto.
+  - En `ContabilidadController::analizarFacturaOcr()` (`POST /api/facturas/analizar-ocr`), tras extraer `ruc_emisor`, busca coincidencia en `proveedores` (normalizando guiones/espacios en `ruc_cedula`/`cedula`) y devuelve `proveedor_id`, `proveedor_nombre`, `retencion_ir_id` y `retencion_iva_id`.
+  - En `<LectorFacturaIA />`, al detectar un proveedor con retenciones predeterminadas, las preselecciona automáticamente, muestra un aviso sutil y recalcula el neto a pagar en vivo (manteniendo los selectores editables). Si el proveedor no tenía retención por defecto y el usuario elige una manualmente, ofrece el checkbox opcional *"Actualizar como retención predeterminada de este proveedor"*, procesado en `ContabilidadController::store()`.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_20_193500_add_retenciones_predeterminadas_to_proveedores_table.php` (con `Schema::hasColumn`): agrega `retencion_ir_id` y `retencion_iva_id` (FKs nullable a `configuracion_retenciones.id`, `nullOnDelete`) en `proveedores`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_20_193500_add_retenciones_predeterminadas_to_proveedores_table.php` (nuevo)
+  - `app/Models/Proveedor.php`
+  - `app/Http/Controllers/ProveedorController.php`, `resources/js/Pages/Proveedores/Index.vue`
+  - `app/Http/Controllers/ContabilidadController.php`, `resources/js/Components/Contabilidad/LectorFacturaIA.vue`, `resources/js/Pages/Contabilidad/Index.vue`
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build` (ambos ya ejecutados).
+
+## 2026-12-20 — Integración Total de Módulos Financieros al Módulo Contable y Estandarización OCR
+
+- **Resumen funcional:**
+  - `ContabilidadService::registrarDesdeModulo()` ahora hereda y aplica automáticamente `retencion_ir_id` y `retencion_iva_id` del proveedor (`id_proveedor`) cuando no se especifican manualmente, utilizando el IVA vigente de `configuracion_fiscal`.
+  - Se conectaron de forma **idempotente** (`referencia_tabla` + `referencia_id`, dentro de las mismas `DB::transaction` y con archivos privados en disco `'local'`) los 5 módulos financieros hacia `asientos_contables`:
+    1. **Compras (`ComprasController`):** `saldar` y `subirDocsCredito` (`solicitudes_compra_alistamiento`).
+    2. **Costos (`CostosVehiculoController`):** `store` y `update` solo para costos `Manual` (`costos_vehiculos`), evitando duplicar compras/documentos.
+    3. **Alistamiento Etapa 2 / Servicios (`AlistamientoEtapa2Service` y `AlistamientoController`):** `saldarServicio` y `completarServicio` (`alistamiento_preparacion_servicios` / `solicitudes_compra_alistamiento`).
+    4. **Pago a Proveedores y Lotes (`PagoProveedorController` y `ValidacionDocumentosController::generarOrdenPagoNotariaAlAprobar`):** ciclo completo `pendiente` (CxP) → `pagado` / `anulado` en `ordenes_pago_proveedores` y pagos/cuotas de lotes en `lote_pagos_proveedores`.
+    5. **Validación de Documentos (`ValidacionDocumentosController`):** pagos contado/cuotas en `pagos_vehiculos` (`egreso` / `pagado`) y créditos de adquisición en `creditos` (`cxp` / `pendiente`).
+  - Se estandarizó la integración de **`<LectorFacturaIA />`** (con `campo-total` y autocompletado por RUC) y **`<LectorComprobanteForm />`** en `Compras/Index.vue`, `CostosVehiculos/Show.vue`, `Alistamiento/ServiciosExternosTab.vue` y `PagosProveedores/Index.vue`.
+- **Archivos modificados o creados:**
+  - `app/Services/ContabilidadService.php`
+  - `app/Http/Controllers/ComprasController.php`, `app/Http/Controllers/CostosVehiculoController.php`, `app/Services/Alistamiento/AlistamientoEtapa2Service.php`, `app/Http/Controllers/AlistamientoController.php`, `app/Http/Controllers/PagoProveedorController.php`, `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Components/Contabilidad/LectorFacturaIA.vue`, `resources/js/Pages/Compras/Index.vue`, `resources/js/Pages/CostosVehiculos/Show.vue`, `resources/js/Components/Alistamiento/ServiciosExternosTab.vue`, `resources/js/Pages/PagosProveedores/Index.vue`
+  - `tests/Feature/ModuloContableIntegracionTest.php` (nuevo)
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-20 — Validación de Documentos: Habilitación de Listo para Retirar con Factura y Bloqueo sin Matrícula en `empresa`
+
+- **Resumen funcional:**
+  - **Listo para Retirar con Factura (`empresa` y `nuevos`):** tanto `ValidacionDocumentosController::marcarListoParaRetirar()` (`ruta_factura`) como `pagoRegistrado` en `ValidacionDocumentos/Show.vue` (`tiene_factura` / `factura_url`) ahora aceptan la carga de **factura** además de comprobante de pago, pagos o crédito para habilitar el botón **"✓ Confirmar Listo para Retirar"**.
+  - **Matrícula obligatoria antes de decidir en `empresa`:**
+    - Backend (`ValidacionDocumentosController::decidir()`): bloquea con `ValidationException` tanto la aprobación como el rechazo si `categoria_ingreso === 'empresa'` y `ruta_documento` está vacío.
+    - Frontend (`DecisionHumanaCard.vue`): deshabilita los botones **Aprobar documento** y **Rechazar documento** cuando `esEmpresa && !validacion.documento_url` y muestra la alerta ámbar *"⚠ Sube la matrícula en el Paso 1 para habilitar la aprobación o rechazo del expediente."*
+- **Archivos modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`decidir`, `marcarListoParaRetirar`)
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `resources/js/Components/ValidacionDocumentos/DecisionHumanaCard.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-20 — Validación de Documentos (`empresa` / `nuevos`): Factura con `<LectorFacturaIA />` sincronizada a Contabilidad (`asientos_contables`)
+
+- **Resumen funcional:**
+  - En `ValidacionDocumentosController::subirFacturaEmpresa()` (dentro de `DB::transaction`), al subir o reemplazar la factura en expedientes `empresa` o `nuevos`, se registra/actualiza de forma **idempotente** (`referencia_tabla: 'validacion_documentos'`, `referencia_id: $validacion->id`) el asiento contable en `asientos_contables` como `origen_modulo: 'Validacion Documentos'`, `tipo_movimiento: 'cxp'`, `estado: 'pendiente'`, con `ruta_factura` en disco privado `'local'`, todos los campos fiscales/OCR (usando `costo_adquisicion` si no viene desglose) y las retenciones del proveedor.
+  - En `FacturaEmpresaCard.vue` (y `Show.vue` + `ValidacionDocumentosController::show()`), se reemplazó el input simple de factura por **`<LectorFacturaIA />`** con `ivaVigente`, `retencionesIr` y `retencionesIva` para extraer automáticamente N° factura, clave SRI, RUC, subtotales, IVA, total y retenciones predeterminadas del proveedor.
+- **Archivos modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (`show`, `subirFacturaEmpresa`)
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `resources/js/Components/ValidacionDocumentos/FacturaEmpresaCard.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-20 — Auditoría Vehicular: Optimización Fail-Fast y Presupuesto Global de 22 s
+
+- **Resumen funcional:**
+  - Se optimizó el escáner integral (`auditoria_completa.cjs` y `scripts/auditoria/*.cjs`) con estrategia **fail-fast**, bloqueo de recursos pesados en Puppeteer y presupuesto global de **22 segundos**, conservando intacta la estructura del JSON consolidado consumido por `VehiculoIngresoController.php` e `Ingreso.vue`.
+  - **Presupuesto global y `Promise.allSettled` (`auditoria_completa.cjs`):**
+    - Se mantienen en serie únicamente las colas por límite de sesiones/WAF: **CTE → AxisCloud**, **Fiscalía Placa → Cédula** y **SATJE → SUPA**.
+    - Cada fuente/cola corre envuelta en `conTimeout(promesa, ms, fallback)`.
+    - Presupuesto global `PRESUPUESTO_GLOBAL_MS = 22000`: al cumplirse, devuelve inmediatamente todas las fuentes completadas y marca únicamente las pendientes con `{ ok: false, timeout: true, error: 'Tiempo de espera agotado' }`, cerrando Chromium con tope de `1500 ms` y saliendo sin quedar colgado.
+  - **Carga ligera y cortes inmediatos (`scripts/auditoria/*.cjs`):**
+    - `proxy_helper.cjs`: nuevo helper `bloquearRecursosPesados(page, { bloquearCss })` usando `setRequestInterception(true)` para abortar `image`, `font`, `media` (y `stylesheet` cuando no afecta visibilidad), manteniendo `script`, `xhr` y `fetch`.
+    - Se reemplazó `networkidle2` por `domcontentloaded` (CTE) y se eliminaron reintentos/esperas fijas largas (`propietario.cjs`, `supa.cjs`, `multas.cjs`), aplicando corte inmediato ante HTTP `403`, `429` o `"Ha excedido la cantidad de sesiones permitidas"`.
+    - Timeouts escalonados: APIs directas `5500–6000 ms`, renovación de token Autority `12000 ms`, CTE/AxisCloud `goto 10000 ms` / JSP `12000 ms`, Fiscalía `goto 10000 ms` / AJAX `8000 ms`.
+- **Archivos modificados:**
+  - `auditoria_completa.cjs`
+  - `scripts/auditoria/proxy_helper.cjs`, `axis.cjs`, `cte.cjs`, `multas.cjs`, `sri.cjs`, `sri_deudas.cjs`, `propietario.cjs`, `fiscalia.cjs`, `supa.cjs`, `satje.cjs`
+- **Comandos requeridos en local:** Ninguno.
+
+## 2026-12-20 — Auditoría Vehicular: Carga Progresiva de Autority en Segundo Plano (`--sin-autority`)
+
+- **Resumen funcional:**
+  - `auditoria_completa.cjs` acepta el flag opcional `--sin-autority`: cuando se pasa, omite `consultarMultas(...)` y retorna `multas: { status: 'pending', data: [] }` para entregar de inmediato AxisCloud, Propietario, SRI, Fiscalía, AMT, ATM, CTE, SUPA, SATJE y SRI Deudas (sin el flag conserva el comportamiento completo para terminal).
+  - `consultar_multas.cjs` se optimizó con bloqueo de recursos pesados (`bloquearRecursosPesados`), timeouts cortos (`6–10 s`) y JSON limpio `{ status, data, error }`.
+  - Nuevo endpoint `POST /vehiculos/auditoria-autority` (`vehiculos.auditoria-autority`, `VehiculoIngresoController::auditoriaAutority`) que ejecuta únicamente `consultar_multas.cjs` y procesa la respuesta con `AuditoriaVehicularService::procesarMultas()` (compatible con `AUTORITY` y `SERVIPAGOS`).
+  - En `Ingreso.vue`, al recibirse la auditoría con `multas.cargando = true`, se renderizan de inmediato todas las demás tarjetas y se dispara en segundo plano `POST /vehiculos/auditoria-autority` mostrando un spinner en la tarjeta de Autority (*"Consultando multas en Autority..."*); al responder, actualiza `resultadoAuditoria.multas` y recalcula `resultadoAuditoria.total_deudas` sin recargar la página.
+- **Archivos modificados:**
+  - `auditoria_completa.cjs`, `consultar_multas.cjs`
+  - `app/Http/Controllers/VehiculoIngresoController.php`, `app/Services/VehiculoIngreso/AuditoriaVehicularService.php`, `routes/web.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+## 2026-12-20 — Ventas → Contabilidad (Ingresos) + Alerta y Carga de Factura de Venta en Inventario
+
+- **Resumen funcional:**
+  - **Mis Ventas → Contabilidad (`MisVentasController.php`):** dentro de las mismas `DB::transaction`, se conectaron a `ContabilidadService::registrarDesdeModulo(...)` de forma idempotente:
+    - Pagos de contado / cuotas (`PagoVenta` → `referencia_tabla: 'pagos_ventas'`, `origen_modulo: 'Ventas'`, `tipo_movimiento: 'ingreso'`, `estado: 'pagado'`).
+    - Abonos a crédito (`PagoCredito` → `referencia_tabla: 'pagos_credito'`, `origen_modulo: 'Ventas'`, `tipo_movimiento: 'ingreso'`, `estado: 'pagado'`).
+    - Créditos de venta (`Credito` → `referencia_tabla: 'creditos'`, `origen_modulo: 'Ventas'`, `tipo_movimiento: 'ingreso'`, `estado: 'pendiente'`, saldo financiado).
+  - **Alerta y carga de Factura de Venta en Inventario (solo `Administrativo` / `Administrador`):**
+    - `InventarioConsultaService.php`: calcula en runtime `pendiente_factura_venta` con una sola consulta en lote sobre `asientos_contables` (`origen_modulo = 'Ventas'` con `ruta_factura` poblada) para vehículos en estado `Vendido` sin nuevas tablas ni N+1.
+    - Nuevo endpoint `POST /vehiculos/{vehiculo}/subir-factura-venta` (`vehiculos.subir-factura-venta`, `InventarioVehiculoController::subirFacturaVenta`, middleware `role:Administrador|Administracion|Administración|Administrativo`): almacena la factura únicamente en disco privado `'local'` (`facturas_venta/{placa}`), actualiza/crea el asiento de `Ventas` vía `ContabilidadService::registrarDesdeModulo(...)` con los datos fiscales/OCR de `<LectorFacturaIA />` y registra el evento en el Kardex (`movimientos_vehiculos`).
+    - `Inventario.vue`: muestra el badge **`⚠ Falta Factura de Venta`** + botón **`Subir Factura`** para roles administrativos y abre un modal compacto con `<LectorFacturaIA />`.
+- **Archivos modificados:**
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Services/Inventario/InventarioConsultaService.php`, `app/Http/Controllers/InventarioVehiculoController.php`, `routes/web.php`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-21 — Módulos Internos Independientes: Alistamiento Interno y Alistamiento Externo
+
+- **Resumen funcional:**
+  - Se implementaron dos módulos operativos **100% internos** (**Alistamiento Interno** y **Alistamiento Externo**) que conviven sin alterar los servicios externos de Alistamiento (`alistamiento_preparacion_servicios`).
+  - **Etapa 1 de Alistamiento:** incorpora el checkbox **`Requiere lijado (Alistamiento Externo)`** y el **Checklist de Orden de Trabajo (Alistamiento Interno)** con selección de nivel por área (**Techo** N1 30m / N2 60m, **Asientos** N1 30m / N2 60m / N3 90m, **Piso** N1 30m / N2 60m / N3 90m, **Entradas** N1 30m / N2 60m y **Chasis** N1 30m / N2 90m), calculando automáticamente el tiempo total estimado en minutos/horas.
+  - **Exclusión mutua estricta:** un vehículo no puede estar `en_proceso` simultáneamente en ambos módulos (validado con `DB::transaction` + `lockForUpdate()`, mostrando badge **`En Alistamiento Externo`** o **`En Alistamiento Interno`** hasta que el otro módulo lo libere o complete).
+  - **Colas de prioridad estrictas en cascada:**
+    - **Alistamiento Interno:** `P1: Etapa 4` (patio definitivo asignado en Etapa 4) → `P2: Bodega 1/2` (ubicados en patios `Bodega 1` o `Bodega 2` cuando no hay P1 disponibles) → `P3: En Pintura` (en proceso activo de pintura desde Alistamiento cuando no hay P1 ni P2 disponibles). Muestra **únicamente** las actividades/niveles asignados en Etapa 1 en solo lectura, con checkbox de ejecución (`areas_ejecutar`) validado estrictamente en backend para recalcular el tiempo en la carga diaria de `480 min` (sin permitir cambiar niveles ni agregar actividades ajenas a Etapa 1).
+    - **Alistamiento Externo:** `P1: 4 etapas listas` (4 etapas de Alistamiento completadas) → `P2: Retirado por conductor` (retirados por Conductor / ya en instalaciones cuando no hay P1 disponibles), con checklist de actividades (*Lijado* opcional según Etapa 1, *Pulido*, *Lavado*, *Encerado*) y bloque de hallazgo **`¿Necesita pintura?` (`Sí`/`No`) + `Piezas a pintar`** que notifica a Alistamiento vía `NotificacionService`.
+  - **Planificación de carga diaria (`480 min = 8h`):** barra visual superior `X / 480 min (Xh / 8h)` con selector de fecha planificada y edición de `minutos_estandar` por nivel/actividad.
+- **Base de datos y seeders:**
+  - Migración `database/migrations/2026_12_21_183500_create_alistamiento_interno_externo_tables.php`:
+    - Siembra idempotente (`firstOrCreate`) de patios **`Bodega 1`** y **`Bodega 2`** en `patios`.
+    - Nueva tabla `alistamiento_interno_actividades` (`id`, `modulo`, `area`, `nivel`, `nombre`, `descripcion`, `minutos_estandar`, `es_opcional`, `activo`, `timestamps`) precargada con los 12 niveles exactos de Orden de Trabajo Interna y las 4 actividades Externas (*Lijado*, *Pulido*, *Lavado*, *Encerado*).
+    - Nueva tabla `alistamiento_interno_ordenes` (`id`, `id_vehiculo` FK `varchar(20)` → `vehiculos.id_vehiculo`, `modulo`, `estado`, `fecha_planificada`, `minutos_estimados`, `detalle_orden_trabajo` JSON, `requiere_lijado`, `requiere_pintura`, `piezas_pintura` JSON, `observaciones`, `user_id`, `completado_at`, `timestamps`).
+    - Nuevas columnas en `alistamientos_vehiculos`: `requiere_lijado_externo` (`boolean`, default `false`) y `orden_trabajo_interno` (`json`, nullable).
+  - `database/seeders/RolesAndPermissionsSeeder.php`: roles Spatie **`Alistamiento Interno`** y **`Alistamiento Externo`** (con permisos dedicados y acceso completo para `Administrador`), más `firstOrCreate` de patios `Bodega 1` y `Bodega 2`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_21_183500_create_alistamiento_interno_externo_tables.php`
+  - `database/seeders/RolesAndPermissionsSeeder.php`
+  - `app/Models/AlistamientoInternoActividad.php`
+  - `app/Models/AlistamientoInternoOrden.php`
+  - `app/Models/AlistamientoVehiculo.php`
+  - `app/Services/Alistamiento/AlistamientoEtapa1Service.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `app/Http/Controllers/AlistamientoInternoController.php`
+  - `app/Http/Controllers/AlistamientoExternoController.php`
+  - `routes/web.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `resources/js/Components/Alistamiento/Etapa1InspeccionCompras.vue`
+  - `resources/js/Pages/AlistamientoInterno/Index.vue`
+  - `resources/js/Pages/AlistamientoExterno/Index.vue`
+  - `tests/Feature/AlistamientoInternoExternoTest.php`
+- **Rutas, permisos y seguridad:**
+  - Grupo `/alistamiento-interno/*` (`alistamiento-interno.index`, `.planificar`, `.iniciar`, `.liberar`, `.completar`, `.actividades.update`) bajo `auth` + `role:Alistamiento Interno|Administrador`.
+  - Grupo `/alistamiento-externo/*` (`alistamiento-externo.index`, `.planificar`, `.iniciar`, `.liberar`, `.completar`, `.pintura`, `.actividades.update`) bajo `auth` + `role:Alistamiento Externo|Administrador`.
+  - Redirección automática en `/dashboard` hacia `alistamiento-interno.index` y `alistamiento-externo.index` para sus respectivos roles, y pestañas independientes en `AuthenticatedLayout.vue`.
+- **Comandos requeridos en local:** `php artisan migrate`, `php artisan db:seed --class=RolesAndPermissionsSeeder` y `npm run build` (ya ejecutados).
+
+
+## 2026-12-22 — Alistamiento Externo: Tiempos Exactos, "Pasar máquina" y Selector en Etapa 4
+
+- **Resumen funcional:**
+  - Se actualizaron los tiempos estándar oficiales del catálogo de **Alistamiento Externo** (`alistamiento_interno_actividades`, `modulo = 'externo'`) y se incorporó la nueva actividad **`Pasar máquina` (`30 min`)**:
+    - `Lijado` (opcional, definido en Etapa 1): **`45 min`**
+    - `Lavado`: **`30 min`**
+    - `Encerado`: **`30 min`**
+    - `Pasar máquina` (pulido sencillo): **`30 min`**
+    - `Pulido` (variable por clase/tipo de vehículo): **`180 min` (3h)** para vehículo estándar y **`240 min` (4h)** para **Camioneta**.
+  - En la **Etapa 4 de Alistamiento** (`Etapa4CierrePatio.vue`, `Alistamiento/Index.vue`, `AlistamientoController@guardar` y `finalizar`) se agregó el selector compacto **`Pulir`** (`3h` vehículo / `4h` camioneta) vs **`Solo pasar máquina`** (`30 min`), persistido en `tipo_pulido_externo`.
+  - **Alistamiento Externo** (`AlistamientoExternoController.php` y `AlistamientoExterno/Index.vue`) lee automáticamente `tipo_pulido_externo` (Etapa 4) y la clase del vehículo (`Camioneta` vs. otros) para preseleccionar `Pulido` o `Pasar máquina`, mostrar el badge exacto (`Pulido (180 min)`, `Pulido — Camioneta (240 min)` o `Pasar máquina (30 min)`) y sumar su duración exacta dentro de la capacidad diaria de **`480 min (8h)`**.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_22_194000_update_alistamiento_externo_tiempos_y_tipo_pulido.php`:
+    - Nueva columna `tipo_pulido_externo` (`string(30)`, default `'pulir'`) en `alistamientos_vehiculos` y `alistamiento_interno_ordenes`.
+    - Actualización/inserción idempotente (`updateOrCreate`) de los tiempos externos en `alistamiento_interno_actividades` (incluyendo `Pasar máquina`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_22_194000_update_alistamiento_externo_tiempos_y_tipo_pulido.php`
+  - `app/Models/AlistamientoInternoActividad.php`, `app/Models/AlistamientoVehiculo.php`, `app/Models/AlistamientoInternoOrden.php`
+  - `app/Http/Controllers/AlistamientoController.php`, `app/Http/Controllers/AlistamientoExternoController.php`
+  - `resources/js/Components/Alistamiento/Etapa4CierrePatio.vue`, `resources/js/Pages/Alistamiento/Index.vue`, `resources/js/Pages/AlistamientoExterno/Index.vue`
+  - `tests/Feature/AlistamientoInternoExternoTest.php`
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build` (ya ejecutados).
+
+
+## 2026-12-22 — Backend: Gestión de Ubicación Física y Movimientos de Vehículos
+
+- **Resumen funcional:**
+  - Se implementó el backend completo de trazabilidad física `origen → destino` de vehículos entre **Patios**, **Bodegas** y **ubicaciones dinámicas de proveedores de servicio** (ej. `"Taller ColorPro - Pintura"`), con flujo de estados (`pendiente_aprobacion` → `autorizado_en_traslado` → `completado` / `rechazado`), aprobaciones estrictas por rol y registro automático en el Kardex (`movimientos_vehiculos`).
+  - **Catálogos (`Patios y Bodegas`):** `AdminCatalogosController` soporta crear, editar y activar/desactivar registros en `patios` seleccionando `tipo` (`patio`, `bodega`, `alistamiento`).
+  - **Usuarios (`es_jefe_patio` y `user_patios`):** `UsuarioController` permite al Administrador activar el flag `es_jefe_patio` para usuarios con rol `Vendedor` y asignarles uno o más patios a cargo en la tabla pivote `user_patios`.
+  - **Flujo de aprobaciones (`UbicacionVehiculoController`):**
+    - Vehículos aún no `Disponible` requieren aprobación de **`Jefe de Alistamiento`** (`jefe_alistamiento`).
+    - Vehículos ya en estado `Disponible` requieren aprobación de un **`Vendedor` con `es_jefe_patio = true`** asignado al **patio origen** en `user_patios` (`jefe_patio`) o del `Administrador`.
+    - Solo el `responsable_traslado_id` (`Vendedor` o `Conductor`), el autorizador o el `Administrador` puede confirmar la entrega en destino (`completar`), actualizando `vehiculos.ubicacion_actual_tipo`, `ubicacion_actual_nombre` (e `id_patio` si el destino es patio/bodega) y asentando el movimiento en `movimientos_vehiculos`.
+  - **Integración con Alistamiento:** `AlistamientoEtapa2Service::guardarConfiguracionServicio` dispara automáticamente una solicitud de movimiento hacia `"{$proveedorNombre} - {$tipoServicio}"` (`ubicacion_destino_tipo = 'proveedor_servicio'`) al asignar un proveedor externo.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_22_201000_create_ubicacion_vehiculos_module_tables.php`:
+    - `patios`: nuevas columnas `tipo` (`string(30)`, default `'patio'`) y `activo` (`boolean`, default `true`).
+    - `users`: nueva columna `es_jefe_patio` (`boolean`, default `false`).
+    - Nueva tabla pivote `user_patios` (`id`, `user_id` FK → `users.id`, `patio_id` FK → `patios.id_patio`, `timestamps`, unique `[user_id, patio_id]`).
+    - Nueva tabla `ubicacion_movimientos` (`id`, `vehiculo_id` FK `varchar(20)` → `vehiculos.id_vehiculo`, origen/destino tipo/id/nombre, `solicitado_por`, `autorizado_por`, `rol_autorizador_requerido`, `responsable_traslado_id`, `estado`, `motivo`, `observaciones`, `fecha_solicitud`, `fecha_autorizacion`, `fecha_entrega`, `timestamps`).
+    - `vehiculos`: nuevas columnas `ubicacion_actual_tipo` y `ubicacion_actual_nombre`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_22_201000_create_ubicacion_vehiculos_module_tables.php`
+  - `app/Models/UbicacionMovimiento.php`, `app/Models/Patio.php`, `app/Models/User.php`, `app/Models/Vehiculo.php`
+  - `app/Http/Controllers/UbicacionVehiculoController.php`, `app/Http/Controllers/AdminCatalogosController.php`, `app/Http/Controllers/UsuarioController.php`, `app/Http/Controllers/AlistamientoController.php`
+  - `app/Services/Alistamiento/AlistamientoEtapa2Service.php`, `routes/web.php`
+  - `resources/js/Pages/Admin/Catalogos/Index.vue` (selector `Tipo` y badge en **Patios y Bodegas**), `resources/js/Pages/Usuarios/Index.vue` (checkbox **Es Jefe de Patio** y selector múltiple de patios asignados), `resources/js/Pages/Ubicaciones/Index.vue` (tabla de trayectos, pestañas de estado y modal **Solicitar Movimiento**) y `resources/js/Layouts/AuthenticatedLayout.vue` (enlace en navbar)
+  - `tests/Feature/UbicacionVehiculosBackendTest.php`
+- **Rutas y seguridad:**
+  - Grupo `/ubicaciones/*` (`ubicaciones.index`, `ubicaciones.movimientos.store`, `.autorizar`, `.rechazar`, `.completar`) bajo middleware `auth` con validación granular en controlador (`Administrador`, `Jefe de Alistamiento`, `es_jefe_patio = true` por patio origen, y `Conductor`/`Vendedor` únicamente para sus traslados asignados).
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build` (ya ejecutados).
+
+
+## 2026-12-22 — Respaldo Manual en Lector de Facturas IA (`<LectorFacturaIA />`)
+
+- **Resumen funcional:**
+  - Se incorporó un modo de respaldo manual en `<LectorFacturaIA />` y en el flujo de OCR de facturas (`POST /api/facturas/analizar-ocr`) para que ningún fallo de la IA (timeout de `25 s`, `503`, `429`, error de red o lectura vacía) bloquee la subida de la factura en **Validación de Documentos** ni en ningún otro módulo.
+  - **Frontend (`LectorFacturaIA.vue`):** conserva siempre `form.archivo_factura` y `nombreArchivo` en caso de error, muestra el aviso ámbar *"⚠ La IA no respondió o falló la lectura. Puedes continuar subiendo la factura manualmente."*, agrega opción directa **`Subir sin escanear`** y botón **`Subir sin escanear / Continuar`** (con `AbortController`) para omitir una lectura lenta, además de **`↻ Reintentar lectura IA`**.
+  - **Backend (`FacturaOcrService.php`, `ContabilidadController.php`, `ValidacionDocumentosController.php`):** `respuestaFallbackManual` retorna `success: false` y `ocr_fallido: true`, `analizarFacturaOcr` captura cualquier excepción con respuesta controlada, y `subirFacturaEmpresa` mantiene todos los campos OCR como `nullable` guardando la factura en disco privado `'local'` y registrando en `asientos_contables` con observación de revisión manual y respaldo del `costo_adquisicion`.
+- **Archivos modificados:**
+  - `resources/js/Components/Contabilidad/LectorFacturaIA.vue`
+  - `app/Services/FacturaOcrService.php`, `app/Http/Controllers/ContabilidadController.php`, `app/Http/Controllers/ValidacionDocumentosController.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-22 — Módulo Conductor: Confirmación Obligatoria de Ubicación Física al Entregar
+
+- **Resumen funcional:**
+  - Manteniendo intacto el flujo y checklist actual del módulo **Conductor**, se añadió en `ModalRecepcionConductor.vue` un `<select>` obligatorio **`"Ubicación donde dejó el vehículo"`** justo antes del botón **`Confirmar entrega a Alistamiento`**.
+  - Carga todas las ubicaciones activas de `patios` (Patios, Bodegas y Alistamiento) e incluye la ubicación dinámica de proveedor de servicio (ej. `"ProveedorX - Pintura"`) cuando el traslado tiene un movimiento activo hacia proveedor, preseleccionando automáticamente el destino asignado y permitiendo al conductor ajustarlo antes de confirmar.
+  - En backend (`ConductorController::recibirYEntregar`, `ConductorService` y `UbicacionVehiculoController::completar`), valida la ubicación confirmada, completa el movimiento activo en `ubicacion_movimientos` con el destino real confirmado, actualiza `vehiculos.ubicacion_actual_tipo`, `ubicacion_actual_nombre` (e `id_patio` cuando corresponde a patio/bodega) y asienta el evento en el Kardex (`movimientos_vehiculos`).
+- **Archivos modificados:**
+  - `resources/js/Pages/Conductor/Index.vue`, `resources/js/Components/Conductor/ModalRecepcionConductor.vue`
+  - `app/Http/Controllers/ConductorController.php`, `app/Services/Conductor/ConductorService.php`, `app/Http/Controllers/UbicacionVehiculoController.php`
+  - `tests/Feature/UbicacionVehiculosBackendTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-22 — Backend: Etapa 3 de Alistamiento y Subpestaña Servicios (Proveedor, Exclusividad y Movimiento Físico)
+
+- **Resumen funcional:**
+  - **Múltiples solicitudes con proveedor en Etapa 3:** `AlistamientoController::solicitarServicioEtapa3` (y `configurarEtapa3Servicio` / `AlistamientoEtapa3Service`) permite solicitar múltiples servicios para un mismo vehículo asignando su `proveedor_id` desde `proveedores`, dejándolos en `estado_servicio = 'solicitado'`.
+  - **Exclusividad simultánea en subpestaña Servicios (`iniciarProcesoServicio`):** antes de pasar un servicio a `'en_proceso'`, verifica con `lockForUpdate()` que el vehículo no tenga otro servicio activo en `'en_proceso'` (bloqueando con el mensaje exacto *"Este vehículo ya tiene un servicio en proceso ([Servicio] en [Proveedor]). Finalízalo antes de iniciar otro."*).
+  - **Integración con `ubicacion_movimientos`:** al iniciar el proceso exige `responsable_traslado_id` (`Vendedor` o `Conductor`), genera automáticamente la solicitud de movimiento físico `origen → "{$proveedor->nombre} - {$nombreServicio}"` (`ubicacion_destino_tipo = 'proveedor_servicio'`, autorizador `jefe_alistamiento` mientras no esté `Disponible`), vincula `ubicacion_movimiento_id` y asienta el evento en el Kardex (`movimientos_vehiculos`).
+  - **Cierre y retorno opcional (`finalizarProcesoServicio`):** marca el servicio como `'completado'` (`fecha_finalizacion`) y permite disparar el movimiento físico de regreso al patio/bodega/Alistamiento con su `Conductor` o `Vendedor` (`ubicacion_movimiento_retorno_id`).
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_22_204000_add_tracking_proceso_to_alistamiento_servicios.php`: agrega `estado_servicio`, `ubicacion_movimiento_id`, `ubicacion_movimiento_retorno_id`, `fecha_inicio_proceso` y `fecha_finalizacion` en `solicitudes_compra_alistamiento` (más `proveedor_id`, `ubicacion_movimiento_id`, `fecha_inicio_proceso` y `fecha_finalizacion` en `alistamiento_preparacion_servicios`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_22_204000_add_tracking_proceso_to_alistamiento_servicios.php`
+  - `app/Models/SolicitudCompraAlistamiento.php`, `app/Models/AlistamientoPreparacionServicio.php`
+  - `app/Http/Controllers/AlistamientoController.php`, `app/Http/Controllers/UbicacionVehiculoController.php`, `app/Services/Alistamiento/AlistamientoEtapa3Service.php`, `routes/web.php`
+  - `tests/Feature/UbicacionVehiculosBackendTest.php`
+- **Rutas nuevas:**
+  - `POST /alistamiento/{vehiculo}/etapa3/solicitar-servicio` (`alistamiento.etapa3.solicitar-servicio`)
+  - `POST /alistamiento/servicios/{solicitud}/iniciar-proceso` (`alistamiento.servicios.iniciar-proceso`)
+  - `POST /alistamiento/servicios/{solicitud}/finalizar-proceso` (`alistamiento.servicios.finalizar-proceso`)
+- **Comandos requeridos en local:** `php artisan migrate` (ya ejecutado).
+
+
+## 2026-12-22 — Frontend: Etapa 3 de Alistamiento y Subpestaña Servicios (Proveedor, Exclusión Visual y Traslados)
+
+- **Resumen funcional:**
+  - **Etapa 3 (`Etapa3AcabadoCombustible.vue`):** se incorporó el formulario compacto **Solicitar Servicio Externo con Proveedor** junto al selector de servicio, con `<select>` de **Proveedor** (`proveedoresGenerales`) y detalle opcional, enviando múltiples solicitudes en estado `Solicitado` hacia la subpestaña **Servicios** (`POST alistamiento.etapa3.solicitar-servicio`).
+  - **Subpestaña Servicios (`ServiciosExternosTab.vue`):**
+    - Muestra por cada servicio el **Proveedor asignado**, badges de estado (`Solicitado`, `En proceso`, `Completado`) y la barra de **Estado del traslado** (`ubicacion_movimiento_id`) con acceso directo a `/ubicaciones` (`ubicaciones.index`).
+    - Para servicios en `Solicitado`: agrega el botón **`▶ Iniciar / Marcar en proceso`** con modal compacto para confirmar **Proveedor** (editable), ubicación destino dinámica en solo lectura (`"Proveedor - Servicio"`) y selector obligatorio de **`Responsable del traslado`** (`Conductor` o `Vendedor`).
+    - **Bloqueo visual de exclusión mutua:** cuando una placa ya tiene otro servicio en `En proceso`, se deshabilita **`▶ Iniciar / Marcar en proceso`** en los demás servicios `Solicitado` del mismo vehículo y se muestra el aviso/tooltip *"Vehículo actualmente en servicio: [Nombre] — [Proveedor]"*.
+    - Para servicios en `En proceso`: agrega el botón **`✅ Finalizar servicio`** con modal para cerrar como `Completado` y generar opcionalmente el traslado físico de retorno a Patio/Bodega/Alistamiento con su `Conductor` o `Vendedor`.
+- **Archivos modificados:**
+  - `app/Http/Controllers/AlistamientoController.php` (`obtenerDatosServiciosExternos`: `responsablesTraslado` y `ubicacion_movimiento_destino`)
+  - `resources/js/Pages/Alistamiento/Index.vue`
+  - `resources/js/Components/Alistamiento/Etapa3AcabadoCombustible.vue`
+  - `resources/js/Components/Alistamiento/ServiciosExternosTab.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-23 — Alertas de Saldos Particulares (Crédito / Cuotas) en Pago a Proveedores y Badge de Documentos en Navbar
+
+- **Resumen funcional:**
+  - **Badge en navbar para Documentos (`HandleInertiaRequests.php` + `AuthenticatedLayout.vue`):** se expone `documentos_pendientes_count` mediante una consulta `count()` sobre `validacion_documentos` (`estado_revision` en `['pendiente', 'pendiente_comprobante']`, excluyendo `empresa` para el rol exclusivo `Vendedor`) y se muestra el contador circular en escritorio y móvil solo cuando es `> 0`.
+  - **Saldos Particulares en Pago a Proveedores (`PagoProveedorController.php` + `PagosProveedores/Index.vue`):** sin alterar las órdenes de pago a notarías ni los lotes, `index()` calcula y retorna `deudas_particulares_pendientes`, `total_deudas_particulares` y `monto_total_deudas_particulares` para expedientes de ingreso `particular` con `forma_pago` en `['cuotas', 'credito']` y saldo pendiente `> 0`. En la vista se añadió el banner de alerta superior y la pestaña **Saldos Particulares (Crédito / Cuotas)** con filtros, próximo vencimiento y acceso directo **`Ir a saldar →`** hacia `ValidacionDocumentos/Show`.
+- **Archivos modificados:**
+  - `app/Http/Middleware/HandleInertiaRequests.php`
+  - `resources/js/Layouts/AuthenticatedLayout.vue`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-23 — Paso 4 Particular en Documentos: Reemplazo de «Contrato firmado» por Control de Firmas y Posesión Física del Contrato
+
+- **Resumen funcional:**
+  - Se eliminó el checkbox `"Contrato firmado"` (`contrato_firmado`) de `CustodiaDocumentoVehiculo::ITEMS_DOCS_FISICOS_ADMIN`, del endpoint `ValidacionDocumentosController::enviarDocsFisicosAdmin` y del formulario del **Paso 4** en `ValidacionDocumentos/Show.vue`, manteniendo los 3 documentos físicos (*Acta de entrega*, *UAFE* y *Constancia firmada*) sincronizados con **Inventario** (`CustodiaDocumentosService` e `InventarioConsultaService`).
+  - Se integró directamente dentro del **Paso 4** (exclusivo de categoría `particular`) el bloque existente de **Control de Firmas y Posesión Física del Contrato** (`ControlFirmasContratoCard`), ocultándolo del Grupo B y del menú lateral únicamente para `particular` para evitar duplicaciones (mientras permanece en Grupo B para `empresa` y `nuevos`).
+  - En **Inventario**, `InventarioConsultaService` continúa leyendo los 3 ítems de custodia desde `ITEMS_DOCS_FISICOS_ADMIN` (sin falsos pendientes por el antiguo ítem) y los estados de firmas/posesión (`generacion_actas`, `firma_proveedor`, `firma_nosotros`, `contrato_en_oficina`) desde `validacion_documentos`.
+- **Archivos modificados:**
+  - `app/Models/CustodiaDocumentoVehiculo.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).

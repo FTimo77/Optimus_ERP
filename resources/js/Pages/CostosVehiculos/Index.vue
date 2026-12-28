@@ -73,14 +73,14 @@ const claseUtilidad = (v) => {
 </script>
 
 <template>
-    <Head title="Pagos y Costos por Vehículo" />
+    <Head title="Costos por Vehículo" />
 
     <AuthenticatedLayout>
         <template #header>
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 class="text-xl font-extrabold leading-tight text-gray-900">
-                        💰 Pagos y Costos por Vehículo
+                        💰 Costos por Vehículo
                     </h2>
                     <p class="mt-0.5 text-xs text-gray-500">
                         Consolidado auditable de adquisición + gastos de alistamiento, compras y trámites vs. precio de venta real.

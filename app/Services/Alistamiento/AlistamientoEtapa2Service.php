@@ -2,6 +2,7 @@
 
 namespace App\Services\Alistamiento;
 
+use App\Http\Controllers\UbicacionVehiculoController;
 use App\Models\AlistamientoPreparacionServicio;
 use App\Models\AlistamientoVehiculo;
 use App\Models\Movimientos_vehiculo;
@@ -12,6 +13,7 @@ use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_movimiento;
 use App\Models\User;
 use App\Models\Vehiculo;
+use App\Services\ContabilidadService;
 use App\Services\Costos\CostoVehiculoService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -243,6 +245,20 @@ class AlistamientoEtapa2Service
                     ),
                     'fecha_movimiento' => now(),
                 ]);
+            } elseif (trim((string) $proveedorNombre) !== '') {
+                $etiqueta = AlistamientoPreparacionServicio::TIPOS[$tipo] ?? ucfirst($tipo);
+                $responsableTrasladoId = isset($validated['responsable_traslado_id']) && is_numeric($validated['responsable_traslado_id'])
+                    ? (int) $validated['responsable_traslado_id']
+                    : null;
+
+                UbicacionVehiculoController::registrarSolicitudDesdeServicioProveedor(
+                    $usuario,
+                    $vehiculo,
+                    (string) $proveedorNombre,
+                    $etiqueta,
+                    $responsableTrasladoId,
+                    $servicio->descripcion_trabajo,
+                );
             }
 
             return $servicio;
@@ -425,6 +441,7 @@ class AlistamientoEtapa2Service
 
         try {
             return DB::transaction(function () use (
+                $request,
                 $usuario,
                 $vehiculo,
                 $validated,
@@ -553,6 +570,37 @@ class AlistamientoEtapa2Service
                         'observaciones' => $conceptoCosto,
                     ]);
                 }
+
+                // 2B. Registrar en Módulo Contable centralizado (idempotente)
+                app(ContabilidadService::class)->registrarDesdeModulo([
+                    'tipo_movimiento' => 'egreso',
+                    'origen_modulo' => 'Alistamiento - Etapa 2',
+                    'referencia_tabla' => 'alistamiento_preparacion_servicios',
+                    'referencia_id' => $servicio->id,
+                    'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                    'id_proveedor' => $request->filled('proveedor_id') ? (int) $request->input('proveedor_id') : null,
+                    'user_id' => $usuario->id,
+                    'numero_factura' => $numeroFactura,
+                    'clave_acceso_sri' => $request->input('clave_acceso_sri') ?: null,
+                    'fecha_emision_factura' => $request->input('fecha_emision_factura') ?: $fechaComp,
+                    'ruc_emisor' => $request->input('ruc_emisor') ?: null,
+                    'razon_social_emisor' => $request->input('razon_social_emisor') ?: $proveedorNombre,
+                    'subtotal_0' => $request->filled('subtotal_0') ? (float) $request->input('subtotal_0') : null,
+                    'subtotal_iva' => $request->filled('subtotal_iva') ? (float) $request->input('subtotal_iva') : null,
+                    'porcentaje_iva' => $request->filled('porcentaje_iva') ? (float) $request->input('porcentaje_iva') : null,
+                    'valor_iva' => $request->filled('valor_iva') ? (float) $request->input('valor_iva') : null,
+                    'total_factura' => $montoFinal,
+                    'retencion_ir_id' => $request->filled('retencion_ir_id') ? (int) $request->input('retencion_ir_id') : null,
+                    'retencion_iva_id' => $request->filled('retencion_iva_id') ? (int) $request->input('retencion_iva_id') : null,
+                    'numero_comprobante' => $numeroComprobante,
+                    'fecha_hora_comprobante' => $fechaComp,
+                    'nombre_pagador' => $nombrePagador,
+                    'beneficiario' => $proveedorNombre,
+                    'ruta_factura' => $rutaFactura,
+                    'ruta_comprobante' => $rutaComprobante,
+                    'estado' => 'pagado',
+                    'datos_ocr_json' => $datosOcr,
+                ]);
 
                 // 3. Registrar movimiento auditable en el Kardex
                 $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Alistamiento Etapa 2 — Servicio Saldado']);

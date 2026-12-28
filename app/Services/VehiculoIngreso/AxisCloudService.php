@@ -7,7 +7,9 @@ use App\Models\Color_vehiculo;
 use App\Models\Marca_vehiculo;
 use App\Models\Pais;
 use App\Models\Servicio;
+use App\Models\Tipo_combustible;
 use App\Models\TipoVehiculo;
+use App\Models\Transmision;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
@@ -99,10 +101,17 @@ class AxisCloudService
         $fechaRevisionHastaRaw = $extraerValor($revisionInfo, 'Última Revisión Hasta');
         $fechaCaducidadRevision = self::normalizarFechaMysql($fechaRevisionHastaRaw);
 
-        $cilindraje = $extraerValor($otrasInfo, 'Cilindraje');
-        if (! $cilindraje && preg_match('/\b(\d\.\d)\b/', $nombreModelo, $coincidencias)) {
-            $cilindraje = (string) ((float) $coincidencias[1] * 1000);
-        }
+        $cilindrajeOficial = $extraerValor($otrasInfo, 'Cilindraje') ?: $extraerValor($modeloInfo, 'Cilindraje');
+        $combustibleOficial = $extraerValor($otrasInfo, 'Combustible') ?: $extraerValor($modeloInfo, 'Combustible');
+        $transmisionOficial = $extraerValor($otrasInfo, 'Transmisi') ?: $extraerValor($modeloInfo, 'Transmisi');
+
+        $especificaciones = AxisModeloParser::extraerEspecificaciones(
+            $nombreModelo,
+            $cilindrajeOficial,
+            $combustibleOficial,
+            $transmisionOficial,
+        );
+        $cilindraje = $especificaciones['cilindraje'];
 
         $marca = $nombreMarca ? Marca_vehiculo::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombreMarca, 'UTF-8'))]) : null;
         $pais = $nombrePais ? Pais::firstOrCreate(['nombre' => ucwords(mb_strtolower($nombrePais, 'UTF-8'))]) : null;
@@ -134,6 +143,10 @@ class AxisCloudService
                 'modelo' => $nombreModelo,
                 'anio' => is_numeric($anio) ? (int) $anio : (int) date('Y'),
                 'cilindraje' => $cilindraje,
+                'combustible' => $especificaciones['combustible'],
+                'id_tipo_combustible' => $especificaciones['id_tipo_combustible'],
+                'transmision' => $especificaciones['transmision'],
+                'id_transmision' => $especificaciones['id_transmision'],
                 'servicio' => $servicio,
                 'tipo_vehiculo' => $tipoVehiculo,
                 'fecha_caducidad_revision' => $fechaCaducidadRevision,
@@ -149,6 +162,8 @@ class AxisCloudService
                 'clases' => Clase_Vehiculo::query()->orderBy('nombre')->get(),
                 'tipos_vehiculo' => TipoVehiculo::query()->orderBy('nombre')->get(['id_tipo_vehiculo', 'nombre']),
                 'servicios' => Servicio::query()->orderBy('nombre')->get(['id_servicio', 'nombre']),
+                'combustibles' => Tipo_combustible::query()->orderBy('nombre')->get(['id_tipo_combustible', 'nombre']),
+                'transmisiones' => Transmision::query()->orderBy('nombre')->get(['id_transmision', 'nombre']),
             ],
         ]);
     }

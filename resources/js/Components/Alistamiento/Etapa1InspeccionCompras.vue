@@ -1,4 +1,5 @@
 <script setup>
+import BloquesRepuestosAccesorios from '@/Components/Alistamiento/BloquesRepuestosAccesorios.vue';
 import { useForm } from '@inertiajs/vue3';
 import axios from 'axios';
 import { computed, reactive, ref, watch } from 'vue';
@@ -37,7 +38,110 @@ const props = defineProps({
         type: Object,
         default: () => ({ tapiceria: [], volantes: [], placas: [], plasticos: [] }),
     },
+    catalogoOrdenTrabajoInterno: {
+        type: Array,
+        default: () => [],
+    },
 });
+
+const CATALOGO_ORDEN_TRABAJO_RESPALDO = [
+    {
+        area: 'Techo',
+        etiqueta: 'Techo (cielo del vehículo)',
+        niveles: [
+            {
+                nivel: 1,
+                minutos_estandar: 30,
+                descripcion: 'Tapizado casi o nada sucio sin manchas que no toque desarmar o negros.',
+            },
+            {
+                nivel: 2,
+                minutos_estandar: 60,
+                descripcion: 'Tapizados sucios, manchados o de colores claros y que toque desarmar.',
+            },
+        ],
+    },
+    {
+        area: 'Asientos',
+        etiqueta: 'Asientos',
+        niveles: [
+            {
+                nivel: 1,
+                minutos_estandar: 30,
+                descripcion: 'Tapizado casi o nada sucio sin manchas o que tengan forros o sean de cuero.',
+            },
+            {
+                nivel: 2,
+                minutos_estandar: 60,
+                descripcion: 'Tapizados sucios, manchados o de colores claros que toquen fregar.',
+            },
+            {
+                nivel: 3,
+                minutos_estandar: 90,
+                descripcion: 'Tapizado percudido que toque desarmar.',
+            },
+        ],
+    },
+    {
+        area: 'Piso',
+        etiqueta: 'Piso',
+        niveles: [
+            {
+                nivel: 1,
+                minutos_estandar: 30,
+                descripcion: 'Tapizado casi o nada sucio sin manchas.',
+            },
+            {
+                nivel: 2,
+                minutos_estandar: 60,
+                descripcion: 'Tapizados sucios manchados que toquen fregar.',
+            },
+            {
+                nivel: 3,
+                minutos_estandar: 90,
+                descripcion: 'Que esté manchado y lleno de grasa y toque desarmar.',
+            },
+        ],
+    },
+    {
+        area: 'Entradas',
+        etiqueta: 'Entradas',
+        niveles: [
+            {
+                nivel: 1,
+                minutos_estandar: 30,
+                descripcion: 'Carros de casa y que no estén sucios (entre las puertas, compuerta y motor), vehículo que venga previamente de lavadora.',
+            },
+            {
+                nivel: 2,
+                minutos_estandar: 60,
+                descripcion: 'Carros muy sucios (entre las puertas, compuerta y motor), vehículo que venga previamente de lavadora.',
+            },
+        ],
+    },
+    {
+        area: 'Chasis',
+        etiqueta: 'Chasis',
+        niveles: [
+            {
+                nivel: 1,
+                minutos_estandar: 30,
+                descripcion: 'Vehículo que toque pintar la mesa protector del cárter y hojas que no se necesite lijar.',
+            },
+            {
+                nivel: 2,
+                minutos_estandar: 90,
+                descripcion: 'Vehículo que toque pintar la mesa protector, tambores, cárter y hojas que necesite lijar.',
+            },
+        ],
+    },
+];
+
+const areasOrdenTrabajoInterno = computed(() =>
+    props.catalogoOrdenTrabajoInterno && props.catalogoOrdenTrabajoInterno.length > 0
+        ? props.catalogoOrdenTrabajoInterno
+        : CATALOGO_ORDEN_TRABAJO_RESPALDO,
+);
 
 const emit = defineEmits(['ir-etapa2']);
 
@@ -60,11 +164,23 @@ watch(
 
 // Control de acordeones compactos
 const bloquesAbiertos = reactive({
+    ordenInterna: true,
     a: true,
     b: false,
     c: true,
     d: false,
 });
+
+const clonarNivelesOrdenInterna = (ordenSrc) => {
+    const nivelesOrig = ordenSrc?.niveles ?? ordenSrc ?? {};
+    return {
+        Techo: nivelesOrig.Techo ? Number(nivelesOrig.Techo) : null,
+        Asientos: nivelesOrig.Asientos ? Number(nivelesOrig.Asientos) : null,
+        Piso: nivelesOrig.Piso ? Number(nivelesOrig.Piso) : null,
+        Entradas: nivelesOrig.Entradas ? Number(nivelesOrig.Entradas) : null,
+        Chasis: nivelesOrig.Chasis ? Number(nivelesOrig.Chasis) : null,
+    };
+};
 
 const clonarInspeccion = (origen) => {
     const src = origen ?? {};
@@ -100,6 +216,14 @@ const clonarInspeccion = (origen) => {
         requiere_tapacubos: Boolean(src.requiere_tapacubos),
         tapacubos_cantidad: Number(src.tapacubos_cantidad || 1),
         tapacubos_observacion: src.tapacubos_observacion ?? '',
+        requiere_lijado_externo: Boolean(
+            src.requiere_lijado_externo ?? props.vehiculo?.requiere_lijado_externo ?? false,
+        ),
+        orden_trabajo_interno: {
+            niveles: clonarNivelesOrdenInterna(
+                src.orden_trabajo_interno ?? props.vehiculo?.orden_trabajo_interno,
+            ),
+        },
         repuestos: Array.isArray(src.repuestos)
             ? src.repuestos.map((r) => ({ ...r }))
             : [],
@@ -278,6 +402,54 @@ const conteoBloqueB = computed(() => {
 
 const conteoBloqueC = computed(() => etapa1Form.inspeccion.repuestos.length);
 const conteoBloqueD = computed(() => etapa1Form.inspeccion.accesorios.length);
+
+const seleccionarNivelOrdenInterna = (area, nivel) => {
+    const actual = etapa1Form.inspeccion.orden_trabajo_interno?.niveles?.[area] ?? null;
+    if (!etapa1Form.inspeccion.orden_trabajo_interno) {
+        etapa1Form.inspeccion.orden_trabajo_interno = { niveles: {} };
+    }
+    etapa1Form.inspeccion.orden_trabajo_interno.niveles[area] = actual === nivel ? null : nivel;
+};
+
+const resumenOrdenTrabajoInterno = computed(() => {
+    const nivelesSel = etapa1Form.inspeccion.orden_trabajo_interno?.niveles ?? {};
+    let totalMinutos = 0;
+    const seleccionadas = [];
+
+    for (const grupo of areasOrdenTrabajoInterno.value) {
+        const niv = Number(nivelesSel[grupo.area] || 0);
+        if (!niv) continue;
+        const meta = (grupo.niveles || []).find((n) => Number(n.nivel) === niv);
+        if (!meta) continue;
+        const mins = Number(meta.minutos_estandar || 0);
+        totalMinutos += mins;
+        seleccionadas.push({
+            area: grupo.area,
+            etiqueta: grupo.etiqueta,
+            nivel: niv,
+            minutos: mins,
+            descripcion: meta.descripcion,
+        });
+    }
+
+    const horasDecimal = (totalMinutos / 60).toFixed(1).replace(/\.0$/, '');
+    const h = Math.floor(totalMinutos / 60);
+    const m = totalMinutos % 60;
+    const textoHoras = totalMinutos === 0
+        ? '0h'
+        : m === 0
+          ? `${h}h`
+          : h > 0
+            ? `${h}h ${m}m (${horasDecimal}h)`
+            : `${m} min (${horasDecimal}h)`;
+
+    return {
+        items: seleccionadas,
+        totalMinutos,
+        horasDecimal,
+        textoHoras,
+    };
+});
 
 const formatoMoneda = (valor) =>
     `$${Number(valor || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -584,15 +756,26 @@ const faltaEstadoLlanta = computed(() =>
     ),
 );
 
-const guardarEtapa1 = () => {
+const guardarEtapa1 = (avanzarEtapa2 = false) => {
     if (!props.vehiculo?.id_vehiculo || etapa1Form.processing || faltaEstadoLlanta.value) {
         return;
     }
 
     etapa1Form.post(route('alistamiento.etapa1.guardar', props.vehiculo.id_vehiculo), {
         preserveScroll: true,
+        onSuccess: () => {
+            if (avanzarEtapa2) {
+                emit('ir-etapa2');
+            }
+        },
     });
 };
+
+defineExpose({
+    guardarYContinuar: () => guardarEtapa1(true),
+    guardando: computed(() => etapa1Form.processing),
+    deshabilitado: faltaEstadoLlanta,
+});
 </script>
 
 <template>
@@ -607,6 +790,172 @@ const guardarEtapa1 = () => {
                 <ul class="mt-1 list-inside list-disc">
                     <li v-for="(err, k) in etapa1Form.errors" :key="k">{{ err }}</li>
                 </ul>
+            </div>
+
+            <!-- BLOQUE 0: ORDEN DE TRABAJO INTERNA Y LIJADO EXTERNO (MÓDULOS INTERNOS) -->
+            <div class="overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-xs">
+                <button
+                    type="button"
+                    class="flex w-full items-center justify-between bg-gray-900 px-4 py-2.5 text-left transition hover:bg-gray-800"
+                    @click="bloquesAbiertos.ordenInterna = !bloquesAbiertos.ordenInterna"
+                >
+                    <span class="text-xs font-extrabold uppercase tracking-wide text-yellow-400">
+                        🧽 Orden de Trabajo (Alistamiento Interno) y Lijado Externo
+                    </span>
+                    <div class="flex items-center gap-2">
+                        <span
+                            v-if="etapa1Form.inspeccion.requiere_lijado_externo"
+                            class="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-300"
+                        >
+                            ✨ Con lijado externo
+                        </span>
+                        <span
+                            class="rounded-full px-2.5 py-0.5 text-[10px] font-extrabold"
+                            :class="
+                                resumenOrdenTrabajoInterno.totalMinutos > 0
+                                    ? 'bg-yellow-400 text-gray-950'
+                                    : 'bg-gray-700 text-gray-200'
+                            "
+                        >
+                            ⏱ {{ resumenOrdenTrabajoInterno.totalMinutos }} min ({{ resumenOrdenTrabajoInterno.horasDecimal }}h)
+                        </span>
+                        <span class="text-xs text-gray-300">{{ bloquesAbiertos.ordenInterna ? '▲' : '▼' }}</span>
+                    </div>
+                </button>
+
+                <div v-show="bloquesAbiertos.ordenInterna" class="space-y-3 border-t border-gray-100 p-3.5 text-xs">
+                    <!-- Checkbox Lijado Opcional para Alistamiento Externo -->
+                    <div
+                        class="rounded-lg border p-3 transition"
+                        :class="
+                            etapa1Form.inspeccion.requiere_lijado_externo
+                                ? 'border-amber-400 bg-amber-50/70'
+                                : 'border-gray-200 bg-gray-50/60'
+                        "
+                    >
+                        <label class="flex cursor-pointer items-start justify-between gap-3">
+                            <div class="flex items-start gap-2.5">
+                                <input
+                                    v-model="etapa1Form.inspeccion.requiere_lijado_externo"
+                                    type="checkbox"
+                                    class="mt-0.5 h-4 w-4 rounded border-gray-300 text-amber-600 focus:ring-amber-500"
+                                />
+                                <div>
+                                    <span class="font-extrabold text-gray-900">
+                                        Requiere lijado (Alistamiento Externo)
+                                    </span>
+                                    <p class="mt-0.5 text-[11px] text-gray-600">
+                                        Activa el lijado opcional en la orden del módulo interno de <strong>Alistamiento Externo</strong> (previo a pulido, lavado y encerado).
+                                    </p>
+                                </div>
+                            </div>
+                            <span
+                                class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                :class="
+                                    etapa1Form.inspeccion.requiere_lijado_externo
+                                        ? 'bg-amber-200 text-amber-950'
+                                        : 'bg-gray-200 text-gray-700'
+                                "
+                            >
+                                {{ etapa1Form.inspeccion.requiere_lijado_externo ? 'Sí requiere lijado' : 'Opcional (No)' }}
+                            </span>
+                        </label>
+                    </div>
+
+                    <!-- Cabecera y totalizador de Orden de Trabajo Interna -->
+                    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-indigo-50/70 px-3 py-2">
+                        <div>
+                            <p class="font-extrabold text-indigo-950">
+                                Checklist de Orden de Trabajo — Alistamiento Interno
+                            </p>
+                            <p class="text-[11px] text-indigo-800/80">
+                                Selecciona el nivel requerido por área; el vehículo heredará automáticamente esta orden y sus minutos en Alistamiento Interno.
+                            </p>
+                        </div>
+                        <div class="rounded-lg bg-gray-900 px-3 py-1.5 text-right">
+                            <span class="block text-[9px] font-bold uppercase tracking-wider text-gray-400">
+                                Tiempo total estimado
+                            </span>
+                            <span class="text-xs font-extrabold text-yellow-400">
+                                {{ resumenOrdenTrabajoInterno.totalMinutos }} min · {{ resumenOrdenTrabajoInterno.textoHoras }}
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Las 5 áreas con sus niveles y descripciones cortas -->
+                    <div class="space-y-2.5">
+                        <div
+                            v-for="grupo in areasOrdenTrabajoInterno"
+                            :key="grupo.area"
+                            class="rounded-lg border border-gray-200 bg-white p-2.5"
+                        >
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-extrabold text-gray-900">
+                                    {{ grupo.etiqueta }}
+                                </span>
+                                <button
+                                    v-if="etapa1Form.inspeccion.orden_trabajo_interno?.niveles?.[grupo.area]"
+                                    type="button"
+                                    class="text-[10px] font-bold text-gray-500 underline hover:text-red-600"
+                                    @click="seleccionarNivelOrdenInterna(grupo.area, etapa1Form.inspeccion.orden_trabajo_interno.niveles[grupo.area])"
+                                >
+                                    Limpiar selección
+                                </button>
+                            </div>
+
+                            <div
+                                class="mt-2 grid grid-cols-1 gap-2"
+                                :class="(grupo.niveles?.length || 0) >= 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'"
+                            >
+                                <button
+                                    v-for="niv in grupo.niveles"
+                                    :key="`${grupo.area}-n${niv.nivel}`"
+                                    type="button"
+                                    class="flex flex-col justify-between rounded-lg border p-2.5 text-left transition"
+                                    :class="
+                                        Number(etapa1Form.inspeccion.orden_trabajo_interno?.niveles?.[grupo.area]) === Number(niv.nivel)
+                                            ? 'border-gray-900 bg-gray-900 text-white ring-2 ring-yellow-400/70'
+                                            : 'border-gray-200 bg-gray-50/70 text-gray-800 hover:border-gray-400 hover:bg-white'
+                                    "
+                                    @click="seleccionarNivelOrdenInterna(grupo.area, Number(niv.nivel))"
+                                >
+                                    <div class="flex w-full items-center justify-between gap-1.5">
+                                        <span
+                                            class="text-xs font-extrabold"
+                                            :class="
+                                                Number(etapa1Form.inspeccion.orden_trabajo_interno?.niveles?.[grupo.area]) === Number(niv.nivel)
+                                                    ? 'text-yellow-400'
+                                                    : 'text-gray-900'
+                                            "
+                                        >
+                                            Nivel {{ niv.nivel }}
+                                        </span>
+                                        <span
+                                            class="rounded-full px-2 py-0.5 text-[10px] font-extrabold"
+                                            :class="
+                                                Number(etapa1Form.inspeccion.orden_trabajo_interno?.niveles?.[grupo.area]) === Number(niv.nivel)
+                                                    ? 'bg-yellow-400 text-gray-950'
+                                                    : 'bg-indigo-100 text-indigo-900'
+                                            "
+                                        >
+                                            {{ niv.minutos_estandar }} min
+                                        </span>
+                                    </div>
+                                    <p
+                                        class="mt-1.5 text-[11px] leading-snug"
+                                        :class="
+                                            Number(etapa1Form.inspeccion.orden_trabajo_interno?.niveles?.[grupo.area]) === Number(niv.nivel)
+                                                ? 'text-gray-200'
+                                                : 'text-gray-600'
+                                        "
+                                    >
+                                        {{ niv.descripcion }}
+                                    </p>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- BLOQUE A: FLUIDOS Y ESTADO DE PLACA -->
@@ -1008,236 +1357,15 @@ const guardarEtapa1 = () => {
                 </div>
             </div>
 
-            <!-- BLOQUE C: CATÁLOGO DINÁMICO DE REPUESTOS -->
-            <div class=" rounded-xl border border-gray-200 bg-white shadow-xs">
-                <button
-                    type="button"
-                    class="flex w-full items-center justify-between rounded-t-xl bg-gray-50 px-4 py-2.5 text-left transition hover:bg-gray-100"
-                    @click="bloquesAbiertos.c = !bloquesAbiertos.c"
-                >
-                    <span class="text-xs font-extrabold uppercase tracking-wide text-gray-800">
-                        🔩 Bloque C — Catálogo Dinámico de Repuestos
-                    </span>
-                    <div class="flex items-center gap-2">
-                        <span
-                            class="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                            :class="conteoBloqueC > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'"
-                        >
-                            {{ conteoBloqueC > 0 ? `${conteoBloqueC} repuesto(s)` : '0 novedades' }}
-                        </span>
-                        <span class="text-xs text-gray-400">{{ bloquesAbiertos.c ? '▲' : '▼' }}</span>
-                    </div>
-                </button>
-
-                <div v-show="bloquesAbiertos.c" class="space-y-3 border-t border-gray-100 p-3.5 text-xs">
-                    <!-- Buscador con autocompletado y creación en BD -->
-                    <div class="relative">
-                        <input
-                            v-model="busquedaRepuesto"
-                            type="text"
-                            placeholder="＋ Buscar repuesto (ej. Faros, Guardachoque, Llantas...) o escribir uno nuevo..."
-                            class="w-full rounded-lg border-gray-300 text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
-                            @focus="menuRepuestoAbierto = true"
-                            @keydown.esc="menuRepuestoAbierto = false"
-                        />
-
-                        <div
-                            v-if="menuRepuestoAbierto && (repuestosFiltrados.length > 0 || !existeExactoRepuesto)"
-                            class="absolute z-30 mt-1 max-h-52 w-full divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
-                        >
-                            <button
-                                v-for="item in repuestosFiltrados"
-                                :key="item.id"
-                                type="button"
-                                class="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-yellow-50"
-                                @click="agregarRepuestoDeCatalogo(item)"
-                            >
-                                <span class="font-semibold text-gray-800">{{ item.nombre }}</span>
-                                <span class="text-[10px] font-bold text-indigo-700">+ Agregar</span>
-                            </button>
-
-                            <button
-                                v-if="!existeExactoRepuesto && busquedaRepuesto.trim()"
-                                type="button"
-                                :disabled="creandoRepuesto"
-                                class="flex w-full items-center justify-between bg-indigo-50 px-3 py-2 text-left text-xs font-bold text-indigo-900 hover:bg-indigo-100"
-                                @click="crearYAgregarRepuesto"
-                            >
-                                <span>＋ Crear «{{ busquedaRepuesto.trim() }}» en catálogo de BD y agregar</span>
-                                <span class="text-[10px] uppercase">{{ creandoRepuesto ? 'Creando...' : 'Nuevo' }}</span>
-                            </button>
-                        </div>
-                        <button
-                            v-if="menuRepuestoAbierto"
-                            type="button"
-                            class="mt-1 text-[10px] font-semibold text-gray-400 hover:text-gray-600"
-                            @click="menuRepuestoAbierto = false"
-                        >
-                            Cerrar lista
-                        </button>
-                    </div>
-
-                    <!-- Filas compactas de repuestos agregados -->
-                    <div v-if="etapa1Form.inspeccion.repuestos.length === 0" class="rounded-lg border border-dashed border-gray-200 py-3 text-center text-[11px] text-gray-400">
-                        Sin repuestos requeridos. Usa el buscador superior para añadir del catálogo o crear uno nuevo.
-                    </div>
-
-                    <div v-else class="space-y-2">
-                        <div
-                            v-for="(rep, idx) in etapa1Form.inspeccion.repuestos"
-                            :key="idx"
-                            class="rounded-lg border border-amber-200 bg-amber-50/40 p-2.5"
-                        >
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="min-w-[130px] flex-1 font-bold text-gray-900">{{ rep.nombre }}</span>
-                                <input
-                                    v-model.number="rep.cantidad"
-                                    type="number"
-                                    min="1"
-                                    max="50"
-                                    title="Cantidad"
-                                    class="w-16 rounded border-gray-300 text-xs"
-                                />
-                                <input
-                                    v-model="rep.observacion"
-                                    type="text"
-                                    placeholder="Observación opcional..."
-                                    class="min-w-[150px] flex-1 rounded border-gray-300 text-xs"
-                                />
-                                <button
-                                    type="button"
-                                    class="rounded p-1 text-red-600 hover:bg-red-100"
-                                    title="Quitar repuesto"
-                                    @click="quitarRepuesto(idx)"
-                                >
-                                    ✕
-                                </button>
-                            </div>
-
-                            <!-- Regla especial obligatoria para Llantas -->
-                            <div v-if="rep.requiere_estado_llanta" class="mt-2 flex flex-wrap items-center gap-2 border-t border-amber-200/80 pt-2">
-                                <span class="text-[11px] font-extrabold text-red-800">🛞 Estado actual de la llanta *:</span>
-                                <select
-                                    v-model="rep.estado_llanta"
-                                    required
-                                    class="rounded border-red-300 bg-white text-xs font-semibold text-gray-900 focus:border-red-500 focus:ring-red-500"
-                                >
-                                    <option value="" disabled>Selecciona estado...</option>
-                                    <option v-for="est in estadosLlantaCatalogo" :key="est.clave" :value="est.clave">
-                                        {{ est.etiqueta }}
-                                    </option>
-                                </select>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- BLOQUE D: CATÁLOGO DINÁMICO DE ACCESORIOS -->
-            <div class="rounded-xl border border-gray-200 bg-white shadow-xs">
-                <button
-                    type="button"
-                    class="flex w-full items-center justify-between rounded-t-xl bg-gray-50 px-4 py-2.5 text-left transition hover:bg-gray-100"
-                    @click="bloquesAbiertos.d = !bloquesAbiertos.d"
-                >
-                    <span class="text-xs font-extrabold uppercase tracking-wide text-gray-800">
-                        ✨ Bloque D — Catálogo Dinámico de Accesorios
-                    </span>
-                    <div class="flex items-center gap-2">
-                        <span
-                            class="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                            :class="conteoBloqueD > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'"
-                        >
-                            {{ conteoBloqueD > 0 ? `${conteoBloqueD} accesorio(s)` : '0 novedades' }}
-                        </span>
-                        <span class="text-xs text-gray-400">{{ bloquesAbiertos.d ? '▲' : '▼' }}</span>
-                    </div>
-                </button>
-
-                <div v-show="bloquesAbiertos.d" class="space-y-3 border-t border-gray-100 p-3.5 text-xs">
-                    <div class="relative">
-                        <input
-                            v-model="busquedaAccesorio"
-                            type="text"
-                            placeholder="＋ Buscar accesorio (ej. Carpa, Estribos, Neblineros, Aros...) o crear nuevo..."
-                            class="w-full rounded-lg border-gray-300 text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
-                            @focus="menuAccesorioAbierto = true"
-                            @keydown.esc="menuAccesorioAbierto = false"
-                        />
-
-                        <div
-                            v-if="menuAccesorioAbierto && (accesoriosFiltrados.length > 0 || !existeExactoAccesorio)"
-                            class="absolute z-30 mt-1 max-h-52 w-full divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-xl"
-                        >
-                            <button
-                                v-for="item in accesoriosFiltrados"
-                                :key="item.id"
-                                type="button"
-                                class="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-yellow-50"
-                                @click="agregarAccesorioDeCatalogo(item)"
-                            >
-                                <span class="font-semibold text-gray-800">{{ item.nombre }}</span>
-                                <span class="text-[10px] font-bold text-indigo-700">+ Agregar</span>
-                            </button>
-
-                            <button
-                                v-if="!existeExactoAccesorio && busquedaAccesorio.trim()"
-                                type="button"
-                                :disabled="creandoAccesorio"
-                                class="flex w-full items-center justify-between bg-indigo-50 px-3 py-2 text-left text-xs font-bold text-indigo-900 hover:bg-indigo-100"
-                                @click="crearYAgregarAccesorio"
-                            >
-                                <span>＋ Crear «{{ busquedaAccesorio.trim() }}» en catálogo de BD y agregar</span>
-                                <span class="text-[10px] uppercase">{{ creandoAccesorio ? 'Creando...' : 'Nuevo' }}</span>
-                            </button>
-                        </div>
-                        <button
-                            v-if="menuAccesorioAbierto"
-                            type="button"
-                            class="mt-1 text-[10px] font-semibold text-gray-400 hover:text-gray-600"
-                            @click="menuAccesorioAbierto = false"
-                        >
-                            Cerrar lista
-                        </button>
-                    </div>
-
-                    <div v-if="etapa1Form.inspeccion.accesorios.length === 0" class="rounded-lg border border-dashed border-gray-200 py-3 text-center text-[11px] text-gray-400">
-                        Sin accesorios adicionales requeridos.
-                    </div>
-
-                    <div v-else class="space-y-2">
-                        <div
-                            v-for="(acc, idx) in etapa1Form.inspeccion.accesorios"
-                            :key="idx"
-                            class="flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50/40 p-2.5"
-                        >
-                            <span class="min-w-[130px] flex-1 font-bold text-gray-900">{{ acc.nombre }}</span>
-                            <input
-                                v-model.number="acc.cantidad"
-                                type="number"
-                                min="1"
-                                max="50"
-                                title="Cantidad"
-                                class="w-16 rounded border-gray-300 text-xs"
-                            />
-                            <input
-                                v-model="acc.observacion"
-                                type="text"
-                                placeholder="Observación opcional..."
-                                class="min-w-[150px] flex-1 rounded border-gray-300 text-xs"
-                            />
-                            <button
-                                type="button"
-                                class="rounded p-1 text-red-600 hover:bg-red-100"
-                                title="Quitar accesorio"
-                                @click="quitarAccesorio(idx)"
-                            >
-                                ✕
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
+            <!-- BLOQUES C Y D: CATÁLOGOS DINÁMICOS DE REPUESTOS Y ACCESORIOS (COMPONENTE REUTILIZABLE) -->
+            <BloquesRepuestosAccesorios
+                :repuestos="etapa1Form.inspeccion.repuestos"
+                :accesorios="etapa1Form.inspeccion.accesorios"
+                :catalogo-repuestos="catalogoRepuestos"
+                :catalogo-accesorios="catalogoAccesorios"
+                :estados-llanta-catalogo="estadosLlantaCatalogo"
+                :abierto-por-defecto="bloquesAbiertos.c || bloquesAbiertos.d"
+            />
         </div>
 
         <!-- COLUMNA DERECHA: RESUMEN EN TIEMPO REAL DE ÓRDENES PARA COMPRAS -->
@@ -1258,6 +1386,22 @@ const guardarEtapa1 = () => {
                     >
                         {{ ordenesResumen.length }}
                     </span>
+                </div>
+
+                <div
+                    v-if="resumenOrdenTrabajoInterno.items.length > 0 || etapa1Form.inspeccion.requiere_lijado_externo"
+                    class="rounded-lg border border-indigo-200 bg-indigo-50/80 p-2.5 text-[11px] text-indigo-950"
+                >
+                    <div class="flex items-center justify-between font-extrabold">
+                        <span>🧽 Orden Interna / Externo</span>
+                        <span>{{ resumenOrdenTrabajoInterno.totalMinutos }} min ({{ resumenOrdenTrabajoInterno.horasDecimal }}h)</span>
+                    </div>
+                    <p v-if="resumenOrdenTrabajoInterno.items.length > 0" class="mt-1 text-[10px] text-indigo-900">
+                        {{ resumenOrdenTrabajoInterno.items.map((it) => `${it.area} N${it.nivel} (${it.minutos}m)`).join(' · ') }}
+                    </p>
+                    <p v-if="etapa1Form.inspeccion.requiere_lijado_externo" class="mt-1 font-bold text-amber-800">
+                        ✨ Requiere lijado en Alistamiento Externo
+                    </p>
                 </div>
 
                 <div v-if="ordenesResumen.length === 0" class="py-6 text-center text-xs text-gray-500">
@@ -1295,17 +1439,18 @@ const guardarEtapa1 = () => {
                     type="button"
                     :disabled="etapa1Form.processing || faltaEstadoLlanta"
                     class="w-full rounded-lg bg-gray-900 px-4 py-2.5 text-xs font-extrabold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    @click="guardarEtapa1"
+                    @click="guardarEtapa1(true)"
                 >
-                    {{ textoBotonGuardarEtapa1 }}
+                    {{ etapa1Form.processing ? 'Guardando...' : 'Guardar y continuar a Etapa 2 →' }}
                 </button>
 
                 <button
                     type="button"
-                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 transition hover:bg-gray-100"
-                    @click="emit('ir-etapa2')"
+                    :disabled="etapa1Form.processing || faltaEstadoLlanta"
+                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    @click="guardarEtapa1(false)"
                 >
-                    Ir a Etapa 2 (Patio y Finalización) →
+                    {{ etapa1Form.processing ? 'Guardando...' : `Solo guardar borrador (${textoBotonGuardarEtapa1})` }}
                 </button>
             </div>
         </div>

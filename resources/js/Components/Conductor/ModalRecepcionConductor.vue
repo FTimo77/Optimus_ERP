@@ -11,6 +11,10 @@ const props = defineProps({
         type: Object,
         default: null,
     },
+    patios: {
+        type: Array,
+        default: () => [],
+    },
     checklistCatalogo: {
         type: Array,
         default: () => [],
@@ -21,6 +25,58 @@ const emit = defineEmits(['close']);
 
 const pestanaActiva = ref('sencillo');
 const previewsFotosNuevas = ref([]);
+const ubicacionSeleccionKey = ref('');
+
+const opcionesUbicacionEntrega = computed(() => {
+    const lista = [];
+    const sugerida = props.orden?.ubicacion_destino_sugerida;
+
+    if (sugerida?.tipo === 'proveedor_servicio' && sugerida?.nombre) {
+        lista.push({
+            key: `proveedor:${sugerida.nombre}`,
+            tipo: 'proveedor_servicio',
+            id: null,
+            nombre: sugerida.nombre,
+            etiqueta: `🔧 ${sugerida.nombre} (Proveedor de servicio)`,
+        });
+    }
+
+    for (const patio of props.patios || []) {
+        const tipoPatio = patio.tipo || 'patio';
+        const sufijo =
+            tipoPatio === 'bodega'
+                ? 'Bodega'
+                : tipoPatio === 'alistamiento'
+                  ? 'Alistamiento'
+                  : 'Patio';
+        lista.push({
+            key: `patio:${patio.id_patio}`,
+            tipo: tipoPatio === 'bodega' ? 'bodega' : 'patio',
+            id: Number(patio.id_patio),
+            nombre: patio.nombre,
+            etiqueta: `${patio.nombre} (${sufijo})`,
+        });
+    }
+
+    return lista;
+});
+
+const resolverKeyUbicacionPorDefecto = (orden) => {
+    const sugerida = orden?.ubicacion_destino_sugerida;
+    if (sugerida?.tipo === 'proveedor_servicio' && sugerida?.nombre) {
+        return `proveedor:${sugerida.nombre}`;
+    }
+    if (sugerida?.id) {
+        const existe = (props.patios || []).some((p) => Number(p.id_patio) === Number(sugerida.id));
+        if (existe) return `patio:${Number(sugerida.id)}`;
+    }
+    const patioAlist = (props.patios || []).find(
+        (p) => String(p.nombre || '').trim().toLowerCase() === 'alistamiento' || p.tipo === 'alistamiento',
+    );
+    if (patioAlist) return `patio:${Number(patioAlist.id_patio)}`;
+    if ((props.patios || []).length > 0) return `patio:${Number(props.patios[0].id_patio)}`;
+    return '';
+};
 
 const crearChecklistVacio = () => {
     const map = {};
@@ -69,8 +125,10 @@ const construirSencillo = (orden) => ({
 const construirDocumentacion = (orden) => ({
     tiene_matricula: Boolean(orden?.checklist_documentacion?.tiene_matricula),
     tiene_rtv: Boolean(orden?.checklist_documentacion?.tiene_rtv),
-    tiene_llaves: Boolean(orden?.checklist_documentacion?.tiene_llaves),
+    tiene_llaves: Boolean(orden?.checklist_documentacion?.tiene_llaves ?? true),
     cantidad_llaves_recibidas: Number(orden?.checklist_documentacion?.cantidad_llaves_recibidas || 1),
+    recibio_duplicado: Boolean(orden?.checklist_documentacion?.recibio_duplicado ?? (Number(orden?.checklist_documentacion?.cantidad_llaves_recibidas || 1) >= 2)),
+    tiene_segunda_llave: Boolean(orden?.checklist_documentacion?.tiene_segunda_llave ?? orden?.checklist_documentacion?.recibio_duplicado ?? false),
     observacion: orden?.checklist_documentacion?.observacion ?? '',
 });
 
@@ -79,6 +137,9 @@ const form = useForm({
     checklist_documentacion: construirDocumentacion(props.orden),
     checklist_completo: construirChecklistCompleto(props.orden),
     entregar_a_alistamiento: false,
+    ubicacion_confirmada_tipo: '',
+    ubicacion_confirmada_id: null,
+    ubicacion_confirmada_nombre: '',
     observaciones: props.orden?.observaciones ?? '',
     fotos_recepcion: [],
 });
@@ -108,6 +169,7 @@ watch(
         form.checklist_documentacion = construirDocumentacion(nueva);
         form.checklist_completo = construirChecklistCompleto(nueva);
         form.entregar_a_alistamiento = false;
+        ubicacionSeleccionKey.value = resolverKeyUbicacionPorDefecto(nueva);
         form.observaciones = nueva.observaciones ?? '';
         form.fotos_recepcion = [];
         form.clearErrors();
@@ -164,6 +226,18 @@ const cerrar = () => {
 const enviarRecepcion = (entregarAlistamiento = false) => {
     if (!props.orden || form.processing) return;
 
+    const opcionUbicacion = opcionesUbicacionEntrega.value.find(
+        (op) => op.key === ubicacionSeleccionKey.value,
+    );
+
+    if (entregarAlistamiento && !opcionUbicacion) {
+        form.setError('ubicacion_confirmada_tipo', 'Debes seleccionar la ubicación donde dejaste el vehículo.');
+        return;
+    }
+
+    form.ubicacion_confirmada_tipo = opcionUbicacion?.tipo ?? '';
+    form.ubicacion_confirmada_id = opcionUbicacion?.id ?? null;
+    form.ubicacion_confirmada_nombre = opcionUbicacion?.nombre ?? '';
     form.entregar_a_alistamiento = entregarAlistamiento;
     form.post(route('conductor.recibir-y-entregar', props.orden.id_alistamiento), {
         preserveScroll: true,
@@ -293,6 +367,46 @@ const enviarRecepcion = (entregarAlistamiento = false) => {
                 </div>
             </div>
 
+            <!-- Confirmación obligatoria de ubicación física de entrega -->
+            <div class="border-t border-amber-200 bg-amber-50/70 px-5 py-3">
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="min-w-0">
+                        <label
+                            for="conductor-ubicacion-entrega"
+                            class="block text-xs font-extrabold uppercase tracking-wide text-amber-950"
+                        >
+                            📍 Ubicación donde dejó el vehículo *
+                        </label>
+                        <p class="text-[11px] text-amber-900/80">
+                            Confirma el patio, bodega o proveedor exacto donde entregaste físicamente la unidad.
+                        </p>
+                    </div>
+                    <div class="w-full sm:w-80">
+                        <select
+                            id="conductor-ubicacion-entrega"
+                            v-model="ubicacionSeleccionKey"
+                            required
+                            class="w-full rounded-lg border-amber-300 bg-white text-xs font-bold text-gray-900 shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        >
+                            <option value="" disabled>Seleccione ubicación de entrega...</option>
+                            <option
+                                v-for="op in opcionesUbicacionEntrega"
+                                :key="op.key"
+                                :value="op.key"
+                            >
+                                {{ op.etiqueta }}
+                            </option>
+                        </select>
+                        <p
+                            v-if="form.errors.ubicacion_confirmada_tipo || form.errors.ubicacion_confirmada_id || form.errors.ubicacion_confirmada_nombre"
+                            class="mt-1 text-[11px] font-bold text-red-600"
+                        >
+                            {{ form.errors.ubicacion_confirmada_tipo || form.errors.ubicacion_confirmada_id || form.errors.ubicacion_confirmada_nombre }}
+                        </p>
+                    </div>
+                </div>
+            </div>
+
             <!-- Pie -->
             <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3.5">
                 <button
@@ -315,8 +429,8 @@ const enviarRecepcion = (entregarAlistamiento = false) => {
                     <button
                         type="button"
                         @click="enviarRecepcion(true)"
-                        :disabled="form.processing"
-                        class="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                        :disabled="form.processing || !ubicacionSeleccionKey"
+                        class="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                         {{ form.processing ? 'Entregando...' : '✅ Confirmar entrega a Alistamiento' }}
                     </button>

@@ -1,13 +1,22 @@
 <script setup>
 import LectorComprobanteForm from '@/Components/Comprobantes/LectorComprobanteForm.vue';
+import LectorFacturaIA from '@/Components/Contabilidad/LectorFacturaIA.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
-import { computed, ref } from 'vue';
+import { Head, router, useForm, usePage } from '@inertiajs/vue3';
+import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
     vehiculos: {
         type: Array,
         default: () => [],
+    },
+    comprasCreditoPendientes: {
+        type: Array,
+        default: () => [],
+    },
+    totalCreditoPendientes: {
+        type: Number,
+        default: 0,
     },
     proveedores: {
         type: Array,
@@ -33,8 +42,37 @@ const props = defineProps({
     },
 });
 
+const page = usePage();
+const resolverFiltroDesdeUrl = (url) => {
+    const texto = String(url || '');
+    const idx = texto.indexOf('?');
+    const tab = idx === -1 ? '' : (new URLSearchParams(texto.slice(idx + 1)).get('tab') || '');
+    if (tab === 'pendientes') return 'con_pendientes';
+    if (tab === 'saldados') return 'saldados';
+    return 'todos';
+};
+
+const resolverTabPrincipalDesdeUrl = (url) => {
+    const texto = String(url || '');
+    const idx = texto.indexOf('?');
+    const tab = idx === -1 ? '' : (new URLSearchParams(texto.slice(idx + 1)).get('tab') || '');
+    return tab === 'creditos' ? 'creditos_pendientes' : 'vehiculos';
+};
+
+const pestanaPrincipal = ref(resolverTabPrincipalDesdeUrl(page.url));
 const busqueda = ref('');
-const filtroGrupo = ref('todos');
+const filtroGrupo = ref(resolverFiltroDesdeUrl(page.url));
+
+watch(
+    () => page.url,
+    (nuevaUrl) => {
+        pestanaPrincipal.value = resolverTabPrincipalDesdeUrl(nuevaUrl);
+        const nuevoFiltro = resolverFiltroDesdeUrl(nuevaUrl);
+        if (nuevoFiltro !== 'todos' || String(nuevaUrl || '').includes('tab=')) {
+            filtroGrupo.value = nuevoFiltro;
+        }
+    },
+);
 const placasAbiertas = ref({});
 const actualizandoEstadoId = ref(null);
 
@@ -68,7 +106,8 @@ const vehiculosFiltrados = computed(() => {
             .join(' ');
 
         const texto = [
-            v.placa,
+            v.placa_mostrar || v.placa,
+            v.vehiculo_mostrar,
             v.marca,
             v.modelo,
             v.anio,
@@ -107,6 +146,7 @@ const vehiculoDeSolicitud = ref(null);
 const proveedorSelector = ref('');
 
 const saldarForm = useForm({
+    es_credito: false,
     proveedor_id: '',
     proveedor_alistamiento_id: '',
     monto_final: '',
@@ -134,6 +174,7 @@ const abrirModalSaldar = (vehiculo, solicitud) => {
     } else {
         proveedorSelector.value = '';
     }
+    saldarForm.es_credito = false;
     saldarForm.proveedor_id = solicitud.proveedor_id ?? '';
     saldarForm.proveedor_alistamiento_id = solicitud.proveedor_alistamiento_id ?? '';
     saldarForm.monto_final = solicitud.monto_estimado ?? '';
@@ -145,6 +186,46 @@ const cerrarModalSaldar = () => {
     if (saldarForm.processing) return;
     solicitudASaldar.value = null;
     vehiculoDeSolicitud.value = null;
+};
+
+// Modal para subir factura / comprobante faltante en compra a crédito
+const solicitudCreditoActiva = ref(null);
+const docsCreditoForm = useForm({
+    archivo_factura: null,
+    archivo_comprobante: null,
+    numero_factura: '',
+    monto_final: '',
+    fecha_comprobante: '',
+    nombre_pagador: '',
+    numero_comprobante: '',
+    banco_comprobante: '',
+    lectura_manual_forzada: false,
+    datos_ocr_comprobante: '',
+});
+
+const abrirModalDocsCredito = (sol) => {
+    solicitudCreditoActiva.value = sol;
+    docsCreditoForm.reset();
+    docsCreditoForm.clearErrors();
+    docsCreditoForm.numero_factura = sol.numero_factura || '';
+    docsCreditoForm.monto_final = sol.monto_final ?? '';
+};
+
+const cerrarModalDocsCredito = () => {
+    if (docsCreditoForm.processing) return;
+    solicitudCreditoActiva.value = null;
+};
+
+const enviarDocsCredito = () => {
+    if (!solicitudCreditoActiva.value || docsCreditoForm.processing) return;
+    docsCreditoForm.post(route('compras.subir-docs-credito', solicitudCreditoActiva.value.id), {
+        preserveScroll: true,
+        forceFormData: true,
+        onSuccess: () => {
+            solicitudCreditoActiva.value = null;
+            docsCreditoForm.reset();
+        },
+    });
 };
 
 const enviarSaldado = () => {
@@ -176,6 +257,26 @@ const enviarSaldado = () => {
 
 const formatoMoneda = (valor) =>
     `$${Number(valor || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const asignandoBodegaKey = ref(null);
+const asignarDesdeBodega = (sol, match) => {
+    const clave = `${sol.id}-${match.id}`;
+    if (asignandoBodegaKey.value) return;
+    if (!window.confirm(`¿Asignar «${match.descripcion}» (origen placa ${match.placa_origen}) desde el stock permanente de Bodega para ${sol.placa} sin generar una nueva compra?`)) {
+        return;
+    }
+    asignandoBodegaKey.value = clave;
+    router.post(
+        route('compras.asignar-desde-bodega', sol.id),
+        { item_bodega_id: match.id },
+        {
+            preserveScroll: true,
+            onFinish: () => {
+                asignandoBodegaKey.value = null;
+            },
+        },
+    );
+};
 </script>
 
 <template>
@@ -207,6 +308,149 @@ const formatoMoneda = (valor) =>
 
         <div class="py-6">
             <div class="mx-auto max-w-7xl space-y-5 px-4 sm:px-6 lg:px-8">
+                <!-- Banner informativo ámbar de compras a crédito con documentos pendientes -->
+                <div
+                    v-if="totalCreditoPendientes > 0"
+                    class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-xs"
+                >
+                    <div class="flex items-center gap-2">
+                        <span class="text-base">⚠️</span>
+                        <p>
+                            Tienes <strong>{{ totalCreditoPendientes }}</strong> compra(s) a crédito pendientes de factura y/o comprobante. Recuerda subir los documentos en la pestaña <strong>Créditos / Docs. Pendientes</strong>.
+                        </p>
+                    </div>
+                    <button
+                        v-if="pestanaPrincipal !== 'creditos_pendientes'"
+                        type="button"
+                        class="rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
+                        @click="pestanaPrincipal = 'creditos_pendientes'"
+                    >
+                        Ver pendientes ({{ totalCreditoPendientes }}) →
+                    </button>
+                </div>
+
+                <!-- Pestañas principales del módulo de Compras -->
+                <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-2">
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="pestanaPrincipal === 'vehiculos' ? 'bg-gray-900 text-yellow-400 shadow-xs' : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
+                        @click="pestanaPrincipal = 'vehiculos'"
+                    >
+                        <span>🛒 Gestión por Vehículo</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="pestanaPrincipal === 'creditos_pendientes' ? 'bg-amber-600 text-white shadow-xs' : 'border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'"
+                        @click="pestanaPrincipal = 'creditos_pendientes'"
+                    >
+                        <span>💳 Créditos / Docs. Pendientes</span>
+                        <span
+                            v-if="totalCreditoPendientes > 0"
+                            class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold leading-none"
+                            :class="pestanaPrincipal === 'creditos_pendientes' ? 'bg-white text-amber-700' : 'bg-red-600 text-white'"
+                        >
+                            {{ totalCreditoPendientes }}
+                        </span>
+                    </button>
+                </div>
+
+                <!-- PESTAÑA: CRÉDITOS / DOCS. PENDIENTES -->
+                <div v-if="pestanaPrincipal === 'creditos_pendientes'" class="space-y-3">
+                    <div
+                        v-if="comprasCreditoPendientes.length === 0"
+                        class="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/40 px-6 py-12 text-center"
+                    >
+                        <p class="text-sm font-bold text-emerald-900">
+                            ✓ Todas las compras a crédito están regularizadas con factura y comprobante.
+                        </p>
+                    </div>
+                    <div
+                        v-else
+                        class="overflow-x-auto rounded-xl border border-amber-200 bg-white shadow-sm"
+                    >
+                        <table class="min-w-full divide-y divide-gray-200 text-left text-xs">
+                            <thead class="bg-gray-900 text-[11px] uppercase tracking-wide text-gray-200">
+                                <tr>
+                                    <th class="px-4 py-3">Placa / Vehículo</th>
+                                    <th class="px-4 py-3">Repuesto / Herramienta</th>
+                                    <th class="px-4 py-3">Proveedor</th>
+                                    <th class="px-4 py-3">Monto / Fecha</th>
+                                    <th class="px-4 py-3">Documentos Faltantes</th>
+                                    <th class="px-4 py-3 text-right">Acción</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100">
+                                <tr v-for="cred in comprasCreditoPendientes" :key="cred.id" class="hover:bg-amber-50/30">
+                                    <td class="whitespace-nowrap px-4 py-3">
+                                        <span class="rounded bg-gray-900 px-2 py-0.5 font-mono text-[11px] font-bold text-yellow-400">
+                                            {{ cred.placa_mostrar }}
+                                        </span>
+                                        <p class="mt-1 font-semibold text-gray-900">{{ cred.vehiculo_mostrar }}</p>
+                                    </td>
+                                    <td class="px-4 py-3">
+                                        <p v-for="(it, idx) in cred.items_faltantes" :key="idx" class="font-bold text-gray-900">
+                                            • {{ it.item }}
+                                        </p>
+                                        <span class="text-[10px] text-gray-500">Solicitud #{{ cred.id }}</span>
+                                    </td>
+                                    <td class="px-4 py-3 font-semibold text-gray-800">{{ cred.proveedor_nombre }}</td>
+                                    <td class="whitespace-nowrap px-4 py-3">
+                                        <p class="font-mono font-bold text-gray-900">
+                                            {{ cred.monto_final !== null ? formatoMoneda(cred.monto_final) : 'Por definir' }}
+                                        </p>
+                                        <p class="text-[10px] text-gray-500">{{ cred.fecha_saldado }}</p>
+                                    </td>
+                                    <td class="px-4 py-3">
+                                        <div class="flex flex-wrap gap-1">
+                                            <span
+                                                v-if="cred.falta_factura"
+                                                class="rounded-full border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-800"
+                                            >
+                                                ⚠ Falta Factura
+                                            </span>
+                                            <a
+                                                v-else-if="cred.factura_url"
+                                                :href="cred.factura_url"
+                                                target="_blank"
+                                                class="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                            >
+                                                ✓ Factura OK
+                                            </a>
+                                            <span
+                                                v-if="cred.falta_comprobante"
+                                                class="rounded-full border border-amber-400 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950"
+                                            >
+                                                ⚠ Falta Comprobante
+                                            </span>
+                                            <a
+                                                v-else-if="cred.comprobante_url"
+                                                :href="cred.comprobante_url"
+                                                target="_blank"
+                                                class="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                            >
+                                                ✓ Comprobante OK
+                                            </a>
+                                        </div>
+                                    </td>
+                                    <td class="whitespace-nowrap px-4 py-3 text-right">
+                                        <button
+                                            type="button"
+                                            class="rounded-lg bg-gray-900 px-3 py-1.5 text-[11px] font-bold text-yellow-400 shadow-xs hover:bg-gray-800"
+                                            @click="abrirModalDocsCredito(cred)"
+                                        >
+                                            📤 Subir Factura / Comprobante
+                                        </button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- PESTAÑA: GESTIÓN POR VEHÍCULO -->
+                <template v-else>
                 <!-- Flash -->
                 <div
                     v-if="success"
@@ -308,13 +552,26 @@ const formatoMoneda = (valor) =>
                         >
                             <div class="flex flex-wrap items-center gap-3">
                                 <span class="rounded bg-gray-900 px-2.5 py-1 font-mono text-xs font-extrabold tracking-wider text-yellow-400">
-                                    {{ vehiculo.placa }}
+                                    {{ vehiculo.placa_mostrar || vehiculo.placa }}
                                 </span>
                                 <div>
-                                    <p class="text-sm font-extrabold text-gray-900">
-                                        {{ vehiculo.marca }} {{ vehiculo.modelo }}
-                                        <span v-if="vehiculo.anio" class="font-semibold text-gray-500">({{ vehiculo.anio }})</span>
-                                    </p>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <p class="text-sm font-extrabold text-gray-900">
+                                            {{ vehiculo.vehiculo_mostrar || `${vehiculo.marca || ''} ${vehiculo.modelo || ''}`.trim() }}
+                                            <span
+                                                v-if="!vehiculo.vehiculo_mostrar && vehiculo.anio"
+                                                class="font-semibold text-gray-500"
+                                            >
+                                                ({{ vehiculo.anio }})
+                                            </span>
+                                        </p>
+                                        <span
+                                            v-if="vehiculo.en_documentos_particular"
+                                            class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800"
+                                        >
+                                            📋 Ingreso Particular - En Documentos
+                                        </span>
+                                    </div>
                                     <p class="text-[11px] text-gray-500">
                                         <span v-if="vehiculo.color">{{ vehiculo.color }} · </span>
                                         Estado: <strong class="text-gray-700">{{ vehiculo.estado_vehiculo }}</strong>
@@ -360,9 +617,16 @@ const formatoMoneda = (valor) =>
                             <div
                                 v-for="sol in vehiculo.solicitudes"
                                 :key="sol.id"
-                                class="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center"
-                                :class="sol.estado === 'comprado' ? 'bg-emerald-50/20' : 'bg-white'"
+                                class="flex flex-col gap-2.5 px-4 py-3.5"
+                                :class="
+                                    sol.desvinculado_logico
+                                        ? 'bg-gray-50/80 opacity-85'
+                                        : sol.estado === 'comprado' || sol.estado === 'asignado_bodega'
+                                          ? 'bg-emerald-50/20'
+                                          : 'bg-white'
+                                "
                             >
+                            <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                                 <!-- Detalle de la solicitud -->
                                 <div class="min-w-0 flex-1 space-y-1.5">
                                     <div class="flex flex-wrap items-center gap-1.5">
@@ -399,19 +663,29 @@ const formatoMoneda = (valor) =>
                                         <span
                                             class="rounded-full border px-2 py-0.5 text-[10px] font-bold"
                                             :class="
-                                                sol.estado === 'comprado'
-                                                    ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
-                                                    : sol.estado === 'en_gestion'
-                                                      ? 'border-blue-300 bg-blue-100 text-blue-800'
-                                                      : 'border-red-300 bg-red-100 text-red-800'
+                                                sol.desvinculado_logico
+                                                    ? 'border-indigo-300 bg-indigo-100 text-indigo-800'
+                                                    : sol.estado === 'asignado_bodega'
+                                                      ? 'border-teal-300 bg-teal-100 text-teal-800'
+                                                      : sol.estado === 'comprado'
+                                                        ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
+                                                        : sol.estado === 'en_gestion'
+                                                          ? 'border-blue-300 bg-blue-100 text-blue-800'
+                                                          : 'border-red-300 bg-red-100 text-red-800'
                                             "
                                         >
                                             {{
-                                                sol.estado === 'comprado'
-                                                    ? '✓ Saldado / Comprado'
-                                                    : sol.estado === 'en_gestion'
-                                                      ? '🛒 En gestión'
-                                                      : '⚠️ Pendiente'
+                                                sol.desvinculado_logico
+                                                    ? (sol.vehiculo_reasignado_id
+                                                        ? `📦 Reasignado a ${sol.vehiculo_reasignado_id}`
+                                                        : '📦 Liberado a Bodega (Venta)')
+                                                    : sol.estado === 'asignado_bodega'
+                                                      ? '📦 Asignado desde Bodega'
+                                                      : sol.estado === 'comprado'
+                                                        ? '✓ Saldado / Comprado'
+                                                        : sol.estado === 'en_gestion'
+                                                          ? '🛒 En gestión'
+                                                          : '⚠️ Pendiente'
                                             }}
                                         </span>
                                     </div>
@@ -462,7 +736,21 @@ const formatoMoneda = (valor) =>
 
                                 <!-- Acciones por requerimiento -->
                                 <div class="flex shrink-0 flex-wrap items-center gap-2">
-                                    <template v-if="sol.estado !== 'comprado'">
+                                    <template v-if="sol.desvinculado_logico">
+                                        <span class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-bold text-indigo-800">
+                                            {{
+                                                sol.vehiculo_reasignado_id
+                                                    ? `Reasignado a ${sol.vehiculo_reasignado_id}`
+                                                    : 'En stock permanente de Bodega'
+                                            }}
+                                        </span>
+                                    </template>
+                                    <template v-else-if="sol.estado === 'asignado_bodega'">
+                                        <span class="inline-flex items-center gap-1 rounded-full border border-teal-300 bg-teal-50 px-2.5 py-1 text-[10px] font-extrabold text-teal-900">
+                                            📦 Asignado desde Bodega (Sin compra)
+                                        </span>
+                                    </template>
+                                    <template v-else-if="sol.estado !== 'comprado'">
                                         <button
                                             v-if="sol.estado === 'pendiente'"
                                             type="button"
@@ -481,6 +769,20 @@ const formatoMoneda = (valor) =>
                                         </button>
                                     </template>
                                     <template v-else>
+                                        <span
+                                            v-if="sol.es_credito && sol.docs_credito_pendientes"
+                                            class="inline-flex items-center gap-1 rounded-full border border-amber-400 bg-amber-100 px-2.5 py-1 text-[10px] font-extrabold text-amber-950"
+                                        >
+                                            💳 Crédito · Docs pendientes
+                                        </span>
+                                        <button
+                                            v-if="sol.es_credito && sol.docs_credito_pendientes"
+                                            type="button"
+                                            class="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-2.5 py-1.5 text-[11px] font-bold text-yellow-400 hover:bg-gray-800"
+                                            @click="abrirModalDocsCredito({ ...sol, placa_mostrar: vehiculo.placa_mostrar || vehiculo.placa, vehiculo_mostrar: vehiculo.vehiculo_mostrar })"
+                                        >
+                                            📤 Subir docs
+                                        </button>
                                         <a
                                             v-if="sol.factura_url"
                                             :href="sol.factura_url"
@@ -502,9 +804,48 @@ const formatoMoneda = (valor) =>
                                     </template>
                                 </div>
                             </div>
+
+                            <!-- Alerta de coincidencia en stock permanente de Bodega -->
+                            <div
+                                v-if="sol.coincidencias_bodega && sol.coincidencias_bodega.length > 0"
+                                class="rounded-lg border-2 border-emerald-400 bg-emerald-50/90 p-3 shadow-xs"
+                            >
+                                <p class="text-xs font-extrabold text-emerald-950">
+                                    📦 Stock disponible en Bodega — No es necesario comprar
+                                </p>
+                                <div class="mt-2 space-y-1.5">
+                                    <div
+                                        v-for="match in sol.coincidencias_bodega"
+                                        :key="match.id"
+                                        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-white px-3 py-2 text-[11px]"
+                                    >
+                                        <div class="space-y-0.5 text-gray-800">
+                                            <p class="font-bold text-gray-900">
+                                                {{ match.descripcion }}
+                                                <span class="font-normal text-gray-500">(#{{ match.id }})</span>
+                                            </p>
+                                            <p class="text-gray-600">
+                                                Modelo: <strong class="text-gray-800">{{ match.modelo_referencia }}</strong>
+                                                · Origen: <strong class="font-mono text-gray-900">{{ match.placa_origen }}</strong>
+                                                <span v-if="match.fecha_liberacion"> · Liberado: {{ match.fecha_liberacion }}</span>
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            :disabled="asignandoBodegaKey !== null"
+                                            class="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-50"
+                                            @click="asignarDesdeBodega(sol, match)"
+                                        >
+                                            {{ asignandoBodegaKey === `${sol.id}-${match.id}` ? 'Asignando...' : '✓ Asignar desde Bodega (Sin comprar)' }}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            </div>
                         </div>
                     </div>
                 </div>
+                </template>
             </div>
         </div>
 
@@ -608,16 +949,27 @@ const formatoMoneda = (valor) =>
                         </div>
                     </div>
 
-                    <div>
-                        <label class="block font-bold text-gray-700">📄 Archivo de Factura (PDF o imagen) *</label>
+                    <label class="flex cursor-pointer items-center gap-2.5 rounded-lg border border-amber-300 bg-amber-50/70 px-3 py-2.5 text-xs font-bold text-amber-950">
                         <input
-                            type="file"
-                            required
-                            accept=".pdf,.jpg,.jpeg,.png,.webp"
-                            class="mt-1 block w-full text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-yellow-400 hover:file:bg-gray-800"
-                            @change="saldarForm.archivo_factura = $event.target.files?.[0] || null"
+                            v-model="saldarForm.es_credito"
+                            type="checkbox"
+                            class="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
                         />
-                    </div>
+                        <span>Esta compra es a crédito con el proveedor</span>
+                    </label>
+                    <p
+                        v-if="saldarForm.es_credito"
+                        class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900"
+                    >
+                        ℹ️ La compra se confirmará ahora, pero quedará en la pestaña <strong>Créditos / Docs. Pendientes</strong> hasta que adjuntes la factura y el comprobante.
+                    </p>
+
+                    <!-- Lector Inteligente OCR de Factura Electrónica (reutilizable) -->
+                    <LectorFacturaIA
+                        :form="saldarForm"
+                        modulo="compras"
+                        campo-total="monto_final"
+                    />
 
                     <!-- Lector Inteligente OCR de Comprobante (reutilizable) -->
                     <LectorComprobanteForm
@@ -625,6 +977,7 @@ const formatoMoneda = (valor) =>
                         modulo="compras"
                         campo-monto="monto_final"
                         campo-archivo="archivo_comprobante"
+                        :requerido="!saldarForm.es_credito"
                     />
 
                     <div>
@@ -653,6 +1006,133 @@ const formatoMoneda = (valor) =>
                             class="rounded-lg bg-emerald-700 px-4 py-2 font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
                         >
                             {{ saldarForm.processing ? 'Guardando...' : '✓ Confirmar Compra y Sumar al Costo' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- MODAL PARA SUBIR FACTURA / COMPROBANTE FALTANTE EN COMPRA A CRÉDITO -->
+        <div
+            v-if="solicitudCreditoActiva"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            @click.self="cerrarModalDocsCredito"
+        >
+            <div class="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+                <div class="flex items-start justify-between border-b-4 border-amber-500 bg-gray-900 px-5 py-4 text-white">
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <span class="rounded bg-yellow-500 px-2 py-0.5 font-mono text-xs font-extrabold text-gray-950">
+                                {{ solicitudCreditoActiva.placa_mostrar }}
+                            </span>
+                            <span class="text-xs text-gray-300">Solicitud #{{ solicitudCreditoActiva.id }}</span>
+                        </div>
+                        <h3 class="mt-1 text-base font-extrabold">
+                            📤 Regularizar Compra a Crédito
+                        </h3>
+                        <p class="mt-0.5 text-[11px] text-gray-300">
+                            Proveedor: {{ solicitudCreditoActiva.proveedor_nombre }}
+                        </p>
+                    </div>
+                    <button type="button" class="text-gray-400 hover:text-white" @click="cerrarModalDocsCredito">✕</button>
+                </div>
+
+                <form class="flex-1 space-y-3.5 overflow-y-auto p-5 text-xs" @submit.prevent="enviarDocsCredito">
+                    <div class="flex flex-wrap gap-1.5">
+                        <span
+                            v-if="solicitudCreditoActiva.falta_factura"
+                            class="rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 text-[11px] font-bold text-red-800"
+                        >
+                            ⚠ Falta Factura
+                        </span>
+                        <span
+                            v-else
+                            class="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
+                        >
+                            ✓ Factura ya cargada
+                        </span>
+                        <span
+                            v-if="solicitudCreditoActiva.falta_comprobante"
+                            class="rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950"
+                        >
+                            ⚠ Falta Comprobante
+                        </span>
+                        <span
+                            v-else
+                            class="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
+                        >
+                            ✓ Comprobante ya cargado
+                        </span>
+                    </div>
+
+                    <div
+                        v-if="Object.keys(docsCreditoForm.errors).length > 0"
+                        class="rounded-lg border border-red-300 bg-red-50 p-3 text-red-800"
+                    >
+                        <ul class="list-inside list-disc">
+                            <li v-for="(err, k) in docsCreditoForm.errors" :key="k">{{ err }}</li>
+                        </ul>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                            <label class="block font-bold text-gray-700">Número de Factura</label>
+                            <input
+                                v-model="docsCreditoForm.numero_factura"
+                                type="text"
+                                maxlength="80"
+                                placeholder="Ej. 001-002-000123456"
+                                class="mt-1 w-full rounded-lg border-gray-300 text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                            />
+                        </div>
+                        <div>
+                            <label class="block font-bold text-gray-700">Monto final ($)</label>
+                            <input
+                                v-model="docsCreditoForm.monto_final"
+                                type="number"
+                                step="0.01"
+                                min="0.01"
+                                placeholder="Ej. 45.00"
+                                class="mt-1 w-full rounded-lg border-gray-300 text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block font-bold text-gray-700">
+                            📄 {{ solicitudCreditoActiva.falta_factura ? 'Subir Factura (PDF o imagen)' : 'Reemplazar Factura (opcional)' }}
+                        </label>
+                        <input
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png,.webp"
+                            class="mt-1 block w-full text-xs text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-yellow-400 hover:file:bg-gray-800"
+                            @change="docsCreditoForm.archivo_factura = $event.target.files?.[0] || null"
+                        />
+                    </div>
+
+                    <LectorComprobanteForm
+                        :form="docsCreditoForm"
+                        modulo="compras"
+                        campo-monto="monto_final"
+                        campo-archivo="archivo_comprobante"
+                        :requerido="false"
+                    />
+
+                    <div class="flex justify-end gap-2 border-t border-gray-200 pt-3">
+                        <button
+                            type="button"
+                            :disabled="docsCreditoForm.processing"
+                            class="rounded-lg border border-gray-300 bg-white px-4 py-2 font-bold text-gray-700 hover:bg-gray-100"
+                            @click="cerrarModalDocsCredito"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="docsCreditoForm.processing || (!docsCreditoForm.archivo_factura && !docsCreditoForm.archivo_comprobante)"
+                            class="rounded-lg bg-emerald-700 px-4 py-2 font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                            {{ docsCreditoForm.processing ? 'Subiendo...' : '✓ Guardar Documentos' }}
                         </button>
                     </div>
                 </form>

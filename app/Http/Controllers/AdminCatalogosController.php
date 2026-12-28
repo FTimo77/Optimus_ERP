@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\NotariaTarifa;
+use App\Models\Patio;
 use App\Models\ProveedorAlistamiento;
 use App\Models\ProveedorAlistamientoTarifa;
 use Illuminate\Http\RedirectResponse;
@@ -44,6 +46,14 @@ class AdminCatalogosController extends Controller
             'descripcion' => 'Modalidades contractuales de adquisición y cantidad de documentos exigidos.',
             'campos_extra' => ['requiere_documento', 'cantidad_documentos'],
         ],
+        'notarias' => [
+            'tabla' => 'notarias',
+            'pk' => 'id',
+            'titulo' => 'Notarías',
+            'grupo' => 'Comercial y Financiero',
+            'descripcion' => 'Catálogo de notarías disponibles para asignar a proveedores y emitir órdenes de pago.',
+            'campos_extra' => ['numero_notaria', 'ciudad', 'ruc', 'direccion', 'telefono', 'correo'],
+        ],
         'tipo_cliente' => [
             'tabla' => 'tipo_cliente',
             'pk' => 'id_tipo_cliente',
@@ -70,9 +80,10 @@ class AdminCatalogosController extends Controller
         'patio' => [
             'tabla' => 'patios',
             'pk' => 'id_patio',
-            'titulo' => 'Patios / Sucursales',
+            'titulo' => 'Patios y Bodegas',
             'grupo' => 'Vehículos y Operación',
-            'descripcion' => 'Ubicaciones físicas y patios de exhibición del concesionario.',
+            'descripcion' => 'Ubicaciones físicas (patios, bodegas y áreas de alistamiento) del concesionario.',
+            'campos_extra' => ['tipo'],
         ],
         'marca_vehiculo' => [
             'tabla' => 'marca_vehiculos',
@@ -221,6 +232,24 @@ class AdminCatalogosController extends Controller
                 ->groupBy(static fn (ProveedorAlistamientoTarifa $t): string => "{$t->proveedor_tipo}:{$t->proveedor_id}")
             : collect();
 
+        $tarifasNotariaAgrupadas = Schema::hasTable('notaria_tarifas')
+            ? NotariaTarifa::query()
+                ->orderBy('concepto')
+                ->get()
+                ->groupBy('notaria_id')
+            : collect();
+
+        $tiposContrato = Schema::hasTable('tipo_contrato')
+            ? DB::table('tipo_contrato')
+                ->orderBy('nombre')
+                ->get(['id_tipo_contrato', 'nombre'])
+                ->map(static fn (object $tc): array => [
+                    'id_tipo_contrato' => (int) $tc->id_tipo_contrato,
+                    'nombre' => (string) $tc->nombre,
+                ])
+                ->values()
+            : collect();
+
         $clasesVehiculo = Schema::hasTable('clase_vehiculos')
             ? DB::table('clase_vehiculos')
                 ->orderBy('nombre')
@@ -247,7 +276,7 @@ class AdminCatalogosController extends Controller
 
             $registros = $query
                 ->get()
-                ->map(function (object $fila) use ($meta, $tieneActivo, $rubroTarifa, $tarifasAgrupadas): array {
+                ->map(function (object $fila) use ($clave, $meta, $tieneActivo, $rubroTarifa, $tarifasAgrupadas, $tarifasNotariaAgrupadas): array {
                     $idRegistro = (int) $fila->{$meta['pk']};
                     $item = [
                         'id' => $idRegistro,
@@ -281,6 +310,19 @@ class AdminCatalogosController extends Controller
                             ->all();
                     }
 
+                    if ($clave === 'notarias') {
+                        $listaTarifasNotaria = ($tarifasNotariaAgrupadas->get($idRegistro) ?? collect())
+                            ->map(static fn (NotariaTarifa $t): array => [
+                                'id' => $t->id,
+                                'concepto' => $t->concepto,
+                                'monto' => round((float) $t->monto, 2),
+                                'activo' => (bool) $t->activo,
+                            ])
+                            ->values();
+                        $item['tarifas'] = $listaTarifasNotaria->all();
+                        $item['tarifas_activas_count'] = $listaTarifasNotaria->where('activo', true)->count();
+                    }
+
                     return $item;
                 })
                 ->values();
@@ -301,6 +343,7 @@ class AdminCatalogosController extends Controller
         return Inertia::render('Admin/Catalogos/Index', [
             'catalogos' => $catalogos,
             'clasesVehiculo' => $clasesVehiculo,
+            'tiposContrato' => $tiposContrato,
             'success' => session('success'),
         ]);
     }
@@ -311,7 +354,7 @@ class AdminCatalogosController extends Controller
         [$datos, $tarifas] = $this->validarYConstruirDatos($request, $catalogo, $meta);
         $rubroTarifa = self::RUBRO_TARIFA_MAP[$catalogo] ?? null;
 
-        DB::transaction(function () use ($meta, $datos, $tarifas, $rubroTarifa): void {
+        DB::transaction(function () use ($catalogo, $meta, $datos, $tarifas, $rubroTarifa): void {
             $ahora = now();
             if (Schema::hasColumn($meta['tabla'], 'created_at')) {
                 $datos['created_at'] = $ahora;
@@ -324,6 +367,8 @@ class AdminCatalogosController extends Controller
 
             if ($rubroTarifa !== null && $tarifas !== null) {
                 $this->sincronizarTarifasProveedor($rubroTarifa, $nuevoId, $tarifas);
+            } elseif ($catalogo === 'notarias' && $tarifas !== null) {
+                $this->sincronizarTarifasNotaria($nuevoId, $tarifas);
             }
         });
 
@@ -342,7 +387,7 @@ class AdminCatalogosController extends Controller
         [$datos, $tarifas] = $this->validarYConstruirDatos($request, $catalogo, $meta, $id);
         $rubroTarifa = self::RUBRO_TARIFA_MAP[$catalogo] ?? null;
 
-        DB::transaction(function () use ($meta, $id, $datos, $tarifas, $rubroTarifa): void {
+        DB::transaction(function () use ($catalogo, $meta, $id, $datos, $tarifas, $rubroTarifa): void {
             if (Schema::hasColumn($meta['tabla'], 'updated_at')) {
                 $datos['updated_at'] = now();
             }
@@ -354,6 +399,8 @@ class AdminCatalogosController extends Controller
 
             if ($rubroTarifa !== null && $tarifas !== null) {
                 $this->sincronizarTarifasProveedor($rubroTarifa, $id, $tarifas);
+            } elseif ($catalogo === 'notarias' && $tarifas !== null) {
+                $this->sincronizarTarifasNotaria($id, $tarifas);
             }
         });
 
@@ -429,9 +476,26 @@ class AdminCatalogosController extends Controller
             $reglas['descripcion'] = ['nullable', 'string', 'max:255'];
         }
 
+        if ($catalogo === 'patio' && Schema::hasColumn($meta['tabla'], 'tipo')) {
+            $reglas['tipo'] = ['nullable', 'string', Rule::in(Patio::TIPOS)];
+        }
+
         if ($catalogo === 'tipo_contrato') {
             $reglas['requiere_documento'] = ['required', 'boolean'];
             $reglas['cantidad_documentos'] = ['nullable', 'integer', 'min:0', 'max:5'];
+        }
+
+        if ($catalogo === 'notarias') {
+            $reglas['numero_notaria'] = ['nullable', 'string', 'max:50'];
+            $reglas['ciudad'] = ['nullable', 'string', 'max:100'];
+            $reglas['ruc'] = ['nullable', 'string', 'max:20'];
+            $reglas['direccion'] = ['nullable', 'string', 'max:255'];
+            $reglas['telefono'] = ['nullable', 'string', 'max:40'];
+            $reglas['correo'] = ['nullable', 'email', 'max:120'];
+            $reglas['tarifas_notaria'] = ['nullable', 'array', 'max:50'];
+            $reglas['tarifas_notaria.*.concepto'] = ['required', 'string', 'max:150'];
+            $reglas['tarifas_notaria.*.monto'] = ['required', 'numeric', 'min:0', 'max:99999999.99'];
+            $reglas['tarifas_notaria.*.activo'] = ['nullable', 'boolean'];
         }
 
         if ($catalogo === 'tasas_interes') {
@@ -490,9 +554,17 @@ class AdminCatalogosController extends Controller
             $datos['activo'] = array_key_exists('activo', $validated) ? (bool) $validated['activo'] : true;
         }
 
+        if ($catalogo === 'patio' && Schema::hasColumn($meta['tabla'], 'tipo')) {
+            $datos['tipo'] = (string) ($validated['tipo'] ?? Patio::TIPO_PATIO);
+        }
+
         if (in_array('descripcion', $meta['campos_extra'] ?? [], true) && Schema::hasColumn($meta['tabla'], 'descripcion')) {
             $desc = trim((string) ($validated['descripcion'] ?? ''));
             $datos['descripcion'] = $desc === '' ? null : $desc;
+        }
+
+        if ($catalogo === 'patio' && Schema::hasColumn($meta['tabla'], 'tipo')) {
+            $reglas['tipo'] = ['nullable', 'string', Rule::in(Patio::TIPOS)];
         }
 
         if ($catalogo === 'tipo_contrato') {
@@ -501,6 +573,13 @@ class AdminCatalogosController extends Controller
             if (Schema::hasColumn($meta['tabla'], 'cantidad_documentos')) {
                 $cantidad = $requiere ? max(1, (int) ($validated['cantidad_documentos'] ?? 1)) : 0;
                 $datos['cantidad_documentos'] = $cantidad;
+            }
+        }
+
+        if ($catalogo === 'notarias') {
+            foreach (['numero_notaria', 'ciudad', 'ruc', 'direccion', 'telefono', 'correo'] as $campoNotaria) {
+                $valor = trim((string) ($validated[$campoNotaria] ?? ''));
+                $datos[$campoNotaria] = $valor === '' ? null : $valor;
             }
         }
 
@@ -575,7 +654,73 @@ class AdminCatalogosController extends Controller
             }
         }
 
+        if ($catalogo === 'notarias' && $request->has('tarifas_notaria')) {
+            $tarifasNormalizadas = [];
+            foreach ($validated['tarifas_notaria'] ?? [] as $fila) {
+                $concepto = trim((string) ($fila['concepto'] ?? ''));
+                if ($concepto === '') {
+                    continue;
+                }
+                $tarifasNormalizadas[] = [
+                    'concepto' => $concepto,
+                    'monto' => round((float) ($fila['monto'] ?? 0), 2),
+                    'activo' => array_key_exists('activo', $fila) ? (bool) $fila['activo'] : true,
+                ];
+            }
+        }
+
         return [$datos, $tarifasNormalizadas];
+    }
+
+    /**
+     * Sincroniza de forma atómica las tarifas por tipo de contrato de una notaría.
+     *
+     * @param  list<array{concepto: string, monto: float, activo: bool}>  $tarifas
+     */
+    private function sincronizarTarifasNotaria(int $notariaId, array $tarifas): void
+    {
+        if (! Schema::hasTable('notaria_tarifas')) {
+            return;
+        }
+
+        $vigentes = [];
+        foreach ($tarifas as $fila) {
+            $concepto = trim((string) ($fila['concepto'] ?? ''));
+            if ($concepto === '') {
+                continue;
+            }
+            $clave = mb_strtolower($concepto, 'UTF-8');
+            $vigentes[$clave] = [
+                'concepto' => $concepto,
+                'monto' => round((float) ($fila['monto'] ?? 0), 2),
+                'activo' => (bool) ($fila['activo'] ?? true),
+            ];
+        }
+
+        $existentes = NotariaTarifa::query()
+            ->where('notaria_id', $notariaId)
+            ->get()
+            ->keyBy(static fn (NotariaTarifa $t): string => mb_strtolower(trim($t->concepto), 'UTF-8'));
+
+        $idsConservar = [];
+        foreach ($vigentes as $clave => $datos) {
+            $actual = $existentes->get($clave);
+            if ($actual !== null) {
+                $actual->update($datos);
+                $idsConservar[] = $actual->id;
+            } else {
+                $nueva = NotariaTarifa::query()->create([
+                    'notaria_id' => $notariaId,
+                    ...$datos,
+                ]);
+                $idsConservar[] = $nueva->id;
+            }
+        }
+
+        NotariaTarifa::query()
+            ->where('notaria_id', $notariaId)
+            ->when($idsConservar !== [], static fn ($q) => $q->whereNotIn('id', $idsConservar))
+            ->delete();
     }
 
     /**

@@ -18,6 +18,7 @@ use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_combustible;
 use App\Models\Tipo_movimiento;
 use App\Models\Transmision;
+use App\Models\UbicacionMovimiento;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
@@ -26,7 +27,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class ConductorService
@@ -84,12 +87,38 @@ class ConductorService
         $coloresPorId = $ordenesSinVehiculo->isNotEmpty() ? DB::table('color_vehiculos')->pluck('nombre', 'id_color') : collect();
         $proveedoresPorId = $ordenesSinVehiculo->isNotEmpty() ? DB::table('proveedores')->pluck('nombre', 'id_proveedor') : collect();
 
+        $placasOrdenes = $ordenes
+            ->map(static fn (AlistamientoVehiculo $o): ?string => $o->id_vehiculo ?? $o->placa_referencia)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        $movimientosActivosPorPlaca = ($placasOrdenes !== [] && Schema::hasTable('ubicacion_movimientos'))
+            ? UbicacionMovimiento::query()
+                ->whereIn('vehiculo_id', $placasOrdenes)
+                ->whereIn('estado', [
+                    UbicacionMovimiento::ESTADO_AUTORIZADO_EN_TRASLADO,
+                    UbicacionMovimiento::ESTADO_PENDIENTE_APROBACION,
+                ])
+                ->orderByDesc('id')
+                ->get()
+                ->unique('vehiculo_id')
+                ->keyBy('vehiculo_id')
+            : collect();
+
+        $patioAlistamientoDefault = Patio::query()
+            ->whereRaw('LOWER(nombre) = ?', ['alistamiento'])
+            ->first(['id_patio', 'nombre', ...(Schema::hasColumn('patios', 'tipo') ? ['tipo'] : [])]);
+
         $listado = $ordenes->map(function (AlistamientoVehiculo $orden) use (
             $totalItemsBase,
             $marcasPorId,
             $clasesPorId,
             $coloresPorId,
             $proveedoresPorId,
+            $movimientosActivosPorPlaca,
+            $patioAlistamientoDefault,
         ): array {
             $vehiculo = $orden->vehiculo;
             $validacion = $orden->validacionDocumento;
@@ -201,6 +230,33 @@ class ConductorService
                 'fotos_recepcion' => $fotosRecepcion,
                 'alertas_compras_activas_count' => (int) ($orden->alertas_compras_activas_count ?? 0),
                 'custodia_actual' => $custodiaActual,
+                'ubicacion_destino_sugerida' => (function () use ($movimientosActivosPorPlaca, $placa, $orden, $patioAlistamientoDefault): array {
+                    /** @var UbicacionMovimiento|null $movActivo */
+                    $movActivo = $movimientosActivosPorPlaca->get($placa);
+                    if ($movActivo !== null) {
+                        return [
+                            'movimiento_id' => $movActivo->id,
+                            'tipo' => $movActivo->ubicacion_destino_tipo,
+                            'id' => $movActivo->ubicacion_destino_id,
+                            'nombre' => $movActivo->ubicacion_destino_nombre,
+                        ];
+                    }
+                    if ($orden->patioDestino !== null) {
+                        return [
+                            'movimiento_id' => null,
+                            'tipo' => 'patio',
+                            'id' => (int) $orden->patioDestino->id_patio,
+                            'nombre' => $orden->patioDestino->nombre,
+                        ];
+                    }
+
+                    return [
+                        'movimiento_id' => null,
+                        'tipo' => 'patio',
+                        'id' => $patioAlistamientoDefault !== null ? (int) $patioAlistamientoDefault->id_patio : null,
+                        'nombre' => $patioAlistamientoDefault?->nombre ?? 'Alistamiento',
+                    ];
+                })(),
                 'completados_count' => $completados,
                 'total_items' => $totalItemsBase,
                 'tiempo_asignado' => $fechaInicio?->diffForHumans(now(), true) ?? 'Recién asignado',
@@ -219,7 +275,10 @@ class ConductorService
 
         return [
             'ordenes' => $listado,
-            'patios' => Patio::query()->orderBy('nombre')->get(['id_patio', 'nombre']),
+            'patios' => Patio::query()
+                ->when(Schema::hasColumn('patios', 'activo'), static fn ($q) => $q->where('activo', true))
+                ->orderBy('nombre')
+                ->get(['id_patio', 'nombre', ...(Schema::hasColumn('patios', 'tipo') ? ['tipo'] : [])]),
             'usuariosAdministrativos' => User::query()
                 ->with('patio:id_patio,nombre')
                 ->whereHas('roles', static fn ($q) => $q->whereIn('name', [
@@ -388,8 +447,12 @@ class ConductorService
                     ? trim((string) $validated['observaciones'])
                     : null;
 
+                $ubicacionConfirmada = $entregarAlistamiento
+                    ? $this->resolverUbicacionEntregaConfirmada($validated)
+                    : null;
+
                 $patioTransitorio = $entregarAlistamiento
-                    ? Patio::firstOrCreate(['nombre' => 'Alistamiento'])
+                    ? ($ubicacionConfirmada['patio'] ?? Patio::firstOrCreate(['nombre' => 'Alistamiento']))
                     : null;
                 $ahora = now();
 
@@ -415,6 +478,16 @@ class ConductorService
                         $patioTransitorio,
                         $ahora,
                     );
+
+                    if ($ubicacionConfirmada !== null && $ordenBloqueada->vehiculo !== null) {
+                        $this->aplicarUbicacionConfirmadaYCompletarMovimiento(
+                            $usuario,
+                            $ordenBloqueada->vehiculo,
+                            $ubicacionConfirmada,
+                            $observaciones,
+                            $ahora,
+                        );
+                    }
 
                     $this->sincronizarSolicitudBodega(
                         $usuario,
@@ -486,6 +559,127 @@ class ConductorService
         return $entregarAlistamiento
             ? "Entrega confirmada para {$placaTexto}. La unidad pasó a la bandeja de Alistamiento.{$sufijoCompras}"
             : "Avance de recepción guardado para {$placaTexto}.{$sufijoCompras}";
+    }
+
+    /**
+     * Resuelve la ubicación física confirmada por el conductor al finalizar la entrega.
+     *
+     * @param  array<string, mixed>  $validated
+     * @return array{tipo: string, id: ?int, nombre: string, patio: ?Patio}
+     */
+    private function resolverUbicacionEntregaConfirmada(array $validated): array
+    {
+        $tipoRaw = trim((string) ($validated['ubicacion_confirmada_tipo'] ?? ''));
+        $idRaw = isset($validated['ubicacion_confirmada_id']) && is_numeric($validated['ubicacion_confirmada_id'])
+            ? (int) $validated['ubicacion_confirmada_id']
+            : null;
+        $nombreRaw = trim((string) ($validated['ubicacion_confirmada_nombre'] ?? ''));
+
+        if ($tipoRaw === UbicacionMovimiento::TIPO_PROVEEDOR_SERVICIO) {
+            if ($nombreRaw === '') {
+                throw ValidationException::withMessages([
+                    'ubicacion_confirmada_nombre' => 'Debes indicar el nombre de la ubicación del proveedor de servicio.',
+                ]);
+            }
+
+            return [
+                'tipo' => UbicacionMovimiento::TIPO_PROVEEDOR_SERVICIO,
+                'id' => null,
+                'nombre' => $nombreRaw,
+                'patio' => null,
+            ];
+        }
+
+        if ($idRaw !== null) {
+            $patio = Patio::query()->findOrFail($idRaw);
+            $tipoReal = ($patio->tipo ?? Patio::TIPO_PATIO) === Patio::TIPO_BODEGA
+                ? UbicacionMovimiento::TIPO_BODEGA
+                : UbicacionMovimiento::TIPO_PATIO;
+
+            return [
+                'tipo' => $tipoReal,
+                'id' => (int) $patio->id_patio,
+                'nombre' => (string) $patio->nombre,
+                'patio' => $patio,
+            ];
+        }
+
+        $patioDefault = Patio::firstOrCreate(['nombre' => 'Alistamiento']);
+
+        return [
+            'tipo' => UbicacionMovimiento::TIPO_PATIO,
+            'id' => (int) $patioDefault->id_patio,
+            'nombre' => (string) $patioDefault->nombre,
+            'patio' => $patioDefault,
+        ];
+    }
+
+    /**
+     * Actualiza la ubicación física real del vehículo, completa el movimiento activo en `ubicacion_movimientos`
+     * (si existe) y deja trazabilidad en el Kardex (`movimientos_vehiculos`).
+     *
+     * @param  array{tipo: string, id: ?int, nombre: string, patio: ?Patio}  $ubicacionConfirmada
+     */
+    private function aplicarUbicacionConfirmadaYCompletarMovimiento(
+        User $usuario,
+        Vehiculo $vehiculo,
+        array $ubicacionConfirmada,
+        ?string $observaciones,
+        Carbon $ahora,
+    ): void {
+        $datosVehiculo = [];
+        if (Schema::hasColumn('vehiculos', 'ubicacion_actual_tipo')) {
+            $datosVehiculo['ubicacion_actual_tipo'] = $ubicacionConfirmada['tipo'];
+            $datosVehiculo['ubicacion_actual_nombre'] = $ubicacionConfirmada['nombre'];
+        }
+        if (
+            in_array($ubicacionConfirmada['tipo'], [UbicacionMovimiento::TIPO_PATIO, UbicacionMovimiento::TIPO_BODEGA], true)
+            && $ubicacionConfirmada['id'] !== null
+        ) {
+            $datosVehiculo['id_patio'] = $ubicacionConfirmada['id'];
+        }
+
+        if ($datosVehiculo !== []) {
+            $vehiculo->update($datosVehiculo);
+        }
+
+        if (Schema::hasTable('ubicacion_movimientos')) {
+            $movActivo = UbicacionMovimiento::query()
+                ->where('vehiculo_id', $vehiculo->id_vehiculo)
+                ->whereIn('estado', [
+                    UbicacionMovimiento::ESTADO_AUTORIZADO_EN_TRASLADO,
+                    UbicacionMovimiento::ESTADO_PENDIENTE_APROBACION,
+                ])
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+
+            if ($movActivo !== null) {
+                $movActivo->update([
+                    'ubicacion_destino_tipo' => $ubicacionConfirmada['tipo'],
+                    'ubicacion_destino_id' => $ubicacionConfirmada['id'],
+                    'ubicacion_destino_nombre' => $ubicacionConfirmada['nombre'],
+                    'responsable_traslado_id' => $movActivo->responsable_traslado_id ?? $usuario->id,
+                    'estado' => UbicacionMovimiento::ESTADO_COMPLETADO,
+                    'fecha_entrega' => $ahora,
+                    'observaciones' => $observaciones ?: $movActivo->observaciones,
+                ]);
+            }
+        }
+
+        $tipoMovUbicacion = Tipo_movimiento::firstOrCreate(['nombre' => 'Entrega Física Confirmada por Conductor']);
+        Movimientos_vehiculo::create([
+            'id_vehiculo' => $vehiculo->id_vehiculo,
+            'id_tipo_movimiento' => $tipoMovUbicacion->id_tipo_movimiento,
+            'id_usuario' => $usuario->id,
+            'descripcion' => sprintf(
+                'Conductor %s confirmó ubicación física de entrega: %s (%s).',
+                $usuario->name,
+                $ubicacionConfirmada['nombre'],
+                $ubicacionConfirmada['tipo'],
+            ),
+            'fecha_movimiento' => $ahora,
+        ]);
     }
 
     private function verificarAccesoOrden(User $usuario, AlistamientoVehiculo $alistamiento, string $mensaje): void
@@ -593,8 +787,17 @@ class ConductorService
             $cantLlaves = max(1, (int) $docNormalizado['cantidad_llaves_recibidas']);
             $etiquetasRecibidas[] = "Llaves ({$cantLlaves})";
 
+            $updatesLlaves = [];
             if ((int) ($vehiculoOficial->cantidad_llaves_confirmadas ?? 0) < $cantLlaves) {
-                $vehiculoOficial->update(['cantidad_llaves_confirmadas' => $cantLlaves]);
+                $updatesLlaves['cantidad_llaves_confirmadas'] = $cantLlaves;
+            }
+            if (! empty($docNormalizado['estado_duplicado_llave'])) {
+                $updatesLlaves['recibio_duplicado'] = (bool) ($docNormalizado['recibio_duplicado'] ?? false);
+                $updatesLlaves['tiene_segunda_llave'] = (bool) ($docNormalizado['tiene_segunda_llave'] ?? false);
+                $updatesLlaves['estado_duplicado_llave'] = (string) $docNormalizado['estado_duplicado_llave'];
+            }
+            if ($updatesLlaves !== []) {
+                $vehiculoOficial->update($updatesLlaves);
             }
         } else {
             $etiquetasFaltantes[] = 'Llaves';

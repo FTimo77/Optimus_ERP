@@ -12,6 +12,10 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    tiposContrato: {
+        type: Array,
+        default: () => [],
+    },
     success: {
         type: String,
         default: null,
@@ -48,6 +52,10 @@ const itemsFiltrados = computed(() => {
         String(item.nombre || '').toLowerCase().includes(termino)
         || String(item.descripcion || '').toLowerCase().includes(termino)
         || String(item.ruc_ci || '').toLowerCase().includes(termino)
+        || String(item.ruc || '').toLowerCase().includes(termino)
+        || String(item.numero_notaria || '').toLowerCase().includes(termino)
+        || String(item.ciudad || '').toLowerCase().includes(termino)
+        || String(item.correo || '').toLowerCase().includes(termino)
         || String(item.telefono || '').toLowerCase().includes(termino)
         || String(item.direccion || '').toLowerCase().includes(termino),
     );
@@ -55,8 +63,13 @@ const itemsFiltrados = computed(() => {
 
 const form = useForm({
     nombre: '',
+    tipo: 'patio',
     descripcion: '',
     ruc_ci: '',
+    numero_notaria: '',
+    ciudad: '',
+    ruc: '',
+    correo: '',
     telefono: '',
     direccion: '',
     modalidad_cobro: 'por_orden',
@@ -65,6 +78,7 @@ const form = useForm({
     tarifa_referencial: '',
     tarifa_por_pieza: '',
     tarifas: [],
+    tarifas_notaria: [],
     activo: true,
     requiere_documento: true,
     cantidad_documentos: 1,
@@ -84,11 +98,13 @@ const abrirCrear = () => {
     itemEditando.value = null;
     form.reset();
     form.clearErrors();
+    form.tipo = 'patio';
     form.activo = true;
     form.modalidad_cobro = catalogoActual.value?.clave === 'proveedores_tapiceria' ? 'por_pieza' : 'por_orden';
     form.tarifa_base = '';
     form.tarifa_esponja_base = '';
     form.tarifas = [];
+    form.tarifas_notaria = [];
     form.requiere_documento = true;
     form.cantidad_documentos = 1;
     modalAbierto.value = true;
@@ -98,8 +114,13 @@ const abrirEditar = (item) => {
     itemEditando.value = item;
     form.clearErrors();
     form.nombre = item.nombre ?? '';
+    form.tipo = item.tipo ?? 'patio';
     form.descripcion = item.descripcion ?? '';
     form.ruc_ci = item.ruc_ci ?? '';
+    form.numero_notaria = item.numero_notaria ?? '';
+    form.ciudad = item.ciudad ?? '';
+    form.ruc = item.ruc ?? '';
+    form.correo = item.correo ?? '';
     form.telefono = item.telefono ?? '';
     form.direccion = item.direccion ?? '';
     form.modalidad_cobro = item.modalidad_cobro ?? 'por_orden';
@@ -115,7 +136,7 @@ const abrirEditar = (item) => {
     form.tarifa_por_pieza = item.tarifa_por_pieza !== null && item.tarifa_por_pieza !== undefined
         ? Number(item.tarifa_por_pieza)
         : '';
-    form.tarifas = Array.isArray(item.tarifas)
+    form.tarifas = Array.isArray(item.tarifas) && catalogoActual.value?.clave !== 'notarias'
         ? item.tarifas.map((t) => ({
             id_clase: t.id_clase ?? '',
             modalidad_cobro: t.modalidad_cobro || 'por_orden',
@@ -124,6 +145,13 @@ const abrirEditar = (item) => {
                 ? Number(t.precio_esponja)
                 : '',
             descripcion_item: t.descripcion_item ?? '',
+        }))
+        : [];
+    form.tarifas_notaria = catalogoActual.value?.clave === 'notarias' && Array.isArray(item.tarifas)
+        ? item.tarifas.map((t) => ({
+            concepto: t.concepto ?? '',
+            monto: t.monto ?? '',
+            activo: t.activo !== undefined ? Boolean(t.activo) : true,
         }))
         : [];
     form.activo = Boolean(item.activo ?? true);
@@ -137,6 +165,18 @@ const abrirEditar = (item) => {
     form.plazo_minimo_meses = Number(item.plazo_minimo_meses ?? 1);
     form.plazo_maximo_meses = Number(item.plazo_maximo_meses ?? 48);
     modalAbierto.value = true;
+};
+
+const agregarFilaTarifaNotaria = () => {
+    form.tarifas_notaria.push({
+        concepto: '',
+        monto: '',
+        activo: true,
+    });
+};
+
+const quitarFilaTarifaNotaria = (idx) => {
+    form.tarifas_notaria.splice(idx, 1);
 };
 
 const agregarFilaTarifa = () => {
@@ -206,6 +246,19 @@ const esCatalogoRubroUnificado = (clave) =>
 
 const esCatalogoTarifaReferencial = (clave) =>
     ['proveedores_lavanderia', 'proveedores_pulido', 'proveedores_limpieza_interiores'].includes(clave);
+
+const etiquetaTipoPatio = (tipo) =>
+    ({
+        patio: 'Patio',
+        bodega: 'Bodega',
+        alistamiento: 'Alistamiento',
+    })[tipo] || 'Patio';
+
+const claseBadgeTipoPatio = (tipo) => {
+    if (tipo === 'bodega') return 'border-amber-300 bg-amber-100 text-amber-900';
+    if (tipo === 'alistamiento') return 'border-indigo-300 bg-indigo-100 text-indigo-900';
+    return 'border-emerald-300 bg-emerald-100 text-emerald-900';
+};
 </script>
 
 <template>
@@ -311,6 +364,7 @@ const esCatalogoTarifaReferencial = (clave) =>
                                         <tr>
                                             <th class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">ID</th>
                                             <th class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Nombre</th>
+                                            <th v-if="catalogoActual.clave === 'patio'" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Tipo</th>
                                             <th v-if="tieneCampo('descripcion')" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Descripción</th>
                                             <th v-if="catalogoActual.clave === 'tipo_contrato'" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Documentos</th>
                                             <th v-if="catalogoActual.clave === 'tasas_interes'" class="px-4 py-2.5 text-left text-[10px] font-bold uppercase tracking-wider">Tasas y Plazo</th>
@@ -331,6 +385,14 @@ const esCatalogoTarifaReferencial = (clave) =>
                                             </td>
                                             <td class="px-4 py-3 font-bold text-gray-900">
                                                 {{ item.nombre }}
+                                            </td>
+                                            <td v-if="catalogoActual.clave === 'patio'" class="whitespace-nowrap px-4 py-3">
+                                                <span
+                                                    class="inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                                                    :class="claseBadgeTipoPatio(item.tipo)"
+                                                >
+                                                    {{ etiquetaTipoPatio(item.tipo) }}
+                                                </span>
                                             </td>
                                             <td v-if="tieneCampo('descripcion')" class="max-w-xs px-4 py-3 text-gray-600">
                                                 {{ item.descripcion || '—' }}
@@ -403,6 +465,24 @@ const esCatalogoTarifaReferencial = (clave) =>
                                                 </div>
                                                 <div v-if="item.direccion" class="mt-0.5 text-[10px] text-gray-500">
                                                     📍 {{ item.direccion }}
+                                                </div>
+                                                <div
+                                                    v-if="catalogoActual.clave === 'notarias'"
+                                                    class="mt-0.5 flex flex-wrap gap-x-2 text-[10px] text-gray-600"
+                                                >
+                                                    <span v-if="item.numero_notaria">N° {{ item.numero_notaria }}</span>
+                                                    <span v-if="item.ciudad">{{ item.ciudad }}</span>
+                                                    <span v-if="item.ruc" class="font-mono">RUC: {{ item.ruc }}</span>
+                                                    <span v-if="item.telefono">📞 {{ item.telefono }}</span>
+                                                    <span v-if="item.correo">✉ {{ item.correo }}</span>
+                                                    <span
+                                                        class="inline-flex items-center rounded-full border px-2 py-0.2 font-bold"
+                                                        :class="(item.tarifas_activas_count || 0) > 0
+                                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                                            : 'border-amber-300 bg-amber-50 text-amber-800'"
+                                                    >
+                                                        {{ item.tarifas_activas_count || 0 }} tarifa(s) activa(s)
+                                                    </span>
                                                 </div>
                                             </td>
                                             <td v-if="catalogoActual.soporta_activo" class="whitespace-nowrap px-4 py-3 text-center">
@@ -494,6 +574,20 @@ const esCatalogoTarifaReferencial = (clave) =>
                         />
                     </div>
 
+                    <div v-if="catalogoActual.clave === 'patio'">
+                        <label for="cat-tipo-patio" class="block text-xs font-semibold text-gray-700">Tipo de ubicación *</label>
+                        <select
+                            id="cat-tipo-patio"
+                            v-model="form.tipo"
+                            required
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-indigo-500 focus:ring-indigo-500"
+                        >
+                            <option value="patio">Patio</option>
+                            <option value="bodega">Bodega</option>
+                            <option value="alistamiento">Alistamiento</option>
+                        </select>
+                    </div>
+
                     <div v-if="tieneCampo('descripcion')">
                         <label for="cat-descripcion" class="block text-xs font-semibold text-gray-700">Descripción (opcional)</label>
                         <input
@@ -549,6 +643,114 @@ const esCatalogoTarifaReferencial = (clave) =>
                             <div>
                                 <label class="block text-[11px] font-semibold text-gray-700">Plazo máx.</label>
                                 <input v-model.number="form.plazo_maximo_meses" type="number" min="1" max="120" required class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Campos específicos de Notarías -->
+                    <div
+                        v-if="catalogoActual.clave === 'notarias'"
+                        class="grid grid-cols-1 gap-3 rounded-md border border-gray-200 bg-gray-50 p-3 sm:grid-cols-2"
+                    >
+                        <div>
+                            <label class="block text-[11px] font-semibold text-gray-700">Número de notaría</label>
+                            <input v-model="form.numero_notaria" type="text" maxlength="50" placeholder="Ej. Notaría 5ta" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-gray-700">Ciudad</label>
+                            <input v-model="form.ciudad" type="text" maxlength="100" placeholder="Ej. Quito" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-gray-700">RUC</label>
+                            <input v-model="form.ruc" type="text" maxlength="20" placeholder="1790000000001" class="mt-0.5 block w-full rounded-md border-gray-300 font-mono text-xs" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-gray-700">Teléfono</label>
+                            <input v-model="form.telefono" type="text" maxlength="40" placeholder="0999999999" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-gray-700">Correo electrónico</label>
+                            <input v-model="form.correo" type="email" maxlength="120" placeholder="contacto@notaria.ec" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-gray-700">Dirección</label>
+                            <input v-model="form.direccion" type="text" maxlength="255" placeholder="Av. Principal y Calle" class="mt-0.5 block w-full rounded-md border-gray-300 text-xs" />
+                        </div>
+
+                        <!-- Tarifas de la notaría -->
+                        <div class="space-y-2.5 rounded-md border border-amber-200 bg-amber-50/50 p-3 sm:col-span-2">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h4 class="text-[11px] font-bold uppercase tracking-wide text-amber-950">
+                                        Tarifas de la notaría (por tipo de contrato)
+                                    </h4>
+                                    <p class="text-[10px] text-amber-900/80">
+                                        Al aprobar un expediente se usará la tarifa activa coincidente con el tipo de contrato seleccionado.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="rounded bg-gray-900 px-2.5 py-1 text-[11px] font-bold text-yellow-400 hover:bg-gray-800"
+                                    @click="agregarFilaTarifaNotaria"
+                                >
+                                    + Agregar tarifa
+                                </button>
+                            </div>
+
+                            <datalist id="catalogo-tipos-contrato-notaria">
+                                <option v-for="tc in tiposContrato" :key="tc.id_tipo_contrato" :value="tc.nombre" />
+                            </datalist>
+
+                            <p v-if="!form.tarifas_notaria.length" class="text-[11px] text-gray-500">
+                                Aún no hay tarifas configuradas para esta notaría.
+                            </p>
+
+                            <div v-else class="space-y-2">
+                                <div
+                                    v-for="(tarifa, idx) in form.tarifas_notaria"
+                                    :key="idx"
+                                    class="grid grid-cols-1 items-center gap-2 rounded border border-amber-200/80 bg-white p-2 sm:grid-cols-12"
+                                >
+                                    <div class="sm:col-span-6">
+                                        <input
+                                            v-model="tarifa.concepto"
+                                            type="text"
+                                            list="catalogo-tipos-contrato-notaria"
+                                            maxlength="150"
+                                            required
+                                            placeholder="Tipo de contrato / concepto"
+                                            class="block w-full rounded-md border-gray-300 text-xs"
+                                        />
+                                    </div>
+                                    <div class="sm:col-span-3">
+                                        <input
+                                            v-model="tarifa.monto"
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            required
+                                            placeholder="0.00"
+                                            class="block w-full rounded-md border-gray-300 font-mono text-xs"
+                                        />
+                                    </div>
+                                    <div class="flex items-center justify-between gap-2 sm:col-span-3">
+                                        <label class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700">
+                                            <input
+                                                v-model="tarifa.activo"
+                                                type="checkbox"
+                                                class="rounded border-gray-300 text-yellow-500 focus:ring-yellow-500"
+                                            />
+                                            Activa
+                                        </label>
+                                        <button
+                                            type="button"
+                                            class="rounded px-2 py-0.5 text-[11px] font-bold text-red-600 hover:bg-red-50"
+                                            @click="quitarFilaTarifaNotaria(idx)"
+                                        >
+                                            Quitar
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>

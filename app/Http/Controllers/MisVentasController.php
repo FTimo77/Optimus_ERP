@@ -12,6 +12,7 @@ use App\Models\Metodo_pago as MetodoPago;
 use App\Models\Movimientos_vehiculo;
 use App\Models\PagoCredito;
 use App\Models\PagoVenta;
+use App\Models\SolicitudCompraAlistamiento;
 use App\Models\TasaInteres;
 use App\Models\Tipo_movimiento;
 use App\Models\Tipo_transaccion as TipoTransaccion;
@@ -23,6 +24,7 @@ use App\Models\Vehiculo;
 use App\Models\Venta;
 use App\Services\ActaEntregaVehiculoService;
 use App\Services\ConstanciaVentaGeneratorService;
+use App\Services\ContabilidadService;
 use App\Services\PagareGeneratorService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -1217,7 +1219,7 @@ class MisVentasController extends Controller
                 $pagosConCaja = [];
 
                 foreach ($pagosPreparados as $pagoData) {
-                    PagoVenta::create([
+                    $pagoVentaCreado = PagoVenta::create([
                         'id_venta' => $ventaBloqueada->id_venta,
                         'id_vehiculo' => $ventaBloqueada->id_vehiculo,
                         'ruta_comprobante' => $pagoData['ruta_comprobante'],
@@ -1225,6 +1227,21 @@ class MisVentasController extends Controller
                         'tipo_pago' => $pagoData['tipo_pago'],
                         'fecha_pago' => $pagoData['fecha_pago'],
                         'registrado_por' => $request->user()->id,
+                    ]);
+
+                    app(ContabilidadService::class)->registrarDesdeModulo([
+                        'tipo_movimiento' => 'ingreso',
+                        'origen_modulo' => 'Ventas',
+                        'referencia_tabla' => 'pagos_ventas',
+                        'referencia_id' => $pagoVentaCreado->id_pago_venta,
+                        'id_vehiculo' => $ventaBloqueada->id_vehiculo,
+                        'user_id' => $request->user()->id,
+                        'fecha_emision_factura' => $pagoData['fecha_pago'],
+                        'total_factura' => (float) $pagoData['monto'],
+                        'fecha_hora_comprobante' => $pagoData['fecha_pago'],
+                        'nombre_pagador' => $ventaBloqueada->cliente?->nombre_completo,
+                        'ruta_comprobante' => $pagoData['ruta_comprobante'],
+                        'estado' => 'pagado',
                     ]);
 
                     $transaccionCaja = null;
@@ -1256,12 +1273,19 @@ class MisVentasController extends Controller
                 if (! $requiereAprobacionCredito) {
                     $nombreEstadoFinalVehiculo = $esReserva
                         ? 'Reservado'
-                        : 'Pendiente entrega documentación física';
+                        : 'Vendido';
                     $estadoFinalVehiculo = EstadoVehiculo::firstOrCreate(['nombre' => $nombreEstadoFinalVehiculo]);
 
                     Vehiculo::query()
                         ->where('id_vehiculo', $ventaBloqueada->id_vehiculo)
                         ->update(['id_estado' => $estadoFinalVehiculo->id_estado]);
+
+                    if ($nombreEstadoFinalVehiculo === 'Vendido') {
+                        $vehiculoVendido = Vehiculo::query()->find($ventaBloqueada->id_vehiculo);
+                        if ($vehiculoVendido !== null) {
+                            SolicitudCompraAlistamiento::liberarRepuestosPorVenta($vehiculoVendido, $request->user());
+                        }
+                    }
                 }
 
                 $nuevoEstadoVenta = $requiereAprobacionCredito
@@ -1405,11 +1429,18 @@ class MisVentasController extends Controller
             if ($esAprobado) {
                 $nombreEstadoFinalVehiculo = $esReserva
                     ? 'Reservado'
-                    : 'Pendiente entrega documentación física';
+                    : 'Vendido';
                 $estadoFinalVehiculo = EstadoVehiculo::firstOrCreate(['nombre' => $nombreEstadoFinalVehiculo]);
                 Vehiculo::query()
                     ->where('id_vehiculo', $ventaBloqueada->id_vehiculo)
                     ->update(['id_estado' => $estadoFinalVehiculo->id_estado]);
+
+                if ($nombreEstadoFinalVehiculo === 'Vendido') {
+                    $vehiculoVendido = Vehiculo::query()->find($ventaBloqueada->id_vehiculo);
+                    if ($vehiculoVendido !== null) {
+                        SolicitudCompraAlistamiento::liberarRepuestosPorVenta($vehiculoVendido, $request->user());
+                    }
+                }
             }
 
             if (Schema::hasColumn('creditos', 'id_venta')) {
@@ -1504,7 +1535,7 @@ class MisVentasController extends Controller
 
                 $fechaPago = $validated['fecha_pago'] ?? now()->toDateString();
 
-                PagoVenta::create([
+                $pagoVentaAbono = PagoVenta::create([
                     'id_venta' => $ventaBloqueada->id_venta,
                     'id_vehiculo' => $ventaBloqueada->id_vehiculo,
                     'ruta_comprobante' => $ruta,
@@ -1512,6 +1543,21 @@ class MisVentasController extends Controller
                     'tipo_pago' => $ventaBloqueada->forma_pago === 'contado' ? 'contado' : 'cuota',
                     'fecha_pago' => $fechaPago,
                     'registrado_por' => $request->user()->id,
+                ]);
+
+                app(ContabilidadService::class)->registrarDesdeModulo([
+                    'tipo_movimiento' => 'ingreso',
+                    'origen_modulo' => 'Ventas',
+                    'referencia_tabla' => 'pagos_ventas',
+                    'referencia_id' => $pagoVentaAbono->id_pago_venta,
+                    'id_vehiculo' => $ventaBloqueada->id_vehiculo,
+                    'user_id' => $request->user()->id,
+                    'fecha_emision_factura' => $fechaPago,
+                    'total_factura' => (float) $montoAbono,
+                    'fecha_hora_comprobante' => $fechaPago,
+                    'nombre_pagador' => $ventaBloqueada->cliente?->nombre_completo,
+                    'ruta_comprobante' => $ruta,
+                    'estado' => 'pagado',
                 ]);
 
                 $transaccionCaja = null;
@@ -2218,7 +2264,7 @@ class MisVentasController extends Controller
                 );
 
                 // 2. Registro del abono en pagos_credito vinculado a Caja
-                PagoCredito::create([
+                $pagoCreditoCreado = PagoCredito::create([
                     'id_credito' => $creditoBloqueado->id_credito,
                     'id_cuota_credito' => $idCuotaObjetivo,
                     'id_transaccion_caja' => $transaccionCaja?->id_transaccion,
@@ -2229,6 +2275,22 @@ class MisVentasController extends Controller
                     'fecha_pago' => $validated['fecha_pago'],
                     'ruta_comprobante' => $rutaComprobante,
                     'observaciones' => trim((string) ($validated['observaciones'] ?? '')) ?: null,
+                ]);
+
+                app(ContabilidadService::class)->registrarDesdeModulo([
+                    'tipo_movimiento' => 'ingreso',
+                    'origen_modulo' => 'Ventas',
+                    'referencia_tabla' => 'pagos_credito',
+                    'referencia_id' => $pagoCreditoCreado->id_pago_credito,
+                    'id_vehiculo' => $ventaBloqueada->id_vehiculo,
+                    'user_id' => $request->user()->id,
+                    'fecha_emision_factura' => $validated['fecha_pago'],
+                    'total_factura' => (float) $montoAbono,
+                    'numero_comprobante' => $pagoCreditoCreado->numero_referencia,
+                    'fecha_hora_comprobante' => $validated['fecha_pago'],
+                    'nombre_pagador' => $ventaBloqueada->cliente?->nombre_completo,
+                    'ruta_comprobante' => $rutaComprobante,
+                    'estado' => 'pagado',
                 ]);
 
                 // 3. Aplicación del abono sobre la cuota seleccionada y cascada sobre siguientes pendientes
@@ -2646,6 +2708,19 @@ class MisVentasController extends Controller
         }
 
         $credito = Credito::create($datosCabeceraCredito);
+
+        app(ContabilidadService::class)->registrarDesdeModulo([
+            'tipo_movimiento' => 'ingreso',
+            'origen_modulo' => 'Ventas',
+            'referencia_tabla' => 'creditos',
+            'referencia_id' => $credito->id_credito,
+            'id_vehiculo' => $venta->id_vehiculo,
+            'user_id' => $userId,
+            'fecha_emision_factura' => $fechaInicio,
+            'total_factura' => (float) $montoFinanciado,
+            'nombre_pagador' => $venta->cliente?->nombre_completo,
+            'estado' => 'pendiente',
+        ]);
 
         // Desglose normalizado de capital e interés para cuotas_credito
         $interesTotal = max(0.0, round($totalPlan - $montoFinanciado, 2));

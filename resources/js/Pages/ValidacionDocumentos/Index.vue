@@ -46,15 +46,24 @@ const {
 
 const estadoVisual = (validacion) => estadoVisualExpediente(validacion);
 
-const estadoTexto = (estado) => ({
-    pendiente: 'Pendiente',
-    pendiente_comprobante: 'Pendiente subir comprobante de pago',
-    pendiente_constancia: 'Pendiente generar constancia',
-    aprobada_con_pendientes: 'Aprobado — Con puntos pendientes',
-    aprobada: 'Aprobado',
-    rechazada: 'Rechazada',
-    registrada: 'Registrada en inventario',
-}[estado] || estado);
+const estadoTexto = (estado, categoriaIngreso = null) => {
+    if (estado === 'pendiente_comprobante') {
+        const cat = String(categoriaIngreso || '').trim().toLowerCase();
+        if (cat === 'empresa' || cat === 'nuevos' || cat === 'nuevo') {
+            return 'Pendiente subir factura';
+        }
+        return 'Pendiente subir comprobante de pago';
+    }
+
+    return {
+        pendiente: 'Pendiente',
+        pendiente_constancia: 'Pendiente generar constancia',
+        aprobada_con_pendientes: 'Aprobado — Con puntos pendientes',
+        aprobada: 'Aprobado',
+        rechazada: 'Rechazada',
+        registrada: 'Registrada en inventario',
+    }[estado] || estado;
+};
 
 const estadoClases = (estado) => ({
     pendiente: 'bg-amber-100 text-amber-800',
@@ -349,7 +358,7 @@ const abrirExpediente = (id) => {
                                         <td class="px-5 py-4">
                                             <div class="flex flex-col items-start gap-1">
                                                 <span :class="estadoClases(estadoVisual(validacion))" class="whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold">
-                                                    {{ estadoTexto(estadoVisual(validacion)) }}
+                                                    {{ estadoTexto(estadoVisual(validacion), validacion.categoria_ingreso || validacion.metodo_ingreso) }}
                                                 </span>
                                                 <p
                                                     v-if="tabActiva !== 'historial' && validacion.estado_revision === 'aprobada' && validacion.puntos_pendientes?.length"

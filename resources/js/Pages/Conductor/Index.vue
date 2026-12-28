@@ -9,6 +9,10 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    patios: {
+        type: Array,
+        default: () => [],
+    },
     checklistCatalogo: {
         type: Array,
         default: () => [],
@@ -338,6 +342,7 @@ const cerrarModal = () => {
         <!-- Modal modular del Conductor -->
         <ModalRecepcionConductor
             :orden="ordenActiva"
+            :patios="patios"
             :checklist-catalogo="checklistCatalogo"
             @close="cerrarModal"
         />

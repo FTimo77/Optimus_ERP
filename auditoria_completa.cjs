@@ -12,14 +12,19 @@ const { consultarMultasCTE } = require('./scripts/auditoria/cte.cjs');
 const { consultarMultasATM } = require('./scripts/auditoria/atm.cjs');
 const { consultarPensionesSUPA } = require('./scripts/auditoria/supa.cjs');
 const { consultarCausasJudiciales } = require('./scripts/auditoria/satje.cjs');
+const { consultarSriDeudas } = require('./scripts/auditoria/sri_deudas.cjs');
 
 if (process.platform === 'win32') {
     process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR || 'C:\\Users\\LENOVO\\.cache\\puppeteer';
 }
 
-const placaRaw = (process.argv[2] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const arg3Raw = (process.argv[3] || '').trim().replace(/^["']+|["']+$/g, '');
-const arg4Raw = (process.argv[4] || '').trim().replace(/^["']+|["']+$/g, '');
+const rawArgs = process.argv.slice(2);
+const sinAutority = rawArgs.includes('--sin-autority');
+const positionalArgs = rawArgs.filter((arg) => arg !== '--sin-autority');
+
+const placaRaw = (positionalArgs[0] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const arg3Raw = (positionalArgs[1] || '').trim().replace(/^["']+|["']+$/g, '');
+const arg4Raw = (positionalArgs[2] || '').trim().replace(/^["']+|["']+$/g, '');
 
 // En PowerShell, pasar "" puede eliminarse como argumento y desplazar la cédula a argv[3]
 const arg3EsCedula = arg4Raw === '' && /^\d{10}(\d{3})?$/.test(arg3Raw);
@@ -109,6 +114,8 @@ function extraerNombrePropietarioDeRespaldo(sri, amt) {
 
         browser = await puppeteer.launch(opcionesBrowser);
 
+        const PRESUPUESTO_GLOBAL_MS = 22000;
+
         const capturarFallo = (fuente, defecto = {}) => (err) => ({
             ok: false,
             fuente,
@@ -116,29 +123,150 @@ function extraerNombrePropietarioDeRespaldo(sri, amt) {
             error: err?.message || `Error inesperado al consultar ${fuente}`
         });
 
-        // CTE (/AutoServicio) es estricto con el límite de sesiones en servicios.axiscloud.ec,
-        // mientras que AxisCloud (/CRV) no. Ejecutar CTE PRIMERO y luego Axis evita el error
-        // "Ha excedido la cantidad de sesiones permitidas".
-        const consultarCteYAxisEnSerie = async () => {
-            const resCte = await consultarMultasCTE(browser, placa)
-                .catch(capturarFallo('CTE', { placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] }));
-            const resAxis = await consultarAxis(browser, placa)
-                .catch(err => ({ error_script: err?.message || 'Error en AxisCloud' }));
-            return [resAxis, resCte];
+        const conTimeout = (promesa, ms, fallback) => {
+            let timer;
+            const timeoutPromise = new Promise((resolve) => {
+                timer = setTimeout(() => resolve({
+                    ok: false,
+                    timeout: true,
+                    error: 'Tiempo de espera agotado',
+                    ...fallback
+                }), ms);
+            });
+            return Promise.race([
+                Promise.resolve(promesa).finally(() => clearTimeout(timer)),
+                timeoutPromise
+            ]);
         };
 
-        const [propietarioRaw, multas, sri, [axis, cte], fiscalia, fiscalia_cedula, amt, atm, supa, satje] = await Promise.all([
-            consultarPropietario(placa, browser).catch(capturarFallo('Propietario', { nombre: '' })),
-            consultarMultas(browser, placa, rutaTokenCache).catch(err => ({ status: 'error', data: [], error: err?.message || 'Error en Autority' })),
-            consultarSRI(browser, placa).catch(capturarFallo('SRI', { vehiculo: null, rubros: [], total_transferencias: 0, fechas_transferencias: [] })),
-            consultarCteYAxisEnSerie(),
-            consultarFiscalia(browser, placa).catch(capturarFallo('Fiscalía', { tiene_denuncias: false, cantidad: 0, listado: [] })),
-            consultarFiscaliaCedula(browser, cedula).catch(capturarFallo('Fiscalía Cédula', { consultado: false, cedula, tiene_denuncias: false, cantidad: 0, total_procesos_vista: 0, procesos_otros_roles: 0, listado: [] })),
-            consultarMultasAMT(placa).catch(capturarFallo('AMT', { placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] })),
-            consultarMultasATM(placa).catch(capturarFallo('ATM', { placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] })),
-            consultarPensionesSUPA(cedula).catch(capturarFallo('SUPA', { consultado: false, cedula, tiene_pensiones: false, tiene_alerta: false, pagos_pendientes: 0, saldo_pendiente: 0, cantidad: 0, listado: [] })),
-            consultarCausasJudiciales(cedula).catch(capturarFallo('SATJE', { consultado: false, cedula, tiene_causas: false, cantidad_demandado: 0, cantidad_actor: 0, cantidad: 0, listado: [] }))
+        // Resultados inicializados con fallback de timeout para devolución inmediata al cumplirse el presupuesto global
+        const resultados = {
+            propietario: { ok: false, timeout: true, nombre: '', error: 'Tiempo de espera agotado' },
+            multas: sinAutority
+                ? { status: 'pending', data: [] }
+                : { status: 'error', ok: false, timeout: true, data: [], error: 'Tiempo de espera agotado' },
+            sri: { ok: false, timeout: true, vehiculo: null, rubros: [], total_transferencias: 0, fechas_transferencias: [], error: 'Tiempo de espera agotado' },
+            axis: { ok: false, timeout: true, error_script: 'Tiempo de espera agotado' },
+            cte: { ok: false, timeout: true, fuente: 'CTE', placa, tiene_multas: false, cantidad: 0, total: 0, listado: [], error: 'Tiempo de espera agotado' },
+            fiscalia: { ok: false, timeout: true, fuente: 'Fiscalía', tiene_denuncias: false, cantidad: 0, listado: [], error: 'Tiempo de espera agotado' },
+            fiscalia_cedula: { ok: false, timeout: true, fuente: 'Fiscalía Cédula', consultado: false, cedula, tiene_denuncias: false, cantidad: 0, total_procesos_vista: 0, procesos_otros_roles: 0, listado: [], error: 'Tiempo de espera agotado' },
+            amt: { ok: false, timeout: true, fuente: 'AMT', placa, tiene_multas: false, cantidad: 0, total: 0, listado: [], error: 'Tiempo de espera agotado' },
+            atm: { ok: false, timeout: true, fuente: 'ATM', placa, tiene_multas: false, cantidad: 0, total: 0, listado: [], error: 'Tiempo de espera agotado' },
+            supa: { ok: false, timeout: true, fuente: 'SUPA', consultado: false, cedula, tiene_pensiones: false, tiene_alerta: false, pagos_pendientes: 0, saldo_pendiente: 0, cantidad: 0, listado: [], error: 'Tiempo de espera agotado' },
+            satje: { ok: false, timeout: true, fuente: 'SATJE', consultado: false, cedula, tiene_causas: false, cantidad_demandado: 0, cantidad_actor: 0, cantidad: 0, listado: [], error: 'Tiempo de espera agotado' },
+            sri_deudas: { ok: false, timeout: true, fuente: 'SRI_DEUDAS', consultado: false, identificacion: cedula, tiene_deudas: false, deuda_firme: 0, suspendidas: 0, cantidad: 0, listado: [], error: 'Tiempo de espera agotado' }
+        };
+
+        // Cola serie 1: CTE -> AxisCloud (mismo host servicios.axiscloud.ec con límite de sesiones)
+        const colaCteYAxis = async () => {
+            resultados.cte = await conTimeout(
+                consultarMultasCTE(browser, placa)
+                    .catch(capturarFallo('CTE', { placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] })),
+                11000,
+                { fuente: 'CTE', placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] }
+            );
+            resultados.axis = await conTimeout(
+                consultarAxis(browser, placa)
+                    .catch(err => ({ error_script: err?.message || 'Error en AxisCloud' })),
+                10000,
+                { error_script: 'Tiempo de espera agotado en AxisCloud' }
+            );
+        };
+
+        // Cola serie 2: Fiscalía Placa -> Fiscalía Cédula (evitar rate-limit/WAF del SIAF)
+        const colaFiscalia = async () => {
+            resultados.fiscalia = await conTimeout(
+                consultarFiscalia(browser, placa)
+                    .catch(capturarFallo('Fiscalía', { tiene_denuncias: false, cantidad: 0, listado: [] })),
+                9500,
+                { fuente: 'Fiscalía', tiene_denuncias: false, cantidad: 0, listado: [] }
+            );
+            resultados.fiscalia_cedula = await conTimeout(
+                consultarFiscaliaCedula(browser, cedula)
+                    .catch(capturarFallo('Fiscalía Cédula', { consultado: false, cedula, tiene_denuncias: false, cantidad: 0, total_procesos_vista: 0, procesos_otros_roles: 0, listado: [] })),
+                9500,
+                { fuente: 'Fiscalía Cédula', consultado: false, cedula, tiene_denuncias: false, cantidad: 0, total_procesos_vista: 0, procesos_otros_roles: 0, listado: [] }
+            );
+        };
+
+        // Cola serie 3: SATJE -> SUPA (mismo dominio funcionjudicial.gob.ec)
+        const colaFuncionJudicial = async () => {
+            resultados.satje = await conTimeout(
+                consultarCausasJudiciales(cedula)
+                    .catch(capturarFallo('SATJE', { consultado: false, cedula, tiene_causas: false, cantidad_demandado: 0, cantidad_actor: 0, cantidad: 0, listado: [] })),
+                7500,
+                { fuente: 'SATJE', consultado: false, cedula, tiene_causas: false, cantidad_demandado: 0, cantidad_actor: 0, cantidad: 0, listado: [] }
+            );
+            resultados.supa = await conTimeout(
+                consultarPensionesSUPA(cedula)
+                    .catch(capturarFallo('SUPA', { consultado: false, cedula, tiene_pensiones: false, tiene_alerta: false, pagos_pendientes: 0, saldo_pendiente: 0, cantidad: 0, listado: [] })),
+                7500,
+                { fuente: 'SUPA', consultado: false, cedula, tiene_pensiones: false, tiene_alerta: false, pagos_pendientes: 0, saldo_pendiente: 0, cantidad: 0, listado: [] }
+            );
+        };
+
+        const tareas = [
+            conTimeout(
+                consultarPropietario(placa, browser).catch(capturarFallo('Propietario', { nombre: '' })),
+                9000,
+                { nombre: '' }
+            ).then((r) => { resultados.propietario = r; }),
+            ...(sinAutority
+                ? []
+                : [
+                    conTimeout(
+                        consultarMultas(browser, placa, rutaTokenCache).catch(err => ({ status: 'error', data: [], error: err?.message || 'Error en Autority' })),
+                        12000,
+                        { status: 'error', data: [] }
+                    ).then((r) => { resultados.multas = r; })
+                ]),
+            conTimeout(
+                consultarSRI(browser, placa).catch(capturarFallo('SRI', { vehiculo: null, rubros: [], total_transferencias: 0, fechas_transferencias: [] })),
+                13000,
+                { vehiculo: null, rubros: [], total_transferencias: 0, fechas_transferencias: [] }
+            ).then((r) => { resultados.sri = r; }),
+            colaCteYAxis(),
+            colaFiscalia(),
+            colaFuncionJudicial(),
+            conTimeout(
+                consultarMultasAMT(placa).catch(capturarFallo('AMT', { placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] })),
+                7000,
+                { fuente: 'AMT', placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] }
+            ).then((r) => { resultados.amt = r; }),
+            conTimeout(
+                consultarMultasATM(placa).catch(capturarFallo('ATM', { placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] })),
+                7000,
+                { fuente: 'ATM', placa, tiene_multas: false, cantidad: 0, total: 0, listado: [] }
+            ).then((r) => { resultados.atm = r; }),
+            conTimeout(
+                consultarSriDeudas(browser, cedula).catch(capturarFallo('SRI_DEUDAS', { consultado: false, identificacion: cedula, tiene_deudas: false, deuda_firme: 0, suspendidas: 0, cantidad: 0, listado: [] })),
+                14000,
+                { fuente: 'SRI_DEUDAS', consultado: false, identificacion: cedula, tiene_deudas: false, deuda_firme: 0, suspendidas: 0, cantidad: 0, listado: [] }
+            ).then((r) => { resultados.sri_deudas = r; })
+        ];
+
+        let timerGlobal;
+        await Promise.race([
+            Promise.allSettled(tareas).finally(() => clearTimeout(timerGlobal)),
+            new Promise((resolve) => {
+                timerGlobal = setTimeout(resolve, PRESUPUESTO_GLOBAL_MS);
+            })
         ]);
+
+        const {
+            propietario: propietarioRaw,
+            multas,
+            sri,
+            axis,
+            cte,
+            fiscalia,
+            fiscalia_cedula,
+            amt,
+            atm,
+            supa,
+            satje,
+            sri_deudas
+        } = resultados;
 
         // Respaldo secundario de propietario usando SRI o AMT si Privynote falló o devolvió vacío
         let propietario = {
@@ -173,7 +301,8 @@ function extraerNombrePropietarioDeRespaldo(sri, amt) {
             cte,
             atm,
             supa,
-            satje
+            satje,
+            sri_deudas
         }, null, 2);
 
         if (archivoSalida) fs.writeFileSync(archivoSalida, paquete, 'utf8');
@@ -183,6 +312,12 @@ function extraerNombrePropietarioDeRespaldo(sri, amt) {
         if (archivoSalida) fs.writeFileSync(archivoSalida, err, 'utf8');
         else console.log(err);
     } finally {
-        if (browser) await browser.close().catch(() => {});
+        if (browser) {
+            await Promise.race([
+                browser.close().catch(() => {}),
+                new Promise((resolve) => setTimeout(resolve, 1500))
+            ]);
+        }
+        process.exit(0);
     }
 })();

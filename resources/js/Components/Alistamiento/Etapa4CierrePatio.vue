@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 
 const props = defineProps({
     vehiculo: {
@@ -17,6 +17,39 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['ir-etapa']);
+
+const recomendacion = computed(() => {
+    const r = props.vehiculo?.recomendacion_patio;
+    return r && r.patio_recomendado_id ? r : null;
+});
+
+const rankingPatios = computed(() => recomendacion.value?.ranking_patios || []);
+const mostrarDesglose = ref(false);
+
+const recomendacionAplicada = computed(
+    () => recomendacion.value !== null && Number(props.form.id_patio) === Number(recomendacion.value.patio_recomendado_id),
+);
+
+const aplicarRecomendacion = () => {
+    if (recomendacion.value) {
+        props.form.id_patio = recomendacion.value.patio_recomendado_id;
+    }
+};
+
+const etiquetaCriterio = (criterio) =>
+    ({
+        menor_coincidencia_modelo: 'Menor cantidad del mismo modelo en el patio',
+        desempate_inventario_total: 'Empate en modelo → menor inventario total disponible',
+        desempate_nombre: 'Empate total → orden alfabético',
+    })[criterio] || criterio;
+
+const etiquetaPatioSelect = (patio) => {
+    const fila = rankingPatios.value.find((p) => Number(p.id_patio) === Number(patio.id_patio));
+    if (!fila) return patio.nombre;
+    const modelo = recomendacion.value?.modelo_base_detectado || 'mismo modelo';
+    const estrella = Number(recomendacion.value?.patio_recomendado_id) === Number(patio.id_patio) ? '★ ' : '';
+    return `${estrella}${patio.nombre} — ${fila.coincidencias_modelo} ${modelo} | ${fila.total_disponibles} disp.`;
+};
 
 const resumenEtapa2 = computed(() => {
     const servicios = Object.values(props.vehiculo?.etapa2_servicios || {});
@@ -52,6 +85,14 @@ const etiquetaCombustible = computed(() => {
         lleno: 'Tanque lleno',
     };
     return mapa[resumenEtapa3.value.nivel] || 'Sin registrar';
+});
+
+const esCamioneta = computed(() => {
+    const texto = `${props.vehiculo?.clase || ''} ${props.vehiculo?.tipo_vehiculo || ''}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    return texto.includes('camioneta') || texto.includes('pickup') || texto.includes('pick up');
 });
 </script>
 
@@ -130,6 +171,69 @@ const etiquetaCombustible = computed(() => {
 
         <!-- Tarjeta Exclusiva de Asignación de Patio Destino y Kilometraje Actual -->
         <div class="space-y-4 rounded-xl border border-amber-300 bg-amber-50/50 p-4">
+            <!-- Recomendación inteligente de patio (no bloqueante) -->
+            <div
+                v-if="recomendacion"
+                class="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <p class="text-sm font-extrabold">
+                            ★ Patio Recomendado: {{ recomendacion.patio_recomendado_nombre }}
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-emerald-900/90">
+                            Modelo base detectado:
+                            <strong class="font-mono">{{ recomendacion.modelo_base_detectado || 'N/D' }}</strong>
+                            · {{ recomendacion.motivo }}
+                        </p>
+                        <p class="text-[10px] text-emerald-800/80">
+                            Criterio: {{ etiquetaCriterio(recomendacion.criterio_aplicado) }}. Es solo una sugerencia: puedes elegir otro patio.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        :disabled="recomendacionAplicada"
+                        class="shrink-0 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white shadow-xs transition hover:bg-emerald-800 disabled:cursor-default disabled:bg-emerald-300"
+                        @click="aplicarRecomendacion"
+                    >
+                        {{ recomendacionAplicada ? '✓ Aplicada' : 'Aplicar recomendación' }}
+                    </button>
+                </div>
+
+                <button
+                    v-if="rankingPatios.length > 0"
+                    type="button"
+                    class="mt-2 text-[11px] font-bold text-emerald-800 underline"
+                    @click="mostrarDesglose = !mostrarDesglose"
+                >
+                    {{ mostrarDesglose ? 'Ocultar desglose por patio' : 'Ver desglose por patio' }}
+                </button>
+                <div v-if="mostrarDesglose" class="mt-2 overflow-x-auto rounded-md border border-emerald-200 bg-white">
+                    <table class="min-w-full text-[11px]">
+                        <thead class="bg-emerald-100/60 font-extrabold uppercase text-emerald-900">
+                            <tr>
+                                <th class="px-2.5 py-1.5 text-left">Patio</th>
+                                <th class="px-2.5 py-1.5 text-right">{{ recomendacion.modelo_base_detectado || 'Modelo' }}</th>
+                                <th class="px-2.5 py-1.5 text-right">Total disp.</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-emerald-100">
+                            <tr
+                                v-for="fila in rankingPatios"
+                                :key="fila.id_patio"
+                                :class="fila.id_patio === recomendacion.patio_recomendado_id ? 'bg-emerald-50 font-bold' : ''"
+                            >
+                                <td class="px-2.5 py-1.5">
+                                    <span v-if="fila.id_patio === recomendacion.patio_recomendado_id">★ </span>{{ fila.nombre }}
+                                </td>
+                                <td class="px-2.5 py-1.5 text-right font-mono">{{ fila.coincidencias_modelo }}</td>
+                                <td class="px-2.5 py-1.5 text-right font-mono">{{ fila.total_disponibles }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                     <label for="alistamiento-patio-destino" class="mb-1 block text-xs font-bold uppercase tracking-wide text-amber-950">
@@ -150,7 +254,7 @@ const etiquetaCombustible = computed(() => {
                             :key="patio.id_patio"
                             :value="patio.id_patio"
                         >
-                            {{ patio.nombre }}
+                            {{ etiquetaPatioSelect(patio) }}
                         </option>
                     </select>
                     <p v-if="form.errors.id_patio" class="mt-1.5 text-xs font-bold text-red-600">
@@ -188,6 +292,97 @@ const etiquetaCombustible = computed(() => {
                     <p v-if="form.errors.kilometraje" class="mt-1.5 text-xs font-bold text-red-600">
                         ⚠️ {{ form.errors.kilometraje }}
                     </p>
+                </div>
+            </div>
+
+            <!-- Selector compacto: Pulir vs Solo pasar máquina (conectado a Alistamiento Externo) -->
+            <div class="rounded-xl border border-indigo-200 bg-white p-3.5 shadow-2xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <p class="text-xs font-extrabold uppercase tracking-wide text-indigo-950">
+                            ✨ Acabado en Alistamiento Externo (Pulido)
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-gray-600">
+                            Confirma si esta unidad requiere pulido completo o únicamente pasar máquina para calcular su carga diaria en Alistamiento Externo.
+                        </p>
+                    </div>
+                    <span class="rounded-full bg-gray-100 px-2.5 py-0.5 text-[10px] font-bold text-gray-700">
+                        {{ esCamioneta ? '🚚 Clase detectada: Camioneta' : '🚗 Clase detectada: Vehículo estándar' }}
+                    </span>
+                </div>
+
+                <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                        type="button"
+                        class="flex items-center justify-between rounded-xl border p-3 text-left transition"
+                        :class="
+                            form.tipo_pulido_externo !== 'pasar_maquina'
+                                ? 'border-gray-900 bg-gray-900 text-white ring-2 ring-yellow-400/70'
+                                : 'border-gray-200 bg-gray-50 text-gray-800 hover:bg-white'
+                        "
+                        @click="form.tipo_pulido_externo = 'pulir'"
+                    >
+                        <div>
+                            <span
+                                class="block text-xs font-extrabold"
+                                :class="form.tipo_pulido_externo !== 'pasar_maquina' ? 'text-yellow-400' : 'text-gray-900'"
+                            >
+                                ✨ Pulir (Pulido completo)
+                            </span>
+                            <span
+                                class="mt-0.5 block text-[11px]"
+                                :class="form.tipo_pulido_externo !== 'pasar_maquina' ? 'text-gray-200' : 'text-gray-600'"
+                            >
+                                3h vehículo / 4h camioneta
+                            </span>
+                        </div>
+                        <span
+                            class="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold"
+                            :class="
+                                form.tipo_pulido_externo !== 'pasar_maquina'
+                                    ? 'bg-yellow-400 text-gray-950'
+                                    : 'bg-indigo-100 text-indigo-900'
+                            "
+                        >
+                            {{ esCamioneta ? '240 min (4h)' : '180 min (3h)' }}
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="flex items-center justify-between rounded-xl border p-3 text-left transition"
+                        :class="
+                            form.tipo_pulido_externo === 'pasar_maquina'
+                                ? 'border-gray-900 bg-gray-900 text-white ring-2 ring-yellow-400/70'
+                                : 'border-gray-200 bg-gray-50 text-gray-800 hover:bg-white'
+                        "
+                        @click="form.tipo_pulido_externo = 'pasar_maquina'"
+                    >
+                        <div>
+                            <span
+                                class="block text-xs font-extrabold"
+                                :class="form.tipo_pulido_externo === 'pasar_maquina' ? 'text-yellow-400' : 'text-gray-900'"
+                            >
+                                ⚡ Solo pasar máquina
+                            </span>
+                            <span
+                                class="mt-0.5 block text-[11px]"
+                                :class="form.tipo_pulido_externo === 'pasar_maquina' ? 'text-gray-200' : 'text-gray-600'"
+                            >
+                                Pulido sencillo rápido
+                            </span>
+                        </div>
+                        <span
+                            class="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold"
+                            :class="
+                                form.tipo_pulido_externo === 'pasar_maquina'
+                                    ? 'bg-yellow-400 text-gray-950'
+                                    : 'bg-emerald-100 text-emerald-900'
+                            "
+                        >
+                            30 min
+                        </span>
+                    </button>
                 </div>
             </div>
 

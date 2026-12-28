@@ -85,6 +85,7 @@ watch(
 
 const tieneCuvSubido = computed(() => Boolean(cuvSubido.value || props.validacion.cuv_url || resultadoCuv.value?.cuv_url));
 const faltaCuvObligatorio = computed(() => esParticular.value && !tieneCuvSubido.value);
+const faltaMatriculaEmpresa = computed(() => esEmpresa.value && !props.validacion.documento_url);
 
 const irABloqueCuv = () => {
     const el = document.getElementById('bloque-cuv-ia');
@@ -97,10 +98,27 @@ const puedeReenviar = computed(() => form.comentario_reenvio.trim().length > 0);
 
 const seleccionarCuv = (event) => {
     const archivo = event.target.files[0] || null;
-    archivoCuv.value = archivo;
-    form.documento_cuv = archivo;
     errorCuv.value = '';
     erroresValidacionCuv.value = [];
+
+    if (!archivo) {
+        archivoCuv.value = null;
+        form.documento_cuv = null;
+        return;
+    }
+
+    const extensionValida = /\.(pdf|jpe?g|png|webp)$/i.test(archivo.name || '');
+    const mimeValido = /^(application\/(pdf|x-pdf|acrobat|octet-stream)|image\/(jpeg|png|webp))$/i.test(archivo.type || '');
+    if (!extensionValida && !mimeValido) {
+        archivoCuv.value = null;
+        form.documento_cuv = null;
+        errorCuv.value = 'El CUV debe ser un archivo PDF o imagen (.pdf, .jpg, .jpeg, .png, .webp).';
+        event.target.value = '';
+        return;
+    }
+
+    archivoCuv.value = archivo;
+    form.documento_cuv = archivo;
 };
 
 const escanearYCompararCuv = async (reintentarSinArchivo = false) => {
@@ -157,14 +175,18 @@ const escanearYCompararCuv = async (reintentarSinArchivo = false) => {
             mostrarError(res.data, 'El servidor no devolvió una respuesta válida al analizar el CUV.');
         }
     } catch (error) {
-        mostrarError(error.response?.data, error.message || 'Error al escanear el CUV.');
+        const status = error.response?.status;
+        const fallbackMsg = status === 413
+            ? 'El archivo CUV excede el tamaño máximo permitido por el servidor (máximo 20 MB).'
+            : (error.message || 'Error al escanear el CUV.');
+        mostrarError(error.response?.data, fallbackMsg);
     } finally {
         escaneandoCuv.value = false;
     }
 };
 
 const decidir = (decision) => {
-    if (!puedeAprobarORechazar.value || faltaCuvObligatorio.value) {
+    if (!puedeAprobarORechazar.value || faltaCuvObligatorio.value || faltaMatriculaEmpresa.value) {
         return;
     }
 
@@ -301,7 +323,7 @@ watch(esBarraSticky, () => {
                         id="documento-cuv"
                         type="file"
                         :disabled="escaneandoCuv"
-                        accept="image/jpeg,image/png,image/webp,.pdf"
+                        accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*"
                         class="block w-full text-sm text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-700 file:px-3 file:py-2 file:text-white hover:file:bg-indigo-600"
                         @input="seleccionarCuv"
                     />
@@ -315,7 +337,7 @@ watch(esBarraSticky, () => {
                     </button>
                 </div>
                 <p class="mt-1 text-xs text-gray-500">
-                    PDF o imagen, máximo 10 MB. El archivo se guarda primero de forma segura; si la IA no está disponible podrás revisar manualmente y continuar.
+                    PDF o imagen, máximo 20 MB. El archivo se guarda primero de forma segura; si la IA no está disponible podrás revisar manualmente y continuar.
                 </p>
                 <div
                     v-if="escaneandoCuv"
@@ -687,6 +709,14 @@ watch(esBarraSticky, () => {
             </div>
 
             <div
+                v-if="faltaMatriculaEmpresa"
+                class="rounded-md border border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-950"
+                role="alert"
+            >
+                ⚠ Sube la matrícula en el Paso 1 para habilitar la aprobación o rechazo del expediente.
+            </div>
+
+            <div
                 v-if="tieneDiscrepanciaPlaca"
                 class="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
                 role="alert"
@@ -713,7 +743,7 @@ watch(esBarraSticky, () => {
                 <div class="flex shrink-0 flex-col gap-2 sm:flex-row">
                     <button
                         type="button"
-                        :disabled="form.processing || !form.id_tipo_contrato || tieneDiscrepanciaPlaca || faltaCuvObligatorio"
+                        :disabled="form.processing || !form.id_tipo_contrato || tieneDiscrepanciaPlaca || faltaCuvObligatorio || faltaMatriculaEmpresa"
                         class="rounded-md bg-green-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('aprobada')"
                     >
@@ -721,7 +751,7 @@ watch(esBarraSticky, () => {
                     </button>
                     <button
                         type="button"
-                        :disabled="form.processing || !form.id_tipo_contrato || faltaCuvObligatorio"
+                        :disabled="form.processing || !form.id_tipo_contrato || faltaCuvObligatorio || faltaMatriculaEmpresa"
                         class="rounded-md bg-red-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
                         @click="decidir('rechazada')"
                     >

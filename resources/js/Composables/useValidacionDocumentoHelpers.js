@@ -1,11 +1,20 @@
-export const estadoTexto = (estado) => ({
-    pendiente: 'Pendiente de revisión',
-    pendiente_comprobante: 'Pendiente subir comprobante de pago',
-    pendiente_constancia: 'Pendiente generar constancia',
-    aprobada: 'Aprobado',
-    rechazada: 'Rechazada',
-    registrada: 'Registrada en inventario',
-}[estado] || estado);
+export const estadoTexto = (estado, categoriaIngreso = null) => {
+    if (estado === 'pendiente_comprobante') {
+        const cat = String(categoriaIngreso || '').trim().toLowerCase();
+        if (cat === 'empresa' || cat === 'nuevos' || cat === 'nuevo') {
+            return 'Pendiente subir factura';
+        }
+        return 'Pendiente subir comprobante de pago';
+    }
+
+    return {
+        pendiente: 'Pendiente de revisión',
+        pendiente_constancia: 'Pendiente generar constancia',
+        aprobada: 'Aprobado',
+        rechazada: 'Rechazada',
+        registrada: 'Registrada en inventario',
+    }[estado] || estado;
+};
 
 export const estadoClases = (estado) => ({
     pendiente: 'bg-amber-100 text-amber-900',

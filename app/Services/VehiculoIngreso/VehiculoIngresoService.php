@@ -9,6 +9,7 @@ use App\Models\Color_vehiculo;
 use App\Models\Documentos_vehiculo;
 use App\Models\Estado_vehiculo;
 use App\Models\Imagen_vehiculo;
+use App\Models\LoteProveedor;
 use App\Models\Marca_vehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\Pais;
@@ -84,12 +85,14 @@ class VehiculoIngresoService
                 ...($validacionAuditoria !== null ? ['date_format:d-m-Y H:i:s'] : []),
             ],
             'fecha_caducidad_revision' => ['nullable', 'date_format:Y-m-d'],
-            'lugar_revision' => [
-                $validacionAuditoria !== null ? 'required' : 'nullable',
-                'string',
-                'max:150',
+            'lugar_revision' => ['nullable', 'string', 'max:150'],
+            'documento_matricula' => [
+                'nullable',
+                'file',
+                'extensions:pdf,jpg,jpeg,png,webp',
+                'mimetypes:application/pdf,application/x-pdf,application/acrobat,applications/vnd.pdf,text/pdf,text/x-pdf,application/octet-stream,image/jpeg,image/png,image/webp',
+                'max:20480',
             ],
-            'documento_matricula' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
             'imagenes' => ['nullable', 'array', 'max:10'],
             'imagenes.*' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             'id_marca' => ['required', 'exists:marca_vehiculos,id_marca'],
@@ -134,7 +137,7 @@ class VehiculoIngresoService
                     : []),
             ],
             'forma_pago' => [
-                ($request->input('categoria_ingreso') ?? 'particular') === 'particular' ? 'required' : 'nullable',
+                in_array($request->input('categoria_ingreso') ?? 'particular', ['particular', 'empresa'], true) ? 'required' : 'nullable',
                 'string',
                 'in:contado,credito,cuotas_contado,cuotas',
             ],
@@ -274,6 +277,16 @@ class VehiculoIngresoService
                     : Servicio::firstOrCreate(['nombre' => $servicio])->id_servicio;
 
                 $vehiculo = Vehiculo::create($validated);
+
+                if (in_array($categoriaIngreso, ['empresa', 'nuevos'], true) && ! empty($vehiculo->id_proveedor)) {
+                    LoteProveedor::registrarVehiculoEnLote(
+                        (int) $vehiculo->id_proveedor,
+                        $vehiculo->created_at ?? now(),
+                        $vehiculo,
+                        $validacionAuditoria,
+                        $request->user(),
+                    );
+                }
 
                 foreach ($imagePaths as $index => $imagePath) {
                     Imagen_vehiculo::create([
@@ -497,6 +510,19 @@ class VehiculoIngresoService
                     'datos_ingreso' => $datosIngreso,
                     'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,
                 ]);
+
+                if (
+                    in_array($validacionBloqueada->categoria_ingreso ?? '', ['empresa', 'nuevos'], true)
+                    && ! empty($datosIngreso['id_proveedor'])
+                ) {
+                    LoteProveedor::registrarVehiculoEnLote(
+                        (int) $datosIngreso['id_proveedor'],
+                        $validacionBloqueada->created_at ?? now(),
+                        null,
+                        $validacionBloqueada,
+                        $request->user(),
+                    );
+                }
             });
         } catch (Throwable $exception) {
             if ($rutasImagenesTemporales !== []
@@ -707,6 +733,7 @@ class VehiculoIngresoService
                     ]],
                     'alertas_criticas' => 0,
                     'estado_revision' => 'pendiente',
+                    'forma_pago' => $validated['forma_pago'] ?? null,
                     'subido_por' => $request->user()->id,
                     'datos_ingreso' => [...$validated, 'imagenes' => []],
                     'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,
@@ -743,6 +770,16 @@ class VehiculoIngresoService
                     'estado' => 'pendiente_validacion_documental',
                     'fecha_inicio' => now(),
                 ]);
+
+                if (! empty($validated['id_proveedor'])) {
+                    LoteProveedor::registrarVehiculoEnLote(
+                        (int) $validated['id_proveedor'],
+                        $validacion->created_at ?? now(),
+                        null,
+                        $validacion,
+                        $request->user(),
+                    );
+                }
 
                 return $validacion;
             });
@@ -936,6 +973,16 @@ class VehiculoIngresoService
                     'estado' => 'pendiente_validacion_documental',
                     'fecha_inicio' => now(),
                 ]);
+
+                if (! empty($datosIngreso['id_proveedor'])) {
+                    LoteProveedor::registrarVehiculoEnLote(
+                        (int) $datosIngreso['id_proveedor'],
+                        $validacionNueva->created_at ?? now(),
+                        null,
+                        $validacionNueva,
+                        $request->user(),
+                    );
+                }
 
                 return $placaFinal;
             });

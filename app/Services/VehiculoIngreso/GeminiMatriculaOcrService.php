@@ -19,7 +19,16 @@ class GeminiMatriculaOcrService
      */
     public function extraerDatosMatricula(UploadedFile $archivo): array
     {
-        $mimeType = $archivo->getMimeType() ?? 'application/octet-stream';
+        $extensionOriginal = strtolower((string) $archivo->getClientOriginalExtension());
+        $mimeDetectado = strtolower(trim((string) ($archivo->getMimeType() ?? '')));
+        $mimeType = match (true) {
+            $extensionOriginal === 'pdf' => 'application/pdf',
+            in_array($extensionOriginal, ['jpg', 'jpeg'], true) => 'image/jpeg',
+            $extensionOriginal === 'png' => 'image/png',
+            $extensionOriginal === 'webp' => 'image/webp',
+            in_array($mimeDetectado, ['application/x-pdf', 'application/acrobat', 'applications/vnd.pdf', 'text/pdf', 'text/x-pdf', 'application/octet-stream', ''], true) => 'application/pdf',
+            default => $mimeDetectado,
+        };
         $archivoBytes = file_get_contents($archivo->getRealPath());
 
         if (! is_string($archivoBytes)) {

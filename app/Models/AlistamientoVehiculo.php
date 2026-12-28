@@ -62,6 +62,9 @@ class AlistamientoVehiculo extends Model
         'checklist_sencillo',
         'checklist_completo',
         'inspeccion_etapa1',
+        'requiere_lijado_externo',
+        'orden_trabajo_interno',
+        'tipo_pulido_externo',
         'etapa1_guardada_en',
         'cantidad_placas',
         'tipo_trabajo_placa',
@@ -84,6 +87,8 @@ class AlistamientoVehiculo extends Model
             'checklist_sencillo' => 'array',
             'checklist_completo' => 'array',
             'inspeccion_etapa1' => 'array',
+            'requiere_lijado_externo' => 'boolean',
+            'orden_trabajo_interno' => 'array',
             'fotos_recepcion' => 'array',
             'fecha_planificada_retiro' => 'datetime',
             'retiro_confirmado_en' => 'datetime',
@@ -162,8 +167,93 @@ class AlistamientoVehiculo extends Model
     }
 
     /**
+    /**
+     * Resuelve el estado del duplicado de llave y la cantidad real a partir de las 2 preguntas guiadas:
+     * 1. ¿Recibió el duplicado de llave? (Sí -> >=2 llaves, 'recibido')
+     * 2. Si no, ¿tiene segunda llave pendiente? (Sí -> 1 llave, 'pendiente_seguimiento'; No -> 1 llave, 'sin_duplicado')
+     *
      * @param  array<string, mixed>  $entrada
-     * @return array{tiene_matricula: bool, tiene_rtv: bool, tiene_llaves: bool, cantidad_llaves_recibidas: int, observacion: string}
+     * @return array{
+     *     tiene_llaves: bool,
+     *     cantidad_llaves: int,
+     *     recibio_duplicado: bool,
+     *     tiene_segunda_llave: bool,
+     *     estado_duplicado_llave: string,
+     * }
+     */
+    public static function resolverEstadoDuplicadoLlave(array $entrada): array
+    {
+        $bool = static fn (mixed $v): bool => is_bool($v)
+            ? $v
+            : (filter_var($v, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false);
+
+        $usaFlujoDuplicado = array_key_exists('recibio_duplicado', $entrada)
+            || array_key_exists('tiene_segunda_llave', $entrada);
+
+        if ($usaFlujoDuplicado) {
+            $recibioDuplicado = $bool($entrada['recibio_duplicado'] ?? false);
+            $tieneSegundaLlave = $bool($entrada['tiene_segunda_llave'] ?? false);
+            $cantidadIngresada = isset($entrada['cantidad_llaves_recibidas'])
+                ? (int) $entrada['cantidad_llaves_recibidas']
+                : 1;
+
+            if ($recibioDuplicado) {
+                return [
+                    'tiene_llaves' => true,
+                    'cantidad_llaves' => max(2, min(10, $cantidadIngresada)),
+                    'recibio_duplicado' => true,
+                    'tiene_segunda_llave' => true,
+                    'estado_duplicado_llave' => 'recibido',
+                ];
+            }
+
+            if ($tieneSegundaLlave) {
+                return [
+                    'tiene_llaves' => true,
+                    'cantidad_llaves' => 1,
+                    'recibio_duplicado' => false,
+                    'tiene_segunda_llave' => true,
+                    'estado_duplicado_llave' => 'pendiente_seguimiento',
+                ];
+            }
+
+            return [
+                'tiene_llaves' => true,
+                'cantidad_llaves' => 1,
+                'recibio_duplicado' => false,
+                'tiene_segunda_llave' => false,
+                'estado_duplicado_llave' => 'sin_duplicado',
+            ];
+        }
+
+        // Compatibilidad con payloads heredados (solo tiene_llaves + cantidad)
+        $tieneLlaves = $bool($entrada['tiene_llaves'] ?? false);
+        $cantidad = isset($entrada['cantidad_llaves_recibidas'])
+            ? max(1, min(10, (int) $entrada['cantidad_llaves_recibidas']))
+            : 1;
+        $esDosOMas = $tieneLlaves && $cantidad >= 2;
+
+        return [
+            'tiene_llaves' => $tieneLlaves,
+            'cantidad_llaves' => $tieneLlaves ? $cantidad : 0,
+            'recibio_duplicado' => $esDosOMas,
+            'tiene_segunda_llave' => $esDosOMas,
+            'estado_duplicado_llave' => $esDosOMas ? 'recibido' : 'sin_duplicado',
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $entrada
+     * @return array{
+     *     tiene_matricula: bool,
+     *     tiene_rtv: bool,
+     *     tiene_llaves: bool,
+     *     cantidad_llaves_recibidas: int,
+     *     recibio_duplicado: bool,
+     *     tiene_segunda_llave: bool,
+     *     estado_duplicado_llave: string,
+     *     observacion: string,
+     * }
      */
     public static function normalizarChecklistDocumentacion(array $entrada): array
     {
@@ -171,16 +261,16 @@ class AlistamientoVehiculo extends Model
             ? $v
             : (filter_var($v, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false);
 
-        $tieneLlaves = $bool($entrada['tiene_llaves'] ?? false);
-        $cantidad = isset($entrada['cantidad_llaves_recibidas'])
-            ? max(1, min(10, (int) $entrada['cantidad_llaves_recibidas']))
-            : 1;
+        $llaves = self::resolverEstadoDuplicadoLlave($entrada);
 
         return [
             'tiene_matricula' => $bool($entrada['tiene_matricula'] ?? false),
             'tiene_rtv' => $bool($entrada['tiene_rtv'] ?? false),
-            'tiene_llaves' => $tieneLlaves,
-            'cantidad_llaves_recibidas' => $tieneLlaves ? $cantidad : 0,
+            'tiene_llaves' => $llaves['tiene_llaves'],
+            'cantidad_llaves_recibidas' => $llaves['cantidad_llaves'],
+            'recibio_duplicado' => $llaves['recibio_duplicado'],
+            'tiene_segunda_llave' => $llaves['tiene_segunda_llave'],
+            'estado_duplicado_llave' => $llaves['estado_duplicado_llave'],
             'observacion' => is_string($entrada['observacion'] ?? null) ? trim($entrada['observacion']) : '',
         ];
     }

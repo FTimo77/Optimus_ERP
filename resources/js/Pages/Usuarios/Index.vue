@@ -12,6 +12,10 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    patiosDisponibles: {
+        type: Array,
+        default: () => [],
+    },
     success: {
         type: String,
         default: null,
@@ -26,10 +30,16 @@ const filtroRol = ref('');
 const guardandoPorUsuario = reactive({});
 const errorPorUsuario = reactive({});
 const seleccionPorUsuario = reactive({});
+const jefePatioPorUsuario = reactive({});
+const patiosPorUsuario = reactive({});
 
 const sincronizarSelecciones = (lista) => {
     for (const usuario of lista || []) {
         seleccionPorUsuario[usuario.id] = usuario.rol_actual || '';
+        jefePatioPorUsuario[usuario.id] = Boolean(usuario.es_jefe_patio);
+        patiosPorUsuario[usuario.id] = Array.isArray(usuario.patios_a_cargo_ids)
+            ? usuario.patios_a_cargo_ids.map(Number)
+            : [];
     }
 };
 
@@ -75,20 +85,60 @@ const clasesBadgeRol = (rol) => {
     return 'border-emerald-200 bg-emerald-50 text-emerald-800';
 };
 
-const tieneCambio = (usuario) =>
-    (seleccionPorUsuario[usuario.id] ?? '') !== (usuario.rol_actual || '');
+const togglePatioUsuario = (usuarioId, patioId) => {
+    if (!Array.isArray(patiosPorUsuario[usuarioId])) {
+        patiosPorUsuario[usuarioId] = [];
+    }
+    const idNum = Number(patioId);
+    const idx = patiosPorUsuario[usuarioId].indexOf(idNum);
+    if (idx === -1) {
+        patiosPorUsuario[usuarioId].push(idNum);
+    } else {
+        patiosPorUsuario[usuarioId].splice(idx, 1);
+    }
+};
+
+const tieneCambio = (usuario) => {
+    const rolNuevo = seleccionPorUsuario[usuario.id] ?? '';
+    const rolActual = usuario.rol_actual || '';
+    if (rolNuevo !== rolActual) {
+        return true;
+    }
+
+    const jefeNuevo = rolNuevo === 'Vendedor' && Boolean(jefePatioPorUsuario[usuario.id]);
+    const jefeActual = Boolean(usuario.es_jefe_patio);
+    if (jefeNuevo !== jefeActual) {
+        return true;
+    }
+
+    if (jefeNuevo) {
+        const nuevos = [...(patiosPorUsuario[usuario.id] || [])].map(Number).sort((a, b) => a - b);
+        const actuales = [...(usuario.patios_a_cargo_ids || [])].map(Number).sort((a, b) => a - b);
+        return JSON.stringify(nuevos) !== JSON.stringify(actuales);
+    }
+
+    return false;
+};
 
 const guardarRol = (usuario) => {
     errorPorUsuario[usuario.id] = '';
     guardandoPorUsuario[usuario.id] = true;
 
+    const rolSeleccionado = seleccionPorUsuario[usuario.id] || null;
+    const esJefe = rolSeleccionado === 'Vendedor' && Boolean(jefePatioPorUsuario[usuario.id]);
+
     router.patch(
         route('usuarios.rol.update', usuario.id),
-        { role: seleccionPorUsuario[usuario.id] || null },
+        {
+            role: rolSeleccionado,
+            es_jefe_patio: esJefe,
+            patios_ids: esJefe ? (patiosPorUsuario[usuario.id] || []) : [],
+        },
         {
             preserveScroll: true,
             onError: (errors) => {
-                errorPorUsuario[usuario.id] = errors.role || 'No se pudo actualizar el rol.';
+                errorPorUsuario[usuario.id] =
+                    errors.patios_ids || errors.role || 'No se pudo actualizar el rol.';
             },
             onFinish: () => {
                 guardandoPorUsuario[usuario.id] = false;
@@ -211,13 +261,27 @@ const guardarRol = (usuario) => {
                                     <td class="whitespace-nowrap px-4 py-3 text-xs text-gray-500">
                                         {{ formatearFecha(usuario.created_at) }}
                                     </td>
-                                    <td class="whitespace-nowrap px-4 py-3">
-                                        <span
-                                            :class="clasesBadgeRol(usuario.rol_actual)"
-                                            class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                                    <td class="px-4 py-3">
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <span
+                                                :class="clasesBadgeRol(usuario.rol_actual)"
+                                                class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                                            >
+                                                {{ usuario.rol_actual || 'Sin rol' }}
+                                            </span>
+                                            <span
+                                                v-if="usuario.es_jefe_patio"
+                                                class="inline-flex rounded-full border border-yellow-400 bg-yellow-100 px-2 py-0.5 text-[10px] font-extrabold text-yellow-900"
+                                            >
+                                                ★ Jefe de Patio
+                                            </span>
+                                        </div>
+                                        <p
+                                            v-if="usuario.es_jefe_patio && (usuario.patios_a_cargo_nombres || []).length > 0"
+                                            class="mt-1 text-[11px] text-gray-600"
                                         >
-                                            {{ usuario.rol_actual || 'Sin rol' }}
-                                        </span>
+                                            A cargo: <strong>{{ usuario.patios_a_cargo_nombres.join(', ') }}</strong>
+                                        </p>
                                     </td>
                                     <td class="px-4 py-3">
                                         <select
@@ -235,6 +299,46 @@ const guardarRol = (usuario) => {
                                                 {{ rol }}
                                             </option>
                                         </select>
+
+                                        <!-- Flag Es Jefe de Patio + Patios asignados cuando el rol es Vendedor -->
+                                        <div
+                                            v-if="seleccionPorUsuario[usuario.id] === 'Vendedor'"
+                                            class="mt-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5"
+                                        >
+                                            <label class="flex cursor-pointer items-center gap-2 text-xs font-bold text-amber-950">
+                                                <input
+                                                    v-model="jefePatioPorUsuario[usuario.id]"
+                                                    type="checkbox"
+                                                    :disabled="guardandoPorUsuario[usuario.id]"
+                                                    class="h-4 w-4 rounded border-gray-300 text-yellow-600 focus:ring-yellow-500"
+                                                />
+                                                <span>Es Jefe de Patio</span>
+                                            </label>
+
+                                            <div v-if="jefePatioPorUsuario[usuario.id]" class="space-y-1.5">
+                                                <p class="text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                                                    Patios asignados para autorizar movimientos:
+                                                </p>
+                                                <div class="flex flex-wrap gap-1.5">
+                                                    <button
+                                                        v-for="patio in patiosDisponibles"
+                                                        :key="`${usuario.id}-patio-${patio.id_patio}`"
+                                                        type="button"
+                                                        :disabled="guardandoPorUsuario[usuario.id]"
+                                                        class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition"
+                                                        :class="
+                                                            (patiosPorUsuario[usuario.id] || []).includes(Number(patio.id_patio))
+                                                                ? 'border-gray-900 bg-gray-900 text-yellow-400'
+                                                                : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100'
+                                                        "
+                                                        @click="togglePatioUsuario(usuario.id, patio.id_patio)"
+                                                    >
+                                                        {{ patio.nombre }}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+
                                         <p
                                             v-if="errorPorUsuario[usuario.id]"
                                             class="mt-1 text-xs font-medium text-red-600"

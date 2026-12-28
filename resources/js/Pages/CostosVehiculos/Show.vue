@@ -1,5 +1,6 @@
 <script setup>
 import LectorComprobanteForm from '@/Components/Comprobantes/LectorComprobanteForm.vue';
+import LectorFacturaIA from '@/Components/Contabilidad/LectorFacturaIA.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
@@ -315,29 +316,13 @@ const claseOrigen = (origen) => {
                                 {{ form.errors.archivo_comprobante }}
                             </p>
 
-                            <!-- Factura opcional -->
-                            <div class="grid grid-cols-1 gap-3 rounded-xl border border-gray-200 bg-gray-50/60 p-3 sm:grid-cols-2">
-                                <div>
-                                    <label class="block text-xs font-bold text-gray-700">N.º Factura (Opcional)</label>
-                                    <input
-                                        v-model="form.numero_factura"
-                                        type="text"
-                                        maxlength="80"
-                                        placeholder="001-001-000123"
-                                        class="mt-1 w-full rounded-lg border-gray-300 text-xs shadow-2xs focus:border-yellow-500 focus:ring-yellow-500"
-                                    />
-                                </div>
-                                <div>
-                                    <label class="block text-xs font-bold text-gray-700">Factura PDF / Imagen</label>
-                                    <input
-                                        :key="`fact-${lectorKey}`"
-                                        type="file"
-                                        accept=".pdf,.jpg,.jpeg,.png,.webp"
-                                        class="mt-1 block w-full text-[11px] text-gray-700 file:mr-2 file:rounded file:border-0 file:bg-gray-800 file:px-2.5 py-1 file:text-[11px] file:font-bold file:text-yellow-400"
-                                        @change="onSeleccionarFactura"
-                                    />
-                                </div>
-                            </div>
+                            <!-- Lector Inteligente OCR de Factura Electrónica (Opcional) -->
+                            <LectorFacturaIA
+                                :key="`fact-ia-${lectorKey}`"
+                                :form="form"
+                                modulo="costos_vehiculos"
+                                campo-total="monto"
+                            />
 
                             <div>
                                 <label class="block text-xs font-bold text-gray-700">Observaciones (Opcional)</label>

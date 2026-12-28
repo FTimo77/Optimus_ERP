@@ -42,7 +42,7 @@ async function consultarCausasRol(cedula, rol, page = 1, size = 20) {
             'User-Agent': UA
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(6000)
     });
 
     if (!res.ok) {

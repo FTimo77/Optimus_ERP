@@ -1,7 +1,7 @@
 <script setup>
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, useForm } from '@inertiajs/vue3';
-import { computed, ref } from 'vue';
+import { Head, useForm, usePage } from '@inertiajs/vue3';
+import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
     solicitudes: {
@@ -9,6 +9,10 @@ const props = defineProps({
         default: () => [],
     },
     recepcionesPendientesCompra: {
+        type: Array,
+        default: () => [],
+    },
+    stockPermanente: {
         type: Array,
         default: () => [],
     },
@@ -33,6 +37,7 @@ const props = defineProps({
         default: () => ({
             solicitudes_pendientes: 0,
             recepciones_compra_pendientes: 0,
+            stock_permanente_count: 0,
             en_custodia: 0,
             despachados: 0,
             movimientos_kardex: 0,
@@ -44,10 +49,30 @@ const props = defineProps({
     },
 });
 
+const page = usePage();
+const PESTANAS_VALIDAS = ['solicitudes', 'recepciones_compra', 'stock_permanente', 'inventario', 'kardex'];
+const resolverPestanaDesdeUrl = (url) => {
+    const texto = String(url || '');
+    const idx = texto.indexOf('?');
+    const tab = idx === -1 ? '' : (new URLSearchParams(texto.slice(idx + 1)).get('tab') || '');
+    return PESTANAS_VALIDAS.includes(tab) ? tab : null;
+};
+
 const pestanaActiva = ref(
-    (props.resumen?.recepciones_compra_pendientes || 0) > 0 && (props.resumen?.solicitudes_pendientes || 0) === 0
+    resolverPestanaDesdeUrl(page.url) ||
+    ((props.resumen?.recepciones_compra_pendientes || 0) > 0 && (props.resumen?.solicitudes_pendientes || 0) === 0
         ? 'recepciones_compra'
-        : 'solicitudes',
+        : 'solicitudes'),
+);
+
+watch(
+    () => page.url,
+    (nuevaUrl) => {
+        const tab = resolverPestanaDesdeUrl(nuevaUrl);
+        if (tab) {
+            pestanaActiva.value = tab;
+        }
+    },
 );
 
 // Filtros
@@ -369,6 +394,24 @@ const badgeEstadoFisico = (estado) => {
                     </button>
                     <button
                         type="button"
+                        @click="pestanaActiva = 'stock_permanente'"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="
+                            pestanaActiva === 'stock_permanente'
+                                ? 'bg-gray-900 text-yellow-400 shadow-sm'
+                                : 'bg-white text-gray-700 hover:bg-gray-100'
+                        "
+                    >
+                        <span>📦 Stock Permanente / Liberados por Venta</span>
+                        <span
+                            v-if="(resumen.stock_permanente_count || 0) > 0"
+                            class="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white"
+                        >
+                            {{ resumen.stock_permanente_count }}
+                        </span>
+                    </button>
+                    <button
+                        type="button"
                         @click="pestanaActiva = 'inventario'"
                         class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
                         :class="
@@ -391,6 +434,63 @@ const badgeEstadoFisico = (estado) => {
                     >
                         <span>📜 Kardex de Bodega</span>
                     </button>
+                </div>
+
+                <!-- PESTAÑA STOCK PERMANENTE / LIBERADOS POR VENTA -->
+                <div v-if="pestanaActiva === 'stock_permanente'" class="space-y-4">
+                    <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950">
+                        <p class="font-bold">📦 Stock Permanente de Bodega (Repuestos liberados por venta)</p>
+                        <p class="mt-0.5 text-indigo-900/80">
+                            Estos repuestos y herramientas pertenecían a vehículos que ya fueron vendidos antes de despacharse. Se conservan vinculados históricamente a su placa de origen y pueden ser reasignados desde <strong>Compras</strong> sin generar un nuevo gasto.
+                        </p>
+                    </div>
+
+                    <div
+                        v-if="!stockPermanente || stockPermanente.length === 0"
+                        class="rounded-xl border border-dashed border-gray-300 bg-white px-6 py-10 text-center text-xs text-gray-500"
+                    >
+                        No hay repuestos ni herramientas en stock permanente disponibles para reasignar.
+                    </div>
+
+                    <div v-else class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full divide-y divide-gray-200 text-xs">
+                                <thead class="bg-gray-50 text-[11px] font-extrabold uppercase tracking-wide text-gray-600">
+                                    <tr>
+                                        <th class="px-4 py-2.5 text-left">Repuesto / Herramienta</th>
+                                        <th class="px-4 py-2.5 text-left">Modelo compatible</th>
+                                        <th class="px-4 py-2.5 text-left">Vehículo de origen</th>
+                                        <th class="px-4 py-2.5 text-left">Fecha de liberación</th>
+                                        <th class="px-4 py-2.5 text-left">Estado</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-gray-100">
+                                    <tr v-for="item in stockPermanente" :key="item.id" class="hover:bg-gray-50/70">
+                                        <td class="px-4 py-2.5">
+                                            <p class="font-bold text-gray-900">{{ item.descripcion }}</p>
+                                            <p class="text-[11px] text-gray-500">{{ item.categoria_item }} · #{{ item.id }}</p>
+                                        </td>
+                                        <td class="px-4 py-2.5 font-semibold text-gray-800">
+                                            {{ item.modelo_referencia }}
+                                        </td>
+                                        <td class="px-4 py-2.5">
+                                            <span class="rounded bg-gray-900 px-2 py-0.5 font-mono text-[11px] font-extrabold text-yellow-400">
+                                                {{ item.placa_origen }}
+                                            </span>
+                                        </td>
+                                        <td class="px-4 py-2.5 text-gray-600">
+                                            {{ item.fecha_liberacion || '—' }}
+                                        </td>
+                                        <td class="px-4 py-2.5">
+                                            <span class="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                                                ✓ {{ item.estado_etiqueta || 'Disponible para reasignar' }}
+                                            </span>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- PESTAÑA 1: SOLICITUDES DE RECIBIMIENTO -->

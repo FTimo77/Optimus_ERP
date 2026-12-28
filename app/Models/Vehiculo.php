@@ -28,8 +28,12 @@ class Vehiculo extends Model
         'id_tipo_contrato',
         'metodo_ingreso',
         'id_patio',
+        'ubicacion_actual_tipo',
+        'ubicacion_actual_nombre',
         'id_estado',
         'id_proveedor',
+        'id_lote_proveedor',
+        'estado_pago_proveedor',
         'id_cliente_vendedor',
         'modelo',
         'anio',
@@ -59,6 +63,9 @@ class Vehiculo extends Model
         'cantidad_llaves_confirmadas',
         'llaves_en_posesion',
         'cantidad_llaves_fisicas',
+        'recibio_duplicado',
+        'tiene_segunda_llave',
+        'estado_duplicado_llave',
         'fecha_recepcion_llaves',
         'observacion_llaves',
         'traspaso_propietario_verificado',
@@ -111,6 +118,8 @@ class Vehiculo extends Model
             'cantidad_llaves_confirmadas' => 'integer',
             'llaves_en_posesion' => 'boolean',
             'cantidad_llaves_fisicas' => 'integer',
+            'recibio_duplicado' => 'boolean',
+            'tiene_segunda_llave' => 'boolean',
             'fecha_recepcion_llaves' => 'datetime',
             'traspaso_propietario_verificado' => 'boolean',
             'traspaso_verificado_at' => 'datetime',
@@ -167,6 +176,11 @@ class Vehiculo extends Model
     public function patio()
     {
         return $this->belongsTo(Patio::class, 'id_patio', 'id_patio');
+    }
+
+    public function loteProveedor()
+    {
+        return $this->belongsTo(LoteProveedor::class, 'id_lote_proveedor', 'id');
     }
 
     public function estado()
@@ -276,5 +290,10 @@ class Vehiculo extends Model
     public function ventas(): HasMany
     {
         return $this->hasMany(Venta::class, 'id_vehiculo', 'id_vehiculo');
+    }
+
+    public function ubicacionMovimientos(): HasMany
+    {
+        return $this->hasMany(UbicacionMovimiento::class, 'vehiculo_id', 'id_vehiculo');
     }
 }

@@ -5,6 +5,7 @@ import ChecklistRecepcionVendedorCard from '@/Components/ValidacionDocumentos/Ch
 import ControlFirmasContratoCard from '@/Components/ValidacionDocumentos/ControlFirmasContratoCard.vue';
 import DatosExtraidosPanel from '@/Components/ValidacionDocumentos/DatosExtraidosPanel.vue';
 import DecisionHumanaCard from '@/Components/ValidacionDocumentos/DecisionHumanaCard.vue';
+import FacturaEmpresaCard from '@/Components/ValidacionDocumentos/FacturaEmpresaCard.vue';
 import GenerarConstanciaModal from '@/Components/ValidacionDocumentos/GenerarConstanciaModal.vue';
 import GestionPagosCard from '@/Components/ValidacionDocumentos/GestionPagosCard.vue';
 import ResumenExpedienteCard from '@/Components/ValidacionDocumentos/ResumenExpedienteCard.vue';
@@ -21,6 +22,18 @@ const props = defineProps({
         required: true,
     },
     tiposContrato: {
+        type: Array,
+        default: () => [],
+    },
+    ivaVigente: {
+        type: Number,
+        default: 15,
+    },
+    retencionesIr: {
+        type: Array,
+        default: () => [],
+    },
+    retencionesIva: {
         type: Array,
         default: () => [],
     },
@@ -54,6 +67,8 @@ const placaDiscrepancia = computed(() => props.validacion.placa_discrepancia || 
 const pagoRegistrado = computed(
     () =>
         Boolean(props.validacion.comprobante_url) ||
+        Boolean(props.validacion.tiene_factura) ||
+        Boolean(props.validacion.factura_url) ||
         (Array.isArray(props.validacion.pagos) && props.validacion.pagos.length > 0) ||
         Boolean(props.validacion.credito),
 );
@@ -152,15 +167,80 @@ const resumenPaso3 = computed(() => {
     return 'Pendiente registrar forma de pago y comprobante';
 });
 
+const esParticular = computed(() => !esEmpresaONuevo.value);
+const docsFisicosInfo = computed(() => props.validacion.docs_fisicos_admin || {
+    enviado: false,
+    enviado_at: null,
+    enviado_por: null,
+    observacion: '',
+    todos_recibidos: false,
+    alguno_recibido: false,
+    items: [
+        { key: 'acta_entrega', label: 'Acta de entrega', marcado: false, estado: 'sin_enviar', recibido_por: null, recibido_en: null },
+        { key: 'uafe', label: 'UAFE', marcado: false, estado: 'sin_enviar', recibido_por: null, recibido_en: null },
+        { key: 'constancia_firmada', label: 'Constancia firmada', marcado: false, estado: 'sin_enviar', recibido_por: null, recibido_en: null },
+    ],
+});
+
+const estadoPaso4 = computed(() => {
+    const firmasOk = esContratoSinDocumentoFisico.value || firmasCompletas.value;
+    if (docsFisicosInfo.value.todos_recibidos && firmasOk) return 'ok';
+    if (docsFisicosInfo.value.enviado || docsFisicosInfo.value.todos_recibidos) return 'en_espera';
+    if (pagoRegistrado.value || expedienteAprobado.value) return 'pendiente';
+    return 'bloqueado';
+});
+
+const resumenPaso4 = computed(() => {
+    const firmasOk = esContratoSinDocumentoFisico.value || firmasCompletas.value;
+    if (docsFisicosInfo.value.todos_recibidos && firmasOk) {
+        return '✓ Documentos físicos recibidos por Administración y control de firmas completado';
+    }
+    if (docsFisicosInfo.value.todos_recibidos && !firmasOk) {
+        return '✓ 3/3 documentos físicos recibidos · Pendiente completar Control de Firmas y Posesión del Contrato';
+    }
+    if (docsFisicosInfo.value.enviado) {
+        const total = (docsFisicosInfo.value.items || []).length || 3;
+        const recibidos = (docsFisicosInfo.value.items || []).filter((i) => i.estado === 'recibido').length;
+        return `⏳ En espera de confirmación en Administración (${recibidos}/${total} recibidos)`;
+    }
+    if (!expedienteAprobado.value) return 'Se habilita al aprobar el expediente (Paso 2)';
+    return 'Pendiente enviar documentos físicos a Administración y gestionar Control de Firmas y Posesión del Contrato';
+});
+
+const obtenerValorInicialDocFisico = (clave) => {
+    const item = (props.validacion.docs_fisicos_admin?.items || []).find((i) => i.key === clave);
+    return Boolean(item?.marcado);
+};
+
+const formDocsFisicos = useForm({
+    acta_entrega: obtenerValorInicialDocFisico('acta_entrega'),
+    uafe: obtenerValorInicialDocFisico('uafe'),
+    constancia_firmada: obtenerValorInicialDocFisico('constancia_firmada'),
+    observacion: props.validacion.docs_fisicos_admin?.observacion || '',
+});
+
+const algunDocFisicoMarcado = computed(() => (
+    formDocsFisicos.acta_entrega
+    || formDocsFisicos.uafe
+    || formDocsFisicos.constancia_firmada
+));
+
+const enviarDocsFisicosAdmin = () => {
+    formDocsFisicos.post(route('validacion-documentos.enviar-docs-fisicos-admin', props.validacion.id), {
+        preserveScroll: true,
+    });
+};
+
 // Control de expansión progresiva: pasos completados inician colapsados para no saturar
 const pasosExpandidos = reactive({
     1: estadoPaso1.value !== 'ok',
     2: estadoPaso2.value !== 'ok',
     3: estadoPaso3.value !== 'ok' || (expedienteAprobado.value && !pagoRegistrado.value),
+    4: esParticular.value && pagoRegistrado.value && estadoPaso4.value !== 'ok',
 });
 
 watch(pasoActual, (nuevoPaso, pasoPrevio) => {
-    if (nuevoPaso !== pasoPrevio && nuevoPaso >= 1 && nuevoPaso <= 3) {
+    if (nuevoPaso !== pasoPrevio && nuevoPaso >= 1 && nuevoPaso <= 4) {
         pasosExpandidos[nuevoPaso] = true;
     }
 });
@@ -169,56 +249,84 @@ const togglePaso = (num) => {
     pasosExpandidos[num] = !pasosExpandidos[num];
 };
 
-const pasosStepper = computed(() => [
-    {
-        numero: 1,
-        id: 'sec-paso-1',
-        titulo: 'Documentación y Análisis',
-        subtitulo: esEmpresa.value ? 'Matrícula, Auditoría IA y RTV' : 'Matrícula, Respaldos y Axis/SRI',
-        estado: estadoPaso1.value,
-    },
-    {
-        numero: 2,
-        id: 'sec-paso-2',
-        titulo: 'Aprobación / Rechazo',
-        subtitulo: 'Tipo de contrato y decisión',
-        estado: estadoPaso2.value,
-    },
-    {
-        numero: 3,
-        id: 'sec-paso-3',
-        titulo: 'Pagos y Comprobantes',
-        subtitulo: 'Contado, cuotas o crédito',
-        estado: estadoPaso3.value,
-    },
-]);
+const pasosStepper = computed(() => {
+    const lista = [
+        {
+            numero: 1,
+            id: 'sec-paso-1',
+            titulo: 'Documentación y Análisis',
+            subtitulo: esEmpresa.value ? 'Matrícula, Auditoría IA y RTV' : 'Matrícula, Respaldos y Axis/SRI',
+            estado: estadoPaso1.value,
+        },
+        {
+            numero: 2,
+            id: 'sec-paso-2',
+            titulo: 'Aprobación / Rechazo',
+            subtitulo: 'Tipo de contrato y decisión',
+            estado: estadoPaso2.value,
+        },
+        {
+            numero: 3,
+            id: 'sec-paso-3',
+            titulo: 'Pagos y Comprobantes',
+            subtitulo: 'Contado, cuotas o crédito',
+            estado: estadoPaso3.value,
+        },
+    ];
+
+    if (esParticular.value) {
+        lista.push({
+            numero: 4,
+            id: 'sec-paso-4',
+            titulo: 'Docs Físicos a Admin',
+            subtitulo: 'Acta, UAFE, Constancia, Contrato',
+            estado: estadoPaso4.value === 'en_espera' ? 'pendiente' : estadoPaso4.value,
+        });
+    }
+
+    return lista;
+});
 
 // =========================================================================
 // BARRA LATERAL EN 2 GRUPOS: GRUPO A (FLUJO PRINCIPAL) Y GRUPO B (OPCIONALES)
 // =========================================================================
-const grupoASecciones = computed(() => [
-    {
-        id: 'sec-paso-1',
-        paso: 1,
-        etiquetaPaso: 'Paso 1',
-        label: 'Documentación y Análisis',
-        estado: estadoPaso1.value,
-    },
-    {
-        id: 'sec-paso-2',
-        paso: 2,
-        etiquetaPaso: 'Paso 2',
-        label: 'Aprobación / Rechazo',
-        estado: estadoPaso2.value,
-    },
-    {
-        id: 'sec-paso-3',
-        paso: 3,
-        etiquetaPaso: 'Paso 3',
-        label: 'Pagos y Comprobantes',
-        estado: estadoPaso3.value,
-    },
-]);
+const grupoASecciones = computed(() => {
+    const lista = [
+        {
+            id: 'sec-paso-1',
+            paso: 1,
+            etiquetaPaso: 'Paso 1',
+            label: 'Documentación y Análisis',
+            estado: estadoPaso1.value,
+        },
+        {
+            id: 'sec-paso-2',
+            paso: 2,
+            etiquetaPaso: 'Paso 2',
+            label: 'Aprobación / Rechazo',
+            estado: estadoPaso2.value,
+        },
+        {
+            id: 'sec-paso-3',
+            paso: 3,
+            etiquetaPaso: 'Paso 3',
+            label: 'Pagos y Comprobantes',
+            estado: estadoPaso3.value,
+        },
+    ];
+
+    if (esParticular.value) {
+        lista.push({
+            id: 'sec-paso-4',
+            paso: 4,
+            etiquetaPaso: 'Paso 4',
+            label: 'Docs Físicos a Administración',
+            estado: estadoPaso4.value === 'en_espera' ? 'pendiente' : estadoPaso4.value,
+        });
+    }
+
+    return lista;
+});
 
 const grupoBSecciones = computed(() => {
     const lista = [
@@ -228,6 +336,14 @@ const grupoBSecciones = computed(() => {
             estado: 'ok',
         },
         {
+            id: 'sec-rtv-opcional',
+            label: 'Revisión Técnica (RTV)',
+            estado: props.validacion.revision_url ? 'ok' : 'opcional',
+        },
+    ];
+
+    if (!esParticular.value) {
+        lista.push({
             id: 'sec-control-firmas',
             label: 'Firmas y Contrato',
             estado: esContratoSinDocumentoFisico.value
@@ -235,15 +351,15 @@ const grupoBSecciones = computed(() => {
                 : firmasCompletas.value
                   ? 'ok'
                   : 'pendiente',
-        },
-    ];
+        });
+    }
 
     if (esEmpresaONuevo.value) {
-        const llavesOk = !esEmpresa.value || Number(props.validacion.cantidad_llaves_confirmadas || 0) > 0;
+        const llavesOk = Boolean(props.validacion.estado_duplicado_llave) || Number(props.validacion.cantidad_llaves_confirmadas || 0) > 0;
         const retiroOk = !props.validacion.puede_marcar_listo_retiro || Boolean(props.validacion.listo_para_retirar_enviado);
         lista.push({
             id: 'sec-llaves-retiro',
-            label: esEmpresa.value ? 'Llaves y Retiro' : 'Listo para Retirar',
+            label: 'Llaves y Retiro',
             estado: llavesOk && retiroOk ? 'ok' : 'pendiente',
         });
     }
@@ -395,8 +511,69 @@ const formRevision = useForm({
     fecha_ultima_revision_manual: props.validacion.fecha_ultima_revision_manual || '',
 });
 
+const inicializarRecibioDuplicado = (v) => {
+    if (v.recibio_duplicado !== null && v.recibio_duplicado !== undefined) {
+        return Boolean(v.recibio_duplicado);
+    }
+    return Number(v.cantidad_llaves_confirmadas || 0) >= 2;
+};
+
+const inicializarTieneSegundaLlave = (v) => {
+    if (v.tiene_segunda_llave !== null && v.tiene_segunda_llave !== undefined) {
+        return Boolean(v.tiene_segunda_llave);
+    }
+    return Number(v.cantidad_llaves_confirmadas || 0) >= 2;
+};
+
 const formLlaves = useForm({
-    cantidad_llaves_confirmadas: props.validacion.cantidad_llaves_confirmadas ?? 0,
+    recibio_duplicado: inicializarRecibioDuplicado(props.validacion),
+    tiene_segunda_llave: inicializarTieneSegundaLlave(props.validacion),
+    cantidad_llaves_confirmadas:
+        props.validacion.cantidad_llaves_confirmadas && Number(props.validacion.cantidad_llaves_confirmadas) > 0
+            ? Number(props.validacion.cantidad_llaves_confirmadas)
+            : inicializarRecibioDuplicado(props.validacion)
+              ? 2
+              : 1,
+});
+
+const seleccionarRecibioDuplicado = (si) => {
+    formLlaves.recibio_duplicado = si;
+    if (si) {
+        formLlaves.tiene_segunda_llave = true;
+        if (!formLlaves.cantidad_llaves_confirmadas || Number(formLlaves.cantidad_llaves_confirmadas) < 2) {
+            formLlaves.cantidad_llaves_confirmadas = 2;
+        }
+    } else {
+        formLlaves.cantidad_llaves_confirmadas = 1;
+    }
+};
+
+const seleccionarTieneSegundaLlave = (si) => {
+    formLlaves.tiene_segunda_llave = si;
+    formLlaves.cantidad_llaves_confirmadas = 1;
+};
+
+const resumenEstadoLlavesForm = computed(() => {
+    if (formLlaves.recibio_duplicado) {
+        const cant = Math.max(2, Number(formLlaves.cantidad_llaves_confirmadas || 2));
+        return {
+            clave: 'recibido',
+            texto: `🔑 ${cant} llaves · Con duplicado recibido`,
+            clases: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+        };
+    }
+    if (formLlaves.tiene_segunda_llave) {
+        return {
+            clave: 'pendiente_seguimiento',
+            texto: '⚠ 1 llave · Pedir duplicado (alerta activa en Inventario)',
+            clases: 'border-amber-300 bg-amber-50 text-amber-900',
+        };
+    }
+    return {
+        clave: 'sin_duplicado',
+        texto: '🔑 1 llave · Sin duplicado (sin alerta en Inventario)',
+        clases: 'border-slate-200 bg-slate-50 text-slate-700',
+    };
 });
 
 watch(
@@ -405,7 +582,15 @@ watch(
         formCorregirPlaca.placa = normalizarPlacaPosicional(v.placa_discrepancia?.placa_matricula || v.placa || '');
         formCorregirLecturaIa.placa = normalizarPlacaPosicional(v.placa || '');
         formRevision.fecha_ultima_revision_manual = v.fecha_ultima_revision_manual || '';
-        formLlaves.cantidad_llaves_confirmadas = v.cantidad_llaves_confirmadas ?? 0;
+        const recibio = inicializarRecibioDuplicado(v);
+        formLlaves.recibio_duplicado = recibio;
+        formLlaves.tiene_segunda_llave = inicializarTieneSegundaLlave(v);
+        formLlaves.cantidad_llaves_confirmadas =
+            v.cantidad_llaves_confirmadas && Number(v.cantidad_llaves_confirmadas) > 0
+                ? Number(v.cantidad_llaves_confirmadas)
+                : recibio
+                  ? 2
+                  : 1;
     },
     { deep: true },
 );
@@ -496,14 +681,52 @@ const onConstanciaGenerada = (contratoUrl) => {
                             {{ etiquetaCategoria }}
                         </span>
                         <span :class="estadoClases(estadoVisual)" class="w-fit rounded-full px-3 py-1 text-sm font-semibold">
-                            {{ estadoTexto(estadoVisual) }}
+                            {{ estadoTexto(estadoVisual, validacion.categoria_ingreso || validacion.metodo_ingreso) }}
                         </span>
+
+                        <!-- BOTÓN "CONFIRMAR LISTO PARA RETIRAR" EN CABECERA SUPERIOR (EMPRESA / NUEVOS) -->
+                        <template v-if="esEmpresaONuevo && validacion.puede_marcar_listo_retiro">
+                            <span
+                                v-if="validacion.listo_para_retirar_enviado"
+                                role="status"
+                                :title="
+                                    validacion.conductor_asignado_nombre
+                                        ? `Conductor asignado: ${validacion.conductor_asignado_nombre}`
+                                        : 'Ya disponible en Alistamiento para asignar Conductor'
+                                "
+                                class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-100 px-3 py-1.5 text-xs font-extrabold text-emerald-900"
+                            >
+                                ✓ Listo para Retirar
+                            </span>
+                            <button
+                                v-else
+                                type="button"
+                                :disabled="listoRetiroForm.processing || !puedeEnviarListoParaRetirar"
+                                :title="
+                                    puedeEnviarListoParaRetirar
+                                        ? 'Confirmar manualmente y enviar a Alistamiento para asignar Conductor'
+                                        : 'Disponible después de aprobar el expediente (Paso 2) y registrar el comprobante de pago o factura (Paso 3)'
+                                "
+                                class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-violet-700 px-4 py-2 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-800 disabled:cursor-not-allowed disabled:bg-gray-400 disabled:opacity-70"
+                                @click="marcarListoParaRetirar"
+                            >
+                                {{ listoRetiroForm.processing ? 'Confirmando...' : '✓ Confirmar Listo para Retirar' }}
+                            </button>
+                        </template>
                     </div>
                 </div>
             </template>
 
             <div class="py-6">
                 <div class="mx-auto max-w-7xl space-y-5 px-4 sm:px-6 lg:px-8">
+                    <!-- ERROR DE LISTO PARA RETIRAR -->
+                    <div
+                        v-if="listoRetiroForm.errors.listo_para_retirar"
+                        role="alert"
+                        class="rounded-md border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-800"
+                    >
+                        ⚠️ {{ listoRetiroForm.errors.listo_para_retirar }}
+                    </div>
                     <!-- MENSAJES FLASH -->
                     <div v-if="success" role="status" class="rounded-md border border-green-200 bg-green-50 p-4 text-sm text-green-800">
                         {{ success }}
@@ -1163,15 +1386,6 @@ const onConstanciaGenerada = (contratoUrl) => {
                                             </div>
                                         </div>
 
-                                        <DatosExtraidosPanel
-                                            v-if="validacion.datos_documento || validacion.datos_oficiales"
-                                            :datos-documento="validacion.datos_documento"
-                                            :datos-oficiales="validacion.datos_oficiales"
-                                            :validacion-id="validacion.id"
-                                            :placa-expediente="validacion.placa"
-                                            :editable="validacion.estado_revision === 'pendiente'"
-                                        />
-
                                         <AuditoriaIntegralPanel :validacion="validacion" />
                                     </template>
 
@@ -1387,7 +1601,240 @@ const onConstanciaGenerada = (contratoUrl) => {
                                         v-if="validacion.categoria_ingreso === 'particular' && ['pendiente_comprobante', 'aprobada'].includes(validacion.estado_revision)"
                                         :validacion="validacion"
                                     />
-                                    <GestionPagosCard :validacion="validacion" />
+                                    <FacturaEmpresaCard
+                                        v-if="['empresa', 'nuevos'].includes(validacion.categoria_ingreso)"
+                                        :validacion="validacion"
+                                        :iva-vigente="ivaVigente"
+                                        :retenciones-ir="retencionesIr"
+                                        :retenciones-iva="retencionesIva"
+                                    />
+                                    <GestionPagosCard v-else :validacion="validacion" />
+                                </div>
+                            </section>
+
+                            <!-- ============================================================== -->
+                            <!-- PASO 4: ENTREGA-RECEPCIÓN DE DOCS FÍSICOS (SOLO PARTICULAR)    -->
+                            <!-- ============================================================== -->
+                            <section
+                                v-if="esParticular"
+                                id="sec-paso-4"
+                                class="scroll-mt-6 overflow-hidden rounded-xl border bg-white shadow-sm"
+                                :class="
+                                    estadoPaso4 === 'ok'
+                                        ? 'border-emerald-300'
+                                        : estadoPaso4 === 'en_espera'
+                                            ? 'border-amber-300'
+                                            : 'border-gray-200'
+                                "
+                            >
+                                <div
+                                    class="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
+                                    :class="
+                                        estadoPaso4 === 'ok'
+                                            ? 'border-b border-emerald-200 bg-emerald-50/70'
+                                            : estadoPaso4 === 'en_espera'
+                                                ? 'border-b border-amber-200 bg-amber-50/70'
+                                                : 'border-b border-gray-200 bg-gray-900 text-white'
+                                    "
+                                >
+                                    <div class="flex items-center gap-3">
+                                        <span
+                                            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-extrabold"
+                                            :class="
+                                                estadoPaso4 === 'ok'
+                                                    ? 'bg-emerald-600 text-white'
+                                                    : estadoPaso4 === 'en_espera'
+                                                        ? 'bg-amber-500 text-white'
+                                                        : 'bg-yellow-400 text-gray-900'
+                                            "
+                                        >
+                                            4
+                                        </span>
+                                        <div>
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <h3
+                                                    class="text-sm font-extrabold uppercase tracking-wide"
+                                                    :class="estadoPaso4 === 'ok' || estadoPaso4 === 'en_espera' ? 'text-gray-900' : 'text-yellow-400'"
+                                                >
+                                                    Paso 4: Entrega-Recepción de Documentos Físicos a Administración
+                                                </h3>
+                                                <span
+                                                    v-if="estadoPaso4 === 'ok'"
+                                                    class="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white"
+                                                >
+                                                    ✓ Completado
+                                                </span>
+                                                <span
+                                                    v-else-if="estadoPaso4 === 'en_espera'"
+                                                    class="rounded-full bg-amber-500 px-2.5 py-0.5 text-[10px] font-bold text-white"
+                                                >
+                                                    ⏳ En espera de Administración
+                                                </span>
+                                                <span
+                                                    v-else
+                                                    class="rounded-full bg-yellow-500/20 px-2.5 py-0.5 text-[10px] font-bold text-yellow-300"
+                                                >
+                                                    Obligatorio · Particular
+                                                </span>
+                                            </div>
+                                            <p
+                                                class="mt-0.5 text-xs"
+                                                :class="estadoPaso4 === 'ok' || estadoPaso4 === 'en_espera' ? 'text-gray-600' : 'text-gray-300'"
+                                            >
+                                                {{ resumenPaso4 }}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        class="rounded-lg border px-3 py-1.5 text-xs font-bold transition"
+                                        :class="
+                                            estadoPaso4 === 'ok' || estadoPaso4 === 'en_espera'
+                                                ? 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100'
+                                                : 'border-gray-600 bg-gray-800 text-gray-100 hover:bg-gray-700'
+                                        "
+                                        @click="togglePaso(4)"
+                                    >
+                                        {{ pasosExpandidos[4] ? 'Ocultar detalle ▲' : 'Ver / Editar detalle ▼' }}
+                                    </button>
+                                </div>
+
+                                <div v-show="pasosExpandidos[4]" class="space-y-4 p-5">
+                                    <div
+                                        v-if="!expedienteAprobado"
+                                        class="rounded-lg border border-gray-200 bg-gray-50 p-4 text-xs text-gray-600"
+                                    >
+                                        🔒 Disponible una vez aprobado el expediente en el <strong>Paso 2</strong>.
+                                    </div>
+
+                                    <form v-else class="space-y-4" @submit.prevent="enviarDocsFisicosAdmin">
+                                        <p class="text-xs text-gray-600">
+                                            Marca los documentos físicos entregados a <strong>Administración</strong>. Al enviarlos aparecerán automáticamente en la tabla <em>C. Entrega - Recepción de Documentos y Llaves por Patio</em> en Inventario hasta que Administración confirme su recepción.
+                                        </p>
+
+                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                            <label
+                                                v-for="item in docsFisicosInfo.items"
+                                                :key="item.key"
+                                                class="flex cursor-pointer items-start justify-between gap-3 rounded-lg border p-3 transition"
+                                                :class="
+                                                    item.estado === 'recibido'
+                                                        ? 'border-emerald-300 bg-emerald-50/70'
+                                                        : item.estado === 'pendiente_recepcion'
+                                                            ? 'border-amber-300 bg-amber-50/70'
+                                                            : formDocsFisicos[item.key]
+                                                                ? 'border-indigo-300 bg-indigo-50/40'
+                                                                : 'border-gray-200 bg-white hover:bg-gray-50'
+                                                "
+                                            >
+                                                <div class="flex items-start gap-2.5">
+                                                    <input
+                                                        v-model="formDocsFisicos[item.key]"
+                                                        type="checkbox"
+                                                        :disabled="item.estado === 'recibido'"
+                                                        class="mt-0.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-60"
+                                                    />
+                                                    <div>
+                                                        <span class="block text-xs font-bold text-gray-900">
+                                                            {{ item.label }}
+                                                        </span>
+                                                        <span
+                                                            v-if="item.estado === 'recibido'"
+                                                            class="mt-0.5 block text-[11px] font-semibold text-emerald-800"
+                                                        >
+                                                            ✓ Recibido por {{ item.recibido_por || 'Administración' }}
+                                                            <span v-if="item.recibido_en"> el {{ fechaTexto(item.recibido_en) }}</span>
+                                                        </span>
+                                                        <span
+                                                            v-else-if="item.estado === 'pendiente_recepcion'"
+                                                            class="mt-0.5 block text-[11px] font-semibold text-amber-800"
+                                                        >
+                                                            ⏳ Pendiente de recibir por Administración
+                                                        </span>
+                                                        <span v-else class="mt-0.5 block text-[11px] text-gray-500">
+                                                            Aún no enviado
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            </label>
+                                        </div>
+
+                                        <p v-if="formDocsFisicos.errors.acta_entrega" class="text-xs font-semibold text-red-600">
+                                            {{ formDocsFisicos.errors.acta_entrega }}
+                                        </p>
+
+                                        <div>
+                                            <label class="block text-xs font-semibold text-gray-700">
+                                                Observación (opcional)
+                                            </label>
+                                            <input
+                                                v-model="formDocsFisicos.observacion"
+                                                type="text"
+                                                maxlength="500"
+                                                :disabled="docsFisicosInfo.todos_recibidos"
+                                                placeholder="Ej. Carpeta entregada en recepción con firmas originales..."
+                                                class="mt-1 block w-full rounded-md border-gray-300 text-xs shadow-sm focus:border-yellow-500 focus:ring-yellow-500 disabled:bg-gray-100"
+                                            />
+                                        </div>
+
+                                        <div
+                                            v-if="!docsFisicosInfo.todos_recibidos"
+                                            class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3"
+                                        >
+                                            <p v-if="docsFisicosInfo.enviado && docsFisicosInfo.enviado_por" class="text-[11px] text-gray-500">
+                                                Último envío por <strong>{{ docsFisicosInfo.enviado_por }}</strong>
+                                                <span v-if="docsFisicosInfo.enviado_at"> el {{ fechaTexto(docsFisicosInfo.enviado_at) }}</span>.
+                                            </p>
+                                            <span v-else />
+                                            <button
+                                                type="submit"
+                                                :disabled="formDocsFisicos.processing || !algunDocFisicoMarcado"
+                                                class="rounded-md bg-gray-900 px-4 py-2 text-xs font-bold text-yellow-400 shadow-xs transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                                {{
+                                                    formDocsFisicos.processing
+                                                        ? 'Enviando...'
+                                                        : docsFisicosInfo.enviado
+                                                            ? '↻ Actualizar Envío a Administración'
+                                                            : '📦 Enviar Documentos Físicos a Administración'
+                                                }}
+                                            </button>
+                                        </div>
+                                    </form>
+
+                                    <!-- Control de Firmas y Posesión Física del Contrato integrado en Paso 4 (Particular) -->
+                                    <div v-if="expedienteAprobado" class="border-t border-gray-200 pt-5 space-y-2">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <h4 class="text-xs font-extrabold uppercase tracking-wider text-gray-800">
+                                                Control de Firmas y Posesión Física del Contrato
+                                            </h4>
+                                            <span
+                                                v-if="esContratoSinDocumentoFisico || firmasCompletas"
+                                                class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                                            >
+                                                ✓ Completado
+                                            </span>
+                                            <span
+                                                v-else
+                                                class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800"
+                                            >
+                                                Seguimiento en curso
+                                            </span>
+                                        </div>
+
+                                        <div
+                                            v-if="esContratoSinDocumentoFisico"
+                                            class="rounded-xl border border-gray-200 bg-gray-50 px-5 py-4 text-xs text-gray-700"
+                                        >
+                                            <span class="font-bold text-gray-900">
+                                                ✓ No requiere control de contrato físico
+                                            </span>
+                                            — El tipo de contrato asignado es
+                                            <strong>{{ validacion.tipo_contrato_nombre || validacion.tipo_contrato }}</strong>.
+                                        </div>
+                                        <ControlFirmasContratoCard v-else :validacion="validacion" />
+                                    </div>
                                 </div>
                             </section>
 
@@ -1472,8 +1919,81 @@ const onConstanciaGenerada = (contratoUrl) => {
                                 </template>
                             </section>
 
-                            <!-- B2. CONTROL DE FIRMAS Y POSESIÓN DEL CONTRATO -->
-                            <section id="sec-control-firmas" class="scroll-mt-6 space-y-2">
+                            <!-- B1.5. REVISIÓN TÉCNICA VEHICULAR (RTV) — OPCIONAL -->
+                            <section id="sec-rtv-opcional" class="scroll-mt-6 space-y-2">
+                                <div class="flex items-center justify-between gap-2">
+                                    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                                        Revisión Técnica Vehicular (RTV)
+                                    </h3>
+                                    <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                        Opcional
+                                    </span>
+                                </div>
+
+                                <div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+                                    <div class="flex flex-wrap items-center justify-between gap-3">
+                                        <div>
+                                            <h4 class="text-sm font-bold text-gray-900">
+                                                Certificado de Revisión Técnica Vehicular (RTV)
+                                            </h4>
+                                            <p class="mt-0.5 text-xs text-gray-500">
+                                                Opcional · No bloquea la aprobación, pagos ni constancia. Se sincroniza automáticamente con el expediente del vehículo en Inventario.
+                                            </p>
+                                        </div>
+                                        <span
+                                            v-if="validacion.revision_url"
+                                            class="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800"
+                                        >
+                                            ✓ RTV Cargada
+                                        </span>
+                                        <span
+                                            v-else
+                                            class="inline-flex items-center rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600"
+                                        >
+                                            Sin cargar (Opcional)
+                                        </span>
+                                    </div>
+
+                                    <form class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center" @submit.prevent="guardarRevisionRtv">
+                                        <input
+                                            type="file"
+                                            accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*"
+                                            class="block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 py-2 file:font-semibold file:text-yellow-400 hover:file:bg-gray-800"
+                                            @change="seleccionarArchivoRevision"
+                                        />
+                                        <div class="flex shrink-0 flex-wrap items-center gap-2">
+                                            <button
+                                                type="submit"
+                                                :disabled="formRevision.processing || !formRevision.documento_revision"
+                                                class="whitespace-nowrap rounded-md bg-yellow-500 px-4 py-2 text-xs font-bold text-gray-900 shadow-xs transition hover:bg-yellow-400 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                                {{
+                                                    formRevision.processing
+                                                        ? 'Subiendo...'
+                                                        : validacion.revision_url
+                                                            ? 'Reemplazar RTV'
+                                                            : 'Subir RTV'
+                                                }}
+                                            </button>
+                                            <a
+                                                v-if="validacion.revision_url"
+                                                :href="validacion.revision_url"
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                class="whitespace-nowrap rounded-md border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+                                            >
+                                                📄 Ver / Descargar RTV
+                                            </a>
+                                        </div>
+                                    </form>
+                                    <p v-if="formRevision.errors.documento_revision" class="mt-2 text-xs font-semibold text-red-600">
+                                        {{ formRevision.errors.documento_revision }}
+                                    </p>
+                                </div>
+                            </section>
+
+                            <!-- B2. CONTROL DE FIRMAS Y POSESIÓN DEL CONTRATO (EMPRESA / NUEVOS) -->
+                            <section v-if="!esParticular" id="sec-control-firmas" class="scroll-mt-6 space-y-2">
                                 <div class="flex items-center justify-between gap-2">
                                     <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-600">
                                         Firmas y Posesión del Contrato
@@ -1511,48 +2031,134 @@ const onConstanciaGenerada = (contratoUrl) => {
                                     </span>
                                 </div>
 
-                                <!-- Llaves confirmadas por el proveedor (Categoría Empresa) -->
+                                <!-- Control de Llaves y Duplicado (Categorías Empresa / Nuevos — flujo de ChecklistDocumentacionLlaves) -->
                                 <div
-                                    v-if="esEmpresa"
-                                    class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
+                                    v-if="esEmpresaONuevo"
+                                    class="overflow-hidden rounded-xl border border-indigo-200 bg-white shadow-sm"
                                 >
-                                    <div class="border-b border-gray-200 bg-gray-50 px-5 py-3">
-                                        <h4 class="text-sm font-bold text-gray-900">Llaves Confirmadas por el Proveedor</h4>
-                                        <p class="text-xs text-gray-500">
-                                            Registra cuántas llaves confirma entregar el proveedor. Al ingresar al inventario quedarán pendientes de recepción física.
-                                        </p>
+                                    <div class="flex items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50/70 px-5 py-3">
+                                        <div>
+                                            <h4 class="text-sm font-bold text-indigo-950">🔑 Control de Llaves y Duplicado</h4>
+                                            <p class="text-xs text-indigo-800/80">
+                                                Registra si se recibió el duplicado de llave. Se sincroniza automáticamente con la columna <strong>Llaves</strong> de Inventario y el Kardex.
+                                            </p>
+                                        </div>
+                                        <span
+                                            v-if="validacion.estado_duplicado_llave"
+                                            class="shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-bold"
+                                            :class="
+                                                validacion.estado_duplicado_llave === 'recibido'
+                                                    ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                                    : validacion.estado_duplicado_llave === 'pendiente_seguimiento'
+                                                      ? 'border-amber-300 bg-amber-100 text-amber-900'
+                                                      : 'border-slate-300 bg-slate-100 text-slate-700'
+                                            "
+                                        >
+                                            Guardado: {{ validacion.estado_duplicado_llave }}
+                                        </span>
                                     </div>
-                                    <form
-                                        class="flex flex-col gap-4 p-5 sm:flex-row sm:items-end sm:justify-between"
-                                        @submit.prevent="guardarLlavesProveedor"
-                                    >
-                                        <div class="flex flex-wrap items-center gap-4">
-                                            <div>
-                                                <label for="empresa-llaves" class="block text-xs font-semibold text-gray-700">
-                                                    Cantidad de llaves confirmadas
+                                    <form class="space-y-4 p-5" @submit.prevent="guardarLlavesProveedor">
+                                        <div class="rounded-lg border border-indigo-200/80 bg-indigo-50/20 p-4">
+                                            <span class="block text-xs font-bold text-gray-900">
+                                                1. ¿Recibió el duplicado de llave?
+                                            </span>
+                                            <div class="mt-2.5 flex max-w-sm gap-2">
+                                                <button
+                                                    type="button"
+                                                    class="flex-1 rounded-md border px-3 py-2 text-xs font-bold transition"
+                                                    :class="
+                                                        formLlaves.recibio_duplicado
+                                                            ? 'border-emerald-500 bg-emerald-100 text-emerald-900'
+                                                            : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
+                                                    "
+                                                    @click="seleccionarRecibioDuplicado(true)"
+                                                >
+                                                    ✓ Sí recibí
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="flex-1 rounded-md border px-3 py-2 text-xs font-bold transition"
+                                                    :class="
+                                                        !formLlaves.recibio_duplicado
+                                                            ? 'border-gray-500 bg-gray-100 text-gray-800'
+                                                            : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
+                                                    "
+                                                    @click="seleccionarRecibioDuplicado(false)"
+                                                >
+                                                    ✕ No
+                                                </button>
+                                            </div>
+
+                                            <div v-if="formLlaves.recibio_duplicado" class="mt-3 flex flex-wrap items-center gap-3">
+                                                <label for="empresa-llaves" class="text-xs font-semibold text-gray-700">
+                                                    Cantidad total de llaves:
                                                 </label>
                                                 <input
                                                     id="empresa-llaves"
                                                     v-model.number="formLlaves.cantidad_llaves_confirmadas"
                                                     type="number"
-                                                    min="0"
+                                                    min="2"
                                                     max="10"
                                                     required
-                                                    class="mt-1 w-28 rounded-md border-gray-300 text-center text-sm font-bold shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
+                                                    class="w-24 rounded-md border-gray-300 text-center text-sm font-bold shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
                                                 />
                                             </div>
-                                            <div class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                                                <strong>Estado al aprobar:</strong> {{ formLlaves.cantidad_llaves_confirmadas }} llave(s) confirmada(s) por proveedor · <em>Pendiente de posesión física en inventario</em>.
+
+                                            <div v-else class="mt-3.5 space-y-2 border-t border-indigo-100 pt-3">
+                                                <span class="block text-xs font-bold text-gray-800">
+                                                    2. ¿El vehículo tiene segunda llave para hacer seguimiento y pedirla en el futuro?
+                                                </span>
+                                                <div class="flex max-w-lg flex-col gap-2 sm:flex-row">
+                                                    <button
+                                                        type="button"
+                                                        class="flex-1 rounded-md border px-3 py-2 text-left text-xs font-bold transition"
+                                                        :class="
+                                                            formLlaves.tiene_segunda_llave
+                                                                ? 'border-amber-500 bg-amber-100 text-amber-950'
+                                                                : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
+                                                        "
+                                                        @click="seleccionarTieneSegundaLlave(true)"
+                                                    >
+                                                        ⏳ Sí, tiene 2da llave pendiente
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="flex-1 rounded-md border px-3 py-2 text-left text-xs font-bold transition"
+                                                        :class="
+                                                            !formLlaves.tiene_segunda_llave
+                                                                ? 'border-slate-500 bg-slate-100 text-slate-900'
+                                                                : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
+                                                        "
+                                                        @click="seleccionarTieneSegundaLlave(false)"
+                                                    >
+                                                        ✕ No tiene duplicado
+                                                    </button>
+                                                </div>
+                                                <p
+                                                    v-if="!formLlaves.tiene_segunda_llave"
+                                                    class="rounded bg-slate-100 px-2.5 py-1.5 text-[11px] leading-snug text-slate-600"
+                                                >
+                                                    El vehículo se configurará con 1 llave por defecto y no generará alerta de duplicado.
+                                                </p>
                                             </div>
                                         </div>
 
-                                        <button
-                                            type="submit"
-                                            :disabled="formLlaves.processing"
-                                            class="shrink-0 rounded-md bg-gray-900 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-gray-800 disabled:opacity-50"
-                                        >
-                                            {{ formLlaves.processing ? 'Guardando...' : 'Guardar llaves confirmadas' }}
-                                        </button>
+                                        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                            <div
+                                                class="rounded-md border px-3 py-2 text-xs font-semibold"
+                                                :class="resumenEstadoLlavesForm.clases"
+                                            >
+                                                <strong>Resultado en Inventario:</strong> {{ resumenEstadoLlavesForm.texto }}
+                                            </div>
+
+                                            <button
+                                                type="submit"
+                                                :disabled="formLlaves.processing"
+                                                class="shrink-0 rounded-md bg-gray-900 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-gray-800 disabled:opacity-50"
+                                            >
+                                                {{ formLlaves.processing ? 'Guardando...' : 'Guardar control de llaves' }}
+                                            </button>
+                                        </div>
                                     </form>
                                     <p v-if="formLlaves.errors.cantidad_llaves_confirmadas" class="px-5 pb-4 text-xs font-medium text-red-600">
                                         {{ formLlaves.errors.cantidad_llaves_confirmadas }}
@@ -1605,7 +2211,7 @@ const onConstanciaGenerada = (contratoUrl) => {
 
                                             <template v-else-if="puedeEnviarListoParaRetirar">
                                                 <p class="text-xs text-gray-700">
-                                                    El expediente está aprobado y tiene su comprobante de pago registrado. Haz clic en <strong>Confirmar Listo para Retirar</strong> cuando desees enviarlo manualmente a <strong>Alistamiento</strong> para asignar Conductor.
+                                                    El expediente está aprobado y tiene su comprobante de pago registrado. Usa el botón <strong>✓ Confirmar Listo para Retirar</strong> en la <strong>cabecera superior</strong> cuando desees enviarlo manualmente a <strong>Alistamiento</strong> para asignar Conductor.
                                                 </p>
                                             </template>
 
@@ -1618,21 +2224,7 @@ const onConstanciaGenerada = (contratoUrl) => {
                                             <p v-if="validacion.lugar_retiro" class="text-xs font-semibold text-violet-900">
                                                 📍 Lugar de retiro: {{ validacion.lugar_retiro }}
                                             </p>
-                                            <p v-if="listoRetiroForm.errors.listo_para_retirar" class="text-xs font-bold text-red-600">
-                                                ⚠️ {{ listoRetiroForm.errors.listo_para_retirar }}
-                                            </p>
                                         </div>
-
-                                        <button
-                                            v-if="!validacion.listo_para_retirar_enviado"
-                                            type="button"
-                                            :disabled="listoRetiroForm.processing || !puedeEnviarListoParaRetirar"
-                                            :title="puedeEnviarListoParaRetirar ? 'Confirmar manualmente y enviar a Alistamiento para asignar Conductor' : 'Disponible después de aprobar el expediente y registrar el comprobante de pago'"
-                                            class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-violet-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-violet-800 disabled:cursor-not-allowed disabled:bg-gray-400 disabled:opacity-60"
-                                            @click="marcarListoParaRetirar"
-                                        >
-                                            {{ listoRetiroForm.processing ? 'Confirmando...' : '✓ Confirmar Listo para Retirar' }}
-                                        </button>
                                     </div>
                                 </div>
                             </section>

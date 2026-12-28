@@ -4,12 +4,22 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class SolicitudCompraAlistamiento extends Model
 {
     public const CATEGORIA_SERVICIO = 'servicio';
 
     public const CATEGORIA_REPUESTO_HERRAMIENTA = 'repuesto_herramienta';
+
+    public const ESTADO_SERVICIO_SOLICITADO = 'solicitado';
+
+    public const ESTADO_SERVICIO_EN_PROCESO = 'en_proceso';
+
+    public const ESTADO_SERVICIO_COMPLETADO = 'completado';
+
+    public const ESTADO_SERVICIO_CANCELADO = 'cancelado';
 
     public const TIPOS_ORDEN_SERVICIO = [
         'tapiceria',
@@ -37,7 +47,9 @@ class SolicitudCompraAlistamiento extends Model
     protected $fillable = [
         'id_vehiculo',
         'placa_referencia',
+        'vehiculo_descripcion',
         'id_alistamiento',
+        'validacion_documento_id',
         'solicitante_user_id',
         'origen',
         'categoria_solicitud',
@@ -74,6 +86,20 @@ class SolicitudCompraAlistamiento extends Model
         'items_faltantes',
         'observaciones',
         'estado',
+        'estado_servicio',
+        'ubicacion_movimiento_id',
+        'ubicacion_movimiento_retorno_id',
+        'fecha_inicio_proceso',
+        'fecha_finalizacion',
+        'es_credito',
+        'docs_credito_pendientes',
+        'docs_credito_regularizado_at',
+        'desvinculado_logico',
+        'motivo_desvinculacion',
+        'desvinculado_at',
+        'disponible_bodega_permanente',
+        'modelo_referencia',
+        'vehiculo_reasignado_id',
         'pendiente_recepcion_bodega',
         'recibido_bodega',
         'recibido_bodega_at',
@@ -96,11 +122,21 @@ class SolicitudCompraAlistamiento extends Model
             'monto_comprobante' => 'decimal:2',
             'fecha_saldado' => 'datetime',
             'servicio_completado_at' => 'datetime',
+            'fecha_inicio_proceso' => 'datetime',
+            'fecha_finalizacion' => 'datetime',
+            'ubicacion_movimiento_id' => 'integer',
+            'ubicacion_movimiento_retorno_id' => 'integer',
             'checklist_electrico_completado' => 'boolean',
             'checklist_electrico_datos' => 'array',
             'checklist_electrico_at' => 'datetime',
             'fecha_comprobante' => 'date:Y-m-d',
             'lectura_manual_forzada' => 'boolean',
+            'es_credito' => 'boolean',
+            'docs_credito_pendientes' => 'boolean',
+            'docs_credito_regularizado_at' => 'datetime',
+            'desvinculado_logico' => 'boolean',
+            'desvinculado_at' => 'datetime',
+            'disponible_bodega_permanente' => 'boolean',
             'pendiente_recepcion_bodega' => 'boolean',
             'recibido_bodega' => 'boolean',
             'recibido_bodega_at' => 'datetime',
@@ -116,6 +152,15 @@ class SolicitudCompraAlistamiento extends Model
         $tipoNorm = mb_strtolower(trim((string) $tipoOrden), 'UTF-8');
         if ($tipoNorm !== '' && in_array($tipoNorm, self::TIPOS_ORDEN_SERVICIO, true)) {
             return self::CATEGORIA_SERVICIO;
+        }
+
+        $categoriaNorm = mb_strtolower(trim((string) $categoriaItem), 'UTF-8');
+        if (
+            str_contains($categoriaNorm, 'herramienta')
+            || str_contains($categoriaNorm, 'accesorio')
+            || str_contains($categoriaNorm, 'repuesto')
+        ) {
+            return self::CATEGORIA_REPUESTO_HERRAMIENTA;
         }
 
         $texto = mb_strtolower(trim(($categoriaItem ?? '').' '.($nombreItem ?? '')), 'UTF-8');
@@ -151,6 +196,16 @@ class SolicitudCompraAlistamiento extends Model
         return $this->belongsTo(Proveedor::class, 'proveedor_id', 'id_proveedor');
     }
 
+    public function ubicacionMovimiento(): BelongsTo
+    {
+        return $this->belongsTo(UbicacionMovimiento::class, 'ubicacion_movimiento_id');
+    }
+
+    public function ubicacionMovimientoRetorno(): BelongsTo
+    {
+        return $this->belongsTo(UbicacionMovimiento::class, 'ubicacion_movimiento_retorno_id');
+    }
+
     public function proveedorAlistamiento(): BelongsTo
     {
         return $this->belongsTo(ProveedorAlistamiento::class, 'proveedor_alistamiento_id');
@@ -171,6 +226,11 @@ class SolicitudCompraAlistamiento extends Model
         return $this->belongsTo(AlistamientoVehiculo::class, 'id_alistamiento', 'id_alistamiento');
     }
 
+    public function validacionDocumento(): BelongsTo
+    {
+        return $this->belongsTo(ValidacionDocumento::class, 'validacion_documento_id');
+    }
+
     public function solicitante(): BelongsTo
     {
         return $this->belongsTo(User::class, 'solicitante_user_id');
@@ -189,6 +249,169 @@ class SolicitudCompraAlistamiento extends Model
     public function recibidoBodegaPor(): BelongsTo
     {
         return $this->belongsTo(User::class, 'recibido_bodega_user_id');
+    }
+
+    public function vehiculoReasignado(): BelongsTo
+    {
+        return $this->belongsTo(Vehiculo::class, 'vehiculo_reasignado_id', 'id_vehiculo');
+    }
+
+    /**
+     * Desvincula lógicamente los repuestos/herramientas aún no despachados de un vehículo
+     * cuando pasa a estado `Vendido`, preservando `id_vehiculo` y `placa_referencia` originales
+     * para integridad histórica y transfiriéndolos al stock permanente de Bodega.
+     */
+    public static function liberarRepuestosPorVenta(Vehiculo $vehiculo, ?User $usuario = null): int
+    {
+        $vehiculo->load(['marca:id_marca,nombre', 'estado:id_estado,nombre']);
+        $estadoNombre = mb_strtolower(trim((string) ($vehiculo->estado?->nombre ?? '')), 'UTF-8');
+        if ($estadoNombre !== 'vendido') {
+            return 0;
+        }
+
+        $placa = $vehiculo->id_vehiculo;
+        $modeloReferencia = trim(implode(' ', array_filter([
+            $vehiculo->marca?->nombre,
+            $vehiculo->modelo,
+        ]))) ?: null;
+
+        $candidatos = self::query()
+            ->where(static function ($q) use ($placa): void {
+                $q->where('id_vehiculo', $placa)
+                    ->orWhere('placa_referencia', $placa);
+            })
+            ->where('categoria_solicitud', self::CATEGORIA_REPUESTO_HERRAMIENTA)
+            ->where('desvinculado_logico', false)
+            ->whereNotIn('estado', ['despachado', 'entregado', 'asignado_bodega', 'cancelado'])
+            ->lockForUpdate()
+            ->get();
+
+        if ($candidatos->isEmpty()) {
+            return 0;
+        }
+
+        $ahora = now();
+        $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Liberación de Repuesto por Venta']);
+        $liberados = 0;
+
+        foreach ($candidatos as $sol) {
+            if (self::fueDespachadoFisicamente($sol)) {
+                continue;
+            }
+
+            $sol->update([
+                'desvinculado_logico' => true,
+                'motivo_desvinculacion' => 'vehiculo_vendido',
+                'desvinculado_at' => $ahora,
+                'disponible_bodega_permanente' => true,
+                'modelo_referencia' => $modeloReferencia ?? $sol->modelo_referencia,
+                'pendiente_recepcion_bodega' => false,
+            ]);
+
+            $items = is_array($sol->items_faltantes) ? $sol->items_faltantes : [];
+            $descripcion = trim((string) ($items[0]['item'] ?? '')) ?: ($sol->categoria_item ?: "Repuesto #{$sol->id}");
+
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $placa,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario?->id,
+                'descripcion' => "Repuesto/herramienta {$descripcion} desvinculado lógicamente por venta del vehículo {$placa} y transferido al inventario permanente de Bodega.",
+                'fecha_movimiento' => $ahora,
+            ]);
+
+            $liberados++;
+        }
+
+        return $liberados;
+    }
+
+    /**
+     * Determina si una solicitud de repuesto/herramienta ya fue despachada físicamente
+     * al vehículo (ya sea por estado explícito o mediante despacho de su `BodegaElemento`).
+     */
+    public static function fueDespachadoFisicamente(self $sol): bool
+    {
+        if (in_array($sol->estado, ['despachado', 'entregado'], true)) {
+            return true;
+        }
+
+        if (! (bool) ($sol->recibido_bodega ?? false) || ! Schema::hasTable('bodega_elementos')) {
+            return false;
+        }
+
+        $marcaSolicitud = "Solicitud #{$sol->id}";
+
+        $elementoIds = Schema::hasTable('bodega_kardex')
+            ? BodegaKardex::query()
+                ->where(static function ($q) use ($marcaSolicitud): void {
+                    $q->where('motivo', 'like', "%{$marcaSolicitud} %")
+                        ->orWhere('motivo', 'like', "%{$marcaSolicitud})")
+                        ->orWhere('motivo', 'like', "%{$marcaSolicitud}·%");
+                })
+                ->pluck('bodega_elemento_id')
+                ->filter()
+                ->unique()
+                ->values()
+            : collect();
+
+        if ($elementoIds->isNotEmpty()) {
+            return BodegaElemento::query()
+                ->whereIn('id', $elementoIds)
+                ->where('en_custodia', false)
+                ->exists();
+        }
+
+        return BodegaElemento::query()
+            ->where(static function ($q) use ($marcaSolicitud): void {
+                $q->where('observaciones', 'like', "%{$marcaSolicitud} %")
+                    ->orWhere('observaciones', 'like', "%{$marcaSolicitud})%")
+                    ->orWhere('observaciones', 'like', "%{$marcaSolicitud}");
+            })
+            ->where('en_custodia', false)
+            ->exists();
+    }
+
+    /**
+     * Barrido de seguridad: libera al inventario permanente de Bodega todos los repuestos/herramientas
+     * aún no despachados pertenecientes a vehículos que ya se encuentran en estado `Vendido`.
+     */
+    public static function sincronizarRepuestosVehiculosVendidos(?User $usuario = null): int
+    {
+        if (
+            ! Schema::hasTable('solicitudes_compra_alistamiento')
+            || ! Schema::hasColumn('solicitudes_compra_alistamiento', 'desvinculado_logico')
+            || ! Schema::hasColumn('solicitudes_compra_alistamiento', 'disponible_bodega_permanente')
+        ) {
+            return 0;
+        }
+
+        $placas = self::query()
+            ->where('categoria_solicitud', self::CATEGORIA_REPUESTO_HERRAMIENTA)
+            ->where('desvinculado_logico', false)
+            ->where('disponible_bodega_permanente', false)
+            ->whereNotIn('estado', ['despachado', 'entregado', 'asignado_bodega', 'cancelado'])
+            ->get(['id_vehiculo', 'placa_referencia'])
+            ->flatMap(static fn (self $s): array => array_filter([$s->id_vehiculo, $s->placa_referencia]))
+            ->unique()
+            ->values();
+
+        if ($placas->isEmpty()) {
+            return 0;
+        }
+
+        $vehiculosVendidos = Vehiculo::query()
+            ->whereIn('id_vehiculo', $placas)
+            ->whereHas('estado', static fn ($q) => $q->whereRaw('LOWER(TRIM(nombre)) = ?', ['vendido']))
+            ->get();
+
+        $totalLiberados = 0;
+        foreach ($vehiculosVendidos as $vehiculo) {
+            $totalLiberados += DB::transaction(
+                static fn (): int => self::liberarRepuestosPorVenta($vehiculo, $usuario),
+            );
+        }
+
+        return $totalLiberados;
     }
 
     /**
@@ -334,13 +557,22 @@ class SolicitudCompraAlistamiento extends Model
         ?AlistamientoVehiculo $orden,
         array $itemsFaltantes,
         ?string $observaciones = null,
+        ?ValidacionDocumento $validacion = null,
+        ?string $vehiculoDescripcion = null,
     ): array {
-        $origen = 'Vendedor - Checklist Recepción';
+        $origen = 'Checklist Documentos (Particular)';
+        $origenesCompatibles = [$origen, 'Vendedor - Checklist Recepción'];
         $placaRef = strtoupper(trim($placa)) ?: 'SIN-PLACA';
+        $descripcionLimpia = $vehiculoDescripcion !== null && trim($vehiculoDescripcion) !== ''
+            ? trim($vehiculoDescripcion)
+            : null;
 
         $existentes = self::query()
-            ->where(static function ($q) use ($placaRef, $vehiculo, $orden): void {
+            ->where(static function ($q) use ($placaRef, $vehiculo, $orden, $validacion): void {
                 $q->where('placa_referencia', $placaRef);
+                if ($validacion !== null) {
+                    $q->orWhere('validacion_documento_id', $validacion->id);
+                }
                 if ($vehiculo !== null) {
                     $q->orWhere('id_vehiculo', $vehiculo->id_vehiculo);
                 }
@@ -348,7 +580,7 @@ class SolicitudCompraAlistamiento extends Model
                     $q->orWhere('id_alistamiento', $orden->id_alistamiento);
                 }
             })
-            ->where('origen', $origen)
+            ->whereIn('origen', $origenesCompatibles)
             ->lockForUpdate()
             ->get();
 
@@ -403,7 +635,9 @@ class SolicitudCompraAlistamiento extends Model
                     $filaExistente->update([
                         'id_vehiculo' => $vehiculo?->id_vehiculo ?? $filaExistente->id_vehiculo,
                         'placa_referencia' => $placaRef,
+                        'vehiculo_descripcion' => $descripcionLimpia ?? $filaExistente->vehiculo_descripcion,
                         'id_alistamiento' => $orden?->id_alistamiento ?? $filaExistente->id_alistamiento,
+                        'validacion_documento_id' => $validacion?->id ?? $filaExistente->validacion_documento_id,
                         'solicitante_user_id' => $usuario->id,
                         'origen' => $origen,
                         'categoria_solicitud' => $categoriaSolicitud,
@@ -420,7 +654,9 @@ class SolicitudCompraAlistamiento extends Model
             self::create([
                 'id_vehiculo' => $vehiculo?->id_vehiculo,
                 'placa_referencia' => $placaRef,
+                'vehiculo_descripcion' => $descripcionLimpia,
                 'id_alistamiento' => $orden?->id_alistamiento,
+                'validacion_documento_id' => $validacion?->id,
                 'solicitante_user_id' => $usuario->id,
                 'origen' => $origen,
                 'categoria_solicitud' => $categoriaSolicitud,

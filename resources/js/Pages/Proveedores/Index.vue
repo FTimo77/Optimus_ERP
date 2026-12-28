@@ -12,6 +12,18 @@ const props = defineProps({
         type: Object,
         default: () => ({}),
     },
+    notarias: {
+        type: Array,
+        default: () => [],
+    },
+    retencionesIr: {
+        type: Array,
+        default: () => [],
+    },
+    retencionesIva: {
+        type: Array,
+        default: () => [],
+    },
     success: {
         type: String,
         default: null,
@@ -26,6 +38,9 @@ const errorEliminacion = ref('');
 
 const form = useForm({
     tipo: 'Vehiculo',
+    notaria_id: '',
+    retencion_ir_id: '',
+    retencion_iva_id: '',
     ruc_cedula: '',
     nombre: '',
     representante_legal: '',
@@ -37,6 +52,8 @@ const form = useForm({
     documento_nombramiento_contrato: null,
     documento_certificado_bancario: null,
 });
+
+const notariasDisponibles = computed(() => props.notarias || []);
 
 const inputCedulaRuc = ref(null);
 const inputNombramiento = ref(null);
@@ -75,6 +92,9 @@ const abrirCrear = () => {
     form.reset();
     form.clearErrors();
     form.tipo = 'Vehiculo';
+    form.notaria_id = '';
+    form.retencion_ir_id = '';
+    form.retencion_iva_id = '';
     limpiarInputsArchivo();
     modalAbierto.value = true;
 };
@@ -84,6 +104,9 @@ const abrirEditar = (proveedor) => {
     errorEliminacion.value = '';
     form.clearErrors();
     form.tipo = proveedor.tipo || 'Vehiculo';
+    form.notaria_id = proveedor.notaria_id ? Number(proveedor.notaria_id) : '';
+    form.retencion_ir_id = proveedor.retencion_ir_id ? Number(proveedor.retencion_ir_id) : '';
+    form.retencion_iva_id = proveedor.retencion_iva_id ? Number(proveedor.retencion_iva_id) : '';
     form.ruc_cedula = proveedor.ruc_cedula || '';
     form.nombre = proveedor.nombre || '';
     form.representante_legal = proveedor.representante_legal || '';
@@ -476,6 +499,71 @@ const documentosCargadosCount = (proveedor) => {
                                 placeholder="Dirección comercial o matriz"
                                 class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
                             />
+                        </div>
+                        <div v-if="form.tipo !== 'Notaria'" class="sm:col-span-2">
+                            <label for="prov-notaria" class="block text-xs font-semibold text-gray-700">
+                                Notaría asignada (opcional)
+                            </label>
+                            <select
+                                id="prov-notaria"
+                                v-model="form.notaria_id"
+                                class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                            >
+                                <option value="">Sin notaría asignada</option>
+                                <option v-for="n in notariasDisponibles" :key="n.id" :value="n.id">
+                                    {{ n.nombre }}{{ n.numero_notaria ? ` (${n.numero_notaria})` : '' }}{{ n.ciudad ? ` — ${n.ciudad}` : '' }}
+                                </option>
+                            </select>
+                            <p v-if="!notariasDisponibles.length" class="mt-1 text-[11px] text-amber-700">
+                                Aún no hay notarías activas en el catálogo. Regístralas en <strong>Catálogos → Notarías</strong>.
+                            </p>
+                            <p v-else class="mt-1 text-[11px] text-gray-500">
+                                Las tarifas se administran en <strong>Catálogos → Notarías</strong>.
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Retenciones predeterminadas (Opcional) -->
+                    <div class="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/40 p-4">
+                        <div>
+                            <h4 class="text-xs font-bold uppercase tracking-wide text-indigo-950">
+                                Retenciones predeterminadas (Opcional)
+                            </h4>
+                            <p class="text-[11px] text-indigo-800/80">
+                                Se aplicarán automáticamente en Contabilidad al subir facturas PDF de este RUC.
+                            </p>
+                        </div>
+                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div>
+                                <label for="prov-ret-ir" class="block text-xs font-semibold text-gray-700">
+                                    Retención IR por defecto
+                                </label>
+                                <select
+                                    id="prov-ret-ir"
+                                    v-model="form.retencion_ir_id"
+                                    class="mt-1 block w-full rounded-md border-gray-300 bg-white text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                                >
+                                    <option value="">Sin retención IR por defecto</option>
+                                    <option v-for="r in retencionesIr" :key="r.id" :value="r.id">
+                                        [{{ r.codigo_sri || 'IR' }}] {{ r.porcentaje }}% — {{ r.nombre }}
+                                    </option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="prov-ret-iva" class="block text-xs font-semibold text-gray-700">
+                                    Retención IVA por defecto
+                                </label>
+                                <select
+                                    id="prov-ret-iva"
+                                    v-model="form.retencion_iva_id"
+                                    class="mt-1 block w-full rounded-md border-gray-300 bg-white text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                                >
+                                    <option value="">Sin retención IVA por defecto</option>
+                                    <option v-for="r in retencionesIva" :key="r.id" :value="r.id">
+                                        [{{ r.codigo_sri || 'IVA' }}] {{ r.porcentaje }}% — {{ r.nombre }}
+                                    </option>
+                                </select>
+                            </div>
                         </div>
                     </div>
 

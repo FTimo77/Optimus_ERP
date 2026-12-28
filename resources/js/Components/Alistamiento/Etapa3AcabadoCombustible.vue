@@ -16,7 +16,44 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    proveedoresGenerales: {
+        type: Array,
+        default: () => [],
+    },
 });
+
+const opcionesServicioEtapa3 = [
+    { valor: 'pulido', etiqueta: 'Pulido' },
+    { valor: 'limpieza_interiores', etiqueta: 'Limpieza de Interiores' },
+    { valor: 'lavanderia', etiqueta: 'Lavandería' },
+    { valor: 'pintura', etiqueta: 'Pintura' },
+    { valor: 'enderezada', etiqueta: 'Enderezada' },
+    { valor: 'mecanica', etiqueta: 'Mecánica' },
+    { valor: 'electronica', etiqueta: 'Electrónica' },
+    { valor: 'tapiceria', etiqueta: 'Tapicería' },
+    { valor: 'volante', etiqueta: 'Volante' },
+    { valor: 'placa', etiqueta: 'Placas' },
+    { valor: 'plasticos', etiqueta: 'Plásticos' },
+];
+
+const solicitudEtapa3Form = useForm({
+    tipo_servicio: 'pulido',
+    proveedor_id: '',
+    descripcion_trabajo: '',
+});
+
+const enviarSolicitudServicioEtapa3 = () => {
+    if (!props.vehiculo?.id_vehiculo || !solicitudEtapa3Form.proveedor_id || solicitudEtapa3Form.processing) {
+        return;
+    }
+
+    solicitudEtapa3Form.post(route('alistamiento.etapa3.solicitar-servicio', props.vehiculo.id_vehiculo), {
+        preserveScroll: true,
+        onSuccess: () => {
+            solicitudEtapa3Form.descripcion_trabajo = '';
+        },
+    });
+};
 
 const metaBloques = [
     {
@@ -181,8 +218,13 @@ const guardarConfiguracion = (tipo, estadoForzado = null) => {
     );
 };
 
-const guardarNivelCombustible = () => {
+const emit = defineEmits(['ir-etapa4']);
+
+const guardarNivelCombustible = (avanzarEtapa4 = false) => {
     if (!props.vehiculo?.id_vehiculo || !nivelCombustible.value || guardandoCombustible.value) {
+        if (avanzarEtapa4 && !guardandoCombustible.value) {
+            emit('ir-etapa4');
+        }
         return;
     }
 
@@ -194,12 +236,33 @@ const guardarNivelCombustible = () => {
         },
         {
             preserveScroll: true,
+            onSuccess: () => {
+                if (avanzarEtapa4) {
+                    emit('ir-etapa4');
+                }
+            },
             onFinish: () => {
                 guardandoCombustible.value = false;
             },
         },
     );
 };
+
+const guardarYContinuarEtapa4 = () => {
+    if (guardandoCombustible.value || guardandoTipo.value !== null) {
+        return;
+    }
+    if (nivelCombustible.value && nivelCombustible.value !== (props.vehiculo?.nivel_combustible || '')) {
+        guardarNivelCombustible(true);
+        return;
+    }
+    emit('ir-etapa4');
+};
+
+defineExpose({
+    guardarYContinuar: guardarYContinuarEtapa4,
+    guardando: computed(() => guardandoCombustible.value || guardandoTipo.value !== null),
+});
 
 // Modal de Saldado (Factura + Comprobante OCR)
 const tipoModalSaldar = ref(null);
@@ -327,6 +390,87 @@ const etiquetaModalActual = computed(
         </div>
 
         <template v-else>
+            <!-- Solicitar Servicio Externo con Proveedor (permite múltiples solicitudes en estado Solicitado) -->
+            <div class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-2xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h5 class="text-xs font-extrabold uppercase tracking-wide text-indigo-950">
+                            📋 Solicitar Servicio Externo con Proveedor (Subpestaña Servicios)
+                        </h5>
+                        <p class="mt-0.5 text-[11px] text-indigo-900/80">
+                            Puedes enviar varias solicitudes de servicio para este vehículo; todas se registran como <strong>Solicitado</strong> y luego se inician una a la vez con traslado físico.
+                        </p>
+                    </div>
+                </div>
+
+                <form
+                    class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-12"
+                    @submit.prevent="enviarSolicitudServicioEtapa3"
+                >
+                    <div class="sm:col-span-3">
+                        <label class="block text-[10px] font-extrabold uppercase text-gray-700">Servicio *</label>
+                        <select
+                            v-model="solicitudEtapa3Form.tipo_servicio"
+                            required
+                            class="mt-0.5 w-full rounded-lg border-gray-300 bg-white text-xs font-semibold"
+                        >
+                            <option
+                                v-for="op in opcionesServicioEtapa3"
+                                :key="op.valor"
+                                :value="op.valor"
+                            >
+                                {{ op.etiqueta }}
+                            </option>
+                        </select>
+                    </div>
+
+                    <div class="sm:col-span-4">
+                        <label class="block text-[10px] font-extrabold uppercase text-gray-700">Proveedor *</label>
+                        <select
+                            v-model="solicitudEtapa3Form.proveedor_id"
+                            required
+                            class="mt-0.5 w-full rounded-lg border-gray-300 bg-white text-xs font-semibold"
+                        >
+                            <option value="" disabled>Seleccione proveedor...</option>
+                            <option
+                                v-for="prov in proveedoresGenerales"
+                                :key="prov.id_proveedor"
+                                :value="prov.id_proveedor"
+                            >
+                                {{ prov.nombre }}<template v-if="prov.tipo"> ({{ prov.tipo }})</template>
+                            </option>
+                        </select>
+                    </div>
+
+                    <div class="sm:col-span-3">
+                        <label class="block text-[10px] font-extrabold uppercase text-gray-700">Detalle (opcional)</label>
+                        <input
+                            v-model="solicitudEtapa3Form.descripcion_trabajo"
+                            type="text"
+                            placeholder="Trabajo solicitado..."
+                            class="mt-0.5 w-full rounded-lg border-gray-300 bg-white text-xs"
+                        />
+                    </div>
+
+                    <div class="flex items-end sm:col-span-2">
+                        <button
+                            type="submit"
+                            :disabled="solicitudEtapa3Form.processing || !solicitudEtapa3Form.proveedor_id"
+                            class="w-full rounded-lg bg-gray-900 px-3 py-2 text-xs font-extrabold text-yellow-400 shadow-2xs transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {{ solicitudEtapa3Form.processing ? 'Enviando...' : '+ Solicitar' }}
+                        </button>
+                    </div>
+                </form>
+
+                <p
+                    v-if="solicitudEtapa3Form.errors.proveedor_id || solicitudEtapa3Form.errors.tipo_servicio"
+                    class="mt-2 text-xs font-bold text-red-600"
+                >
+                    {{ solicitudEtapa3Form.errors.proveedor_id || solicitudEtapa3Form.errors.tipo_servicio }}
+                </p>
+            </div>
+
             <!-- Bloques 1 y 2: Pulido y Limpieza de Interiores -->
             <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <div
@@ -598,7 +742,7 @@ const etiquetaModalActual = computed(
                         type="button"
                         :disabled="!nivelCombustible || guardandoCombustible"
                         class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-xs hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
-                        @click="guardarNivelCombustible"
+                        @click="guardarNivelCombustible(false)"
                     >
                         {{ guardandoCombustible ? 'Guardando...' : '⛽ Guardar Nivel de Combustible' }}
                     </button>

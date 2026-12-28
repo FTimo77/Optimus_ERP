@@ -5,6 +5,7 @@ namespace App\Http\Middleware;
 use App\Models\AlistamientoVehiculo;
 use App\Models\BodegaSolicitudRecepcion;
 use App\Models\SolicitudCompraAlistamiento;
+use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
@@ -57,6 +58,7 @@ class HandleInertiaRequests extends Middleware
             && $user->hasAnyRole(['Alistamiento', 'Jefe de Alistamiento', 'Administrador']);
 
         $alistamientoPendientesCount = 0;
+        $alistamientoServiciosPendientesCount = 0;
         if ($puedeVerAlistamiento) {
             $listosParaRetirarCount = AlistamientoVehiculo::query()
                 ->where('estado', 'listo_para_retirar')
@@ -66,15 +68,29 @@ class HandleInertiaRequests extends Middleware
                 ->whereDoesntHave('alistamiento', static fn ($q) => $q->whereIn('estado', ['listo_para_retirar', 'pendiente_retiro', 'en_traslado']))
                 ->count();
             $alistamientoPendientesCount = $listosParaRetirarCount + $enAlistamientoCount;
+
+            if (Schema::hasTable('solicitudes_compra_alistamiento') && Schema::hasColumn('solicitudes_compra_alistamiento', 'categoria_solicitud')) {
+                $alistamientoServiciosPendientesCount = SolicitudCompraAlistamiento::query()
+                    ->where('categoria_solicitud', 'servicio')
+                    ->whereIn('estado', ['pendiente', 'en_gestion'])
+                    ->count();
+            }
         }
 
         $puedeVerCompras = $user !== null
             && $user->hasAnyRole(['Compras', 'Administrador']);
-        $comprasPendientesCount = $puedeVerCompras
-            ? SolicitudCompraAlistamiento::query()
-                ->where('estado', 'pendiente')
-                ->count()
-            : 0;
+        $comprasPendientesCount = 0;
+        if ($puedeVerCompras && Schema::hasTable('solicitudes_compra_alistamiento')) {
+            $comprasQuery = SolicitudCompraAlistamiento::query()
+                ->where('estado', 'pendiente');
+            if (Schema::hasColumn('solicitudes_compra_alistamiento', 'categoria_solicitud')) {
+                $comprasQuery->where(static function ($q): void {
+                    $q->whereNull('categoria_solicitud')
+                        ->orWhere('categoria_solicitud', '!=', 'servicio');
+                });
+            }
+            $comprasPendientesCount = $comprasQuery->count();
+        }
 
         $puedeVerBodega = $user !== null
             && ($user->hasAnyRole(['Bodega', 'Administrador']) || $user->can('ver bodega'));
@@ -83,6 +99,39 @@ class HandleInertiaRequests extends Middleware
                 ->where('estado', 'pendiente')
                 ->count()
             : 0;
+
+        $puedeVerDocumentos = $user !== null
+            && $user->hasAnyRole([
+                'Administrador',
+                'Administracion',
+                'Administración',
+                'Administrativo',
+                'Documentacion',
+                'Documentación',
+                'Vendedor',
+            ]);
+        $documentosPendientesCount = 0;
+        if ($puedeVerDocumentos && Schema::hasTable('validacion_documentos')) {
+            $esSoloVendedor = $user->hasRole('Vendedor')
+                && ! $user->hasAnyRole([
+                    'Administrador',
+                    'Administracion',
+                    'Administración',
+                    'Administrativo',
+                    'Documentacion',
+                    'Documentación',
+                ]);
+
+            $documentosPendientesCount = ValidacionDocumento::query()
+                ->whereIn('estado_revision', ['pendiente', 'pendiente_comprobante'])
+                ->when($esSoloVendedor, static function ($query): void {
+                    $query->where(static function ($q): void {
+                        $q->whereNull('categoria_ingreso')
+                            ->orWhereRaw('LOWER(TRIM(categoria_ingreso)) != ?', ['empresa']);
+                    });
+                })
+                ->count();
+        }
 
         $notificacionesData = [
             'no_leidas_count' => 0,
@@ -118,8 +167,10 @@ class HandleInertiaRequests extends Middleware
             ],
             'conductor_pendientes_count' => $conductorPendientesCount,
             'alistamiento_pendientes_count' => $alistamientoPendientesCount,
+            'alistamiento_servicios_pendientes_count' => $alistamientoServiciosPendientesCount,
             'compras_pendientes_count' => $comprasPendientesCount,
             'bodega_pendientes_count' => $bodegaPendientesCount,
+            'documentos_pendientes_count' => $documentosPendientesCount,
         ];
     }
 }

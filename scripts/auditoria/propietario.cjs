@@ -13,78 +13,70 @@ async function consultarPropietario(placaBuscada, browser = null) {
     let errorDirecto = null;
     let ultimoStatus = null;
 
-    // 1. Intento HTTP directo con 2 reintentos ante 500/502/503 (usando AUDITORIA_PROXY_URL si está configurada)
-    const maxIntentos = 3;
-    for (let intento = 1; intento <= maxIntentos; intento++) {
-        try {
-            const res = await fetchConProxyOpcional(URL_PRIVYNOTE, {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json, text/plain, */*',
-                    'Accept-Language': 'es-EC,es;q=0.9',
-                    'Content-Type': 'application/json',
-                    'Origin': 'https://consultasecuador.com',
-                    'Referer': 'https://consultasecuador.com/',
-                    'User-Agent': DEFAULT_UA
-                },
-                body: JSON.stringify({ placa: placaBuscada }),
-                timeoutMs: 15000
-            });
+    // 1. Intento HTTP directo fail-fast (sin reintentos largos)
+    try {
+        const res = await fetchConProxyOpcional(URL_PRIVYNOTE, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json, text/plain, */*',
+                'Accept-Language': 'es-EC,es;q=0.9',
+                'Content-Type': 'application/json',
+                'Origin': 'https://consultasecuador.com',
+                'Referer': 'https://consultasecuador.com/',
+                'User-Agent': DEFAULT_UA
+            },
+            body: JSON.stringify({ placa: placaBuscada }),
+            timeoutMs: 5500
+        });
 
-            ultimoStatus = res.status;
+        ultimoStatus = res.status;
 
-            if (res.ok) {
-                const json = await res.json();
-                const nombre = String(json?.data?.name || json?.name || '').trim();
-                return { ok: true, nombre, motivo: null, error: null };
-            }
-
-            if (res.status === 404) {
-                errorDirecto = 'Placa no encontrada en el padrón oficial (HTTP 404).';
-                break;
-            }
-
-            if ([500, 502, 503].includes(res.status)) {
-                errorDirecto = `Placa no encontrada o servicio temporalmente no disponible (HTTP ${res.status}).`;
-                if (intento < maxIntentos) {
-                    await esperar(1200);
-                    continue;
-                }
-            } else {
-                errorDirecto = `Privynote rechazó la consulta (HTTP ${res.status}).`;
-                break;
-            }
-        } catch (e) {
-            errorDirecto = describirErrorRed(e, 'Propietario (Privynote)');
-            if (intento < maxIntentos) {
-                await esperar(1200);
-                continue;
-            }
+        if (res.ok) {
+            const json = await res.json();
+            const nombre = String(json?.data?.name || json?.name || '').trim();
+            return { ok: true, nombre, motivo: null, error: null };
         }
+
+        if (res.status === 404) {
+            errorDirecto = 'Placa no encontrada en el padrón oficial (HTTP 404).';
+            return { ok: false, nombre: '', motivo: errorDirecto, error: errorDirecto };
+        }
+
+        if (res.status === 403 || res.status === 429) {
+            errorDirecto = `Privynote bloqueado (HTTP ${res.status}).`;
+        } else {
+            errorDirecto = `Placa no encontrada o servicio temporalmente no disponible (HTTP ${res.status}).`;
+        }
+    } catch (e) {
+        errorDirecto = describirErrorRed(e, 'Propietario (Privynote)');
     }
 
-    // 2. Fallback en pestaña aislada de Puppeteer (evita bloqueos WAF/Cloudflare a fetch de Node)
+    // 2. Fallback en pestaña aislada de Puppeteer (solo si HTTP directo falló)
     if (browser) {
         let sesion = null;
         try {
-            sesion = await abrirPaginaAislada(browser, { usarProxy: true });
+            sesion = await abrirPaginaAislada(browser, { usarProxy: true, bloquearCss: true });
             const { page } = sesion;
 
             await page.goto('https://consultasecuador.com/', {
                 waitUntil: 'domcontentloaded',
-                timeout: 20000
+                timeout: 6000
             }).catch(() => {});
 
             const resultadoNav = await page.evaluate(async (url, placa) => {
                 try {
+                    const c = new AbortController();
+                    const t = setTimeout(() => c.abort(), 5000);
                     const r = await fetch(url, {
                         method: 'POST',
                         headers: {
                             'Accept': 'application/json, text/plain, */*',
                             'Content-Type': 'application/json'
                         },
-                        body: JSON.stringify({ placa })
+                        body: JSON.stringify({ placa }),
+                        signal: c.signal
                     });
+                    clearTimeout(t);
                     if (!r.ok) {
                         return { ok: false, status: r.status, nombre: '' };
                     }

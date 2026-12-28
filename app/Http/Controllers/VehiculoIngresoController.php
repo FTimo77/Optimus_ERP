@@ -12,7 +12,6 @@ use App\Models\Servicio;
 use App\Models\Tipo_combustible;
 use App\Models\TipoVehiculo;
 use App\Models\Transmision;
-use App\Models\User;
 use App\Services\VehiculoIngreso\AuditoriaBridgeClient;
 use App\Services\VehiculoIngreso\AuditoriaVehicularService;
 use App\Services\VehiculoIngreso\AxisCloudService;
@@ -159,18 +158,154 @@ class VehiculoIngresoController extends Controller
         set_time_limit(180);
 
         $request->validate([
-            'documento' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'documento' => [
+                'required',
+                'file',
+                'extensions:pdf,jpg,jpeg,png,webp',
+                'mimetypes:application/pdf,application/x-pdf,application/acrobat,applications/vnd.pdf,text/pdf,text/x-pdf,application/octet-stream,image/jpeg,image/png,image/webp',
+                'max:20480',
+            ],
+        ], [
+            'documento.extensions' => 'El archivo de matrícula debe ser un PDF o imagen (JPG, JPEG, PNG o WebP).',
+            'documento.mimetypes' => 'El archivo de matrícula no tiene un formato admitido (PDF o imagen JPG/PNG/WebP).',
+            'documento.max' => 'El archivo de matrícula supera el tamaño máximo permitido de 20 MB.',
         ]);
 
-        return $this->auditoriaVehicularService->escanearYComparar(
+        $paqueteCapturado = null;
+        $cedulaAuditada = '';
+
+        $response = $this->auditoriaVehicularService->escanearYComparar(
             $request,
             $request->file('documento'),
-            fn (string $placa, string $archivoTemp, string $cedula): int => $this->ejecutarAuditoriaCompleta(
-                $placa,
-                $archivoTemp,
-                $cedula,
-            ),
+            function (string $placa, string $archivoTemp, string $cedula) use (&$paqueteCapturado, &$cedulaAuditada): int {
+                $cedulaAuditada = $cedula;
+                $codigoSalida = $this->ejecutarAuditoriaCompleta($placa, $archivoTemp, $cedula);
+
+                if (file_exists($archivoTemp)) {
+                    $contenido = @file_get_contents($archivoTemp);
+                    $decodificado = is_string($contenido) ? json_decode($contenido, true) : null;
+                    if (is_array($decodificado)) {
+                        $paqueteCapturado = $decodificado;
+                    }
+                }
+
+                return $codigoSalida;
+            },
         );
+
+        $data = $response->getData(true);
+        if (is_array($data)) {
+            $sriDeudasCrudo = is_array($paqueteCapturado['sri_deudas'] ?? null)
+                ? $paqueteCapturado['sri_deudas']
+                : [];
+            $listado = is_array($sriDeudasCrudo['listado'] ?? null)
+                ? $sriDeudasCrudo['listado']
+                : [];
+            $deudaFirme = round((float) ($sriDeudasCrudo['deuda_firme'] ?? 0), 2);
+            $suspendidas = round((float) ($sriDeudasCrudo['suspendidas'] ?? 0), 2);
+
+            $resumenSriDeudas = [
+                'ok' => array_key_exists('ok', $sriDeudasCrudo) ? (bool) $sriDeudasCrudo['ok'] : false,
+                'consultado' => (bool) ($sriDeudasCrudo['consultado'] ?? false),
+                'identificacion' => (string) ($sriDeudasCrudo['identificacion'] ?? $cedulaAuditada),
+                'codigo_persona' => $sriDeudasCrudo['codigo_persona'] ?? null,
+                'ruc' => $sriDeudasCrudo['ruc'] ?? null,
+                'razon_social' => $sriDeudasCrudo['razon_social'] ?? null,
+                'provincia' => $sriDeudasCrudo['provincia'] ?? null,
+                'fecha_corte' => $sriDeudasCrudo['fecha_corte'] ?? null,
+                'tiene_deudas' => (bool) ($sriDeudasCrudo['tiene_deudas'] ?? ($deudaFirme > 0 || $suspendidas > 0)),
+                'deuda_firme' => $deudaFirme,
+                'suspendidas' => $suspendidas,
+                'cantidad' => (int) ($sriDeudasCrudo['cantidad'] ?? count($listado)),
+                'total_saldo_deuda' => round((float) ($sriDeudasCrudo['total_saldo_deuda'] ?? 0), 2),
+                'total_saldo_impuesto' => round((float) ($sriDeudasCrudo['total_saldo_impuesto'] ?? 0), 2),
+                'total_saldo_interes' => round((float) ($sriDeudasCrudo['total_saldo_interes'] ?? 0), 2),
+                'total_saldo_multa' => round((float) ($sriDeudasCrudo['total_saldo_multa'] ?? 0), 2),
+                'total_saldo_recargo' => round((float) ($sriDeudasCrudo['total_saldo_recargo'] ?? 0), 2),
+                'listado' => $listado,
+                'error' => $sriDeudasCrudo['error'] ?? null,
+            ];
+
+            $data['sri_deudas'] = $resumenSriDeudas;
+
+            if (($paqueteCapturado['multas']['status'] ?? '') === 'pending') {
+                $data['multas'] = [
+                    'ok' => false,
+                    'cargando' => true,
+                    'tiene_multas' => false,
+                    'cantidad' => 0,
+                    'total' => null,
+                    'listado' => [],
+                    'mensaje' => 'Consultando multas en Autority...',
+                ];
+            }
+
+            return response()->json($data, $response->getStatusCode(), $response->headers->all());
+        }
+
+        return $response;
+    }
+
+    public function auditoriaAutority(Request $request): JsonResponse
+    {
+        set_time_limit(45);
+
+        $validated = $request->validate([
+            'placa' => ['required', 'string', 'max:20'],
+        ]);
+
+        $placa = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) $validated['placa']) ?? '');
+        if ($placa === '') {
+            return response()->json([
+                'success' => false,
+                'multas' => [
+                    'ok' => false,
+                    'cargando' => false,
+                    'tiene_multas' => false,
+                    'cantidad' => 0,
+                    'total' => 0.0,
+                    'listado' => [],
+                    'mensaje' => 'Placa inválida.',
+                ],
+            ], 422);
+        }
+
+        $token = bin2hex(random_bytes(12));
+        $archivoTemp = storage_path("app/autority_{$token}.json");
+
+        try {
+            $this->ejecutarConsultaAutority($placa, $archivoTemp);
+            $contenido = file_exists($archivoTemp) ? @file_get_contents($archivoTemp) : false;
+            $multasRaw = is_string($contenido) ? json_decode($contenido, true) : null;
+
+            $resumenMultas = $this->auditoriaVehicularService->procesarMultas([
+                'multas' => is_array($multasRaw) ? $multasRaw : ['status' => 'error', 'data' => []],
+            ]);
+            $resumenMultas['cargando'] = false;
+
+            return response()->json([
+                'success' => true,
+                'multas' => $resumenMultas,
+            ]);
+        } finally {
+            if (file_exists($archivoTemp)) {
+                @unlink($archivoTemp);
+            }
+        }
+    }
+
+    protected function ejecutarConsultaAutority(string $placa, string $archivoTemp): int
+    {
+        $nodeBin = file_exists('C:\laragon\bin\nodejs\node-v22\node.exe')
+            ? '"C:\laragon\bin\nodejs\node-v22\node.exe"'
+            : 'node';
+        $scriptPath = base_path('consultar_multas.cjs');
+        $salida = [];
+        $codigo = 0;
+
+        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" 2>&1", $salida, $codigo);
+
+        return $codigo;
     }
 
     protected function ejecutarAuditoriaCompleta(string $placa, string $archivoTemp, string $cedula): int
@@ -184,16 +319,18 @@ class VehiculoIngresoController extends Controller
             ? '"C:\laragon\bin\nodejs\node-v22\node.exe"'
             : 'node';
 
-        // Usa auditoria_completa.cjs si existe, con fallback a consultar_axis.cjs
-        $scriptPath = file_exists(base_path('auditoria_completa.cjs'))
+        // Usa auditoria_completa.cjs con --sin-autority para respuesta rápida; Autority carga en segundo plano
+        $usaAuditoriaCompleta = file_exists(base_path('auditoria_completa.cjs'));
+        $scriptPath = $usaAuditoriaCompleta
             ? base_path('auditoria_completa.cjs')
             : base_path('consultar_axis.cjs');
 
         $salidaConsola = [];
         $cedulaArg = escapeshellarg($cedula);
+        $flagSinAutority = $usaAuditoriaCompleta ? ' --sin-autority' : '';
         $codigoSalida = 0;
 
-        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" {$cedulaArg} 2>&1", $salidaConsola, $codigoSalida);
+        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" {$cedulaArg}{$flagSinAutority} 2>&1", $salidaConsola, $codigoSalida);
 
         return $codigoSalida;
     }

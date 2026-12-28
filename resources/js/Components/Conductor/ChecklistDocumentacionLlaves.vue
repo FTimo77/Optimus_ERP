@@ -8,12 +8,35 @@ const props = defineProps({
     },
 });
 
+const seleccionarRecibioDuplicado = (si) => {
+    props.documentacion.recibio_duplicado = si;
+    props.documentacion.tiene_llaves = true;
+    if (si) {
+        props.documentacion.tiene_segunda_llave = true;
+        if (!props.documentacion.cantidad_llaves_recibidas || Number(props.documentacion.cantidad_llaves_recibidas) < 2) {
+            props.documentacion.cantidad_llaves_recibidas = 2;
+        }
+    } else {
+        props.documentacion.cantidad_llaves_recibidas = 1;
+    }
+};
+
+const seleccionarTieneSegundaLlave = (si) => {
+    props.documentacion.tiene_segunda_llave = si;
+    props.documentacion.tiene_llaves = true;
+    props.documentacion.cantidad_llaves_recibidas = 1;
+};
+
 const resumenRecibidos = computed(() => {
     const lista = [];
     if (props.documentacion.tiene_matricula) lista.push('Matrícula');
     if (props.documentacion.tiene_rtv) lista.push('RTV');
-    if (props.documentacion.tiene_llaves) {
-        lista.push(`Llaves (${props.documentacion.cantidad_llaves_recibidas || 1})`);
+    if (props.documentacion.recibio_duplicado) {
+        lista.push(`Llaves (${Math.max(2, Number(props.documentacion.cantidad_llaves_recibidas || 2))} · con duplicado)`);
+    } else if (props.documentacion.tiene_segunda_llave) {
+        lista.push('Llaves (1 · duplicado pendiente)');
+    } else {
+        lista.push('Llaves (1 · sin duplicado)');
     }
     return lista;
 });
@@ -83,36 +106,65 @@ const resumenRecibidos = computed(() => {
                     </div>
                 </div>
 
-                <!-- 3. Llaves -->
+                <!-- 3. Llaves y Duplicado -->
                 <div class="rounded-lg border border-indigo-200/80 bg-indigo-50/20 p-3">
-                    <span class="block text-xs font-bold text-gray-900">3. Llaves del vehículo</span>
+                    <span class="block text-xs font-bold text-gray-900">3. ¿Recibió el duplicado de llave?</span>
                     <div class="mt-2 flex gap-1.5">
                         <button
                             type="button"
-                            @click="documentacion.tiene_llaves = true"
+                            @click="seleccionarRecibioDuplicado(true)"
                             class="flex-1 rounded-md border px-2 py-1.5 text-xs font-bold transition"
-                            :class="documentacion.tiene_llaves ? 'border-emerald-500 bg-emerald-100 text-emerald-900' : 'border-gray-300 bg-white text-gray-600'"
+                            :class="documentacion.recibio_duplicado ? 'border-emerald-500 bg-emerald-100 text-emerald-900' : 'border-gray-300 bg-white text-gray-600'"
                         >
                             ✓ Sí recibí
                         </button>
                         <button
                             type="button"
-                            @click="documentacion.tiene_llaves = false"
+                            @click="seleccionarRecibioDuplicado(false)"
                             class="flex-1 rounded-md border px-2 py-1.5 text-xs font-bold transition"
-                            :class="!documentacion.tiene_llaves ? 'border-gray-500 bg-gray-100 text-gray-800' : 'border-gray-300 bg-white text-gray-600'"
+                            :class="!documentacion.recibio_duplicado ? 'border-gray-500 bg-gray-100 text-gray-800' : 'border-gray-300 bg-white text-gray-600'"
                         >
                             ✕ No
                         </button>
                     </div>
-                    <div v-if="documentacion.tiene_llaves" class="mt-2 flex items-center gap-2">
-                        <label class="text-[11px] font-semibold text-gray-600">Cantidad:</label>
+                    <div v-if="documentacion.recibio_duplicado" class="mt-2 flex items-center gap-2">
+                        <label class="text-[11px] font-semibold text-gray-600">Cantidad total:</label>
                         <input
                             v-model.number="documentacion.cantidad_llaves_recibidas"
                             type="number"
-                            min="1"
+                            min="2"
                             max="10"
                             class="w-16 rounded-md border-gray-300 py-1 text-center text-xs font-bold shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
                         />
+                    </div>
+                    <div v-else class="mt-2.5 space-y-1.5 border-t border-indigo-100 pt-2">
+                        <span class="block text-[11px] font-bold text-gray-800">
+                            ¿Tiene segunda llave para pedir en el futuro?
+                        </span>
+                        <div class="flex flex-col gap-1">
+                            <button
+                                type="button"
+                                @click="seleccionarTieneSegundaLlave(true)"
+                                class="w-full rounded-md border px-2 py-1 text-left text-[11px] font-bold transition"
+                                :class="documentacion.tiene_segunda_llave ? 'border-amber-500 bg-amber-100 text-amber-950' : 'border-gray-300 bg-white text-gray-600'"
+                            >
+                                ⏳ Sí, tiene 2da llave pendiente
+                            </button>
+                            <button
+                                type="button"
+                                @click="seleccionarTieneSegundaLlave(false)"
+                                class="w-full rounded-md border px-2 py-1 text-left text-[11px] font-bold transition"
+                                :class="!documentacion.tiene_segunda_llave ? 'border-slate-500 bg-slate-100 text-slate-900' : 'border-gray-300 bg-white text-gray-600'"
+                            >
+                                ✕ No tiene duplicado
+                            </button>
+                        </div>
+                        <p
+                            v-if="!documentacion.tiene_segunda_llave"
+                            class="rounded bg-slate-100 px-2 py-1 text-[10px] leading-snug text-slate-600"
+                        >
+                            El vehículo se configurará con 1 llave por defecto y no generará alerta de duplicado.
+                        </p>
                     </div>
                 </div>
             </div>

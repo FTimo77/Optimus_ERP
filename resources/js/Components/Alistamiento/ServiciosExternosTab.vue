@@ -1,6 +1,7 @@
 <script setup>
 import LectorComprobanteForm from '@/Components/Comprobantes/LectorComprobanteForm.vue';
-import { useForm } from '@inertiajs/vue3';
+import LectorFacturaIA from '@/Components/Contabilidad/LectorFacturaIA.vue';
+import { Link, useForm } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
 
 const props = defineProps({
@@ -13,6 +14,14 @@ const props = defineProps({
         default: () => [],
     },
     proveedoresAlistamientoCatalogo: {
+        type: Array,
+        default: () => [],
+    },
+    responsablesTraslado: {
+        type: Array,
+        default: () => [],
+    },
+    patios: {
         type: Array,
         default: () => [],
     },
@@ -245,6 +254,112 @@ const formatearMoneda = (valor) => {
     const n = Number(valor || 0);
     return `$${n.toLocaleString('es-EC', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
+
+// ==========================================
+// CONTROL DE EXCLUSIVIDAD Y TRASLADO FÍSICO
+// ==========================================
+const servicioEnProcesoPorPlaca = computed(() => {
+    const mapa = {};
+    for (const s of props.servicios || []) {
+        const estadoSrv = s.estado_servicio || (s.completado ? 'completado' : 'solicitado');
+        if (estadoSrv === 'en_proceso' && s.placa) {
+            mapa[s.placa] = s;
+        }
+    }
+    return mapa;
+});
+
+const otroServicioEnProceso = (srv) => {
+    const activo = servicioEnProcesoPorPlaca.value[srv.placa];
+    if (!activo || Number(activo.id) === Number(srv.id)) {
+        return null;
+    }
+    return activo;
+};
+
+const estadoServicioEfectivo = (srv) =>
+    srv.estado_servicio || (srv.completado ? 'completado' : 'solicitado');
+
+const etiquetaEstadoTraslado = (estado) =>
+    ({
+        pendiente_aprobacion: 'Pendiente aprobación',
+        autorizado_en_traslado: 'En traslado',
+        completado: 'Entregado',
+        rechazado: 'Rechazado',
+    })[estado] || estado;
+
+// Modal Iniciar / Marcar en proceso
+const servicioIniciar = ref(null);
+const iniciarForm = useForm({
+    proveedor_id: '',
+    responsable_traslado_id: '',
+    observaciones: '',
+});
+
+const proveedorNombreIniciar = computed(() => {
+    if (iniciarForm.proveedor_id) {
+        const found = props.proveedoresGenerales.find(
+            (p) => Number(p.id_proveedor) === Number(iniciarForm.proveedor_id),
+        );
+        if (found) return found.nombre;
+    }
+    return servicioIniciar.value?.proveedor_nombre || '';
+});
+
+const destinoDinamicoIniciar = computed(() => {
+    const prov = proveedorNombreIniciar.value;
+    const srvNombre = servicioIniciar.value?.categoria_item || servicioIniciar.value?.servicio_titulo || 'Servicio';
+    if (!prov) return 'Selecciona un proveedor para generar el destino';
+    return `${prov} - ${srvNombre}`;
+});
+
+const abrirModalIniciar = (srv) => {
+    if (otroServicioEnProceso(srv)) return;
+    servicioIniciar.value = srv;
+    iniciarForm.reset();
+    iniciarForm.clearErrors();
+    iniciarForm.proveedor_id = srv.proveedor_id ? Number(srv.proveedor_id) : '';
+    iniciarForm.observaciones = srv.observaciones || '';
+};
+
+const enviarIniciarProceso = () => {
+    if (!servicioIniciar.value || iniciarForm.processing) return;
+    iniciarForm.post(route('alistamiento.servicios.iniciar-proceso', servicioIniciar.value.id), {
+        preserveScroll: true,
+        onSuccess: () => {
+            servicioIniciar.value = null;
+        },
+    });
+};
+
+// Modal Finalizar Servicio (con retorno opcional)
+const servicioFinalizar = ref(null);
+const finalizarForm = useForm({
+    generar_movimiento_retorno: false,
+    destino_retorno_id: '',
+    responsable_traslado_id: '',
+    observaciones: '',
+});
+
+const abrirModalFinalizar = (srv) => {
+    servicioFinalizar.value = srv;
+    finalizarForm.reset();
+    finalizarForm.clearErrors();
+    const patioAlist = (props.patios || []).find(
+        (p) => String(p.nombre || '').toLowerCase() === 'alistamiento',
+    );
+    finalizarForm.destino_retorno_id = patioAlist ? Number(patioAlist.id_patio) : '';
+};
+
+const enviarFinalizarProceso = () => {
+    if (!servicioFinalizar.value || finalizarForm.processing) return;
+    finalizarForm.post(route('alistamiento.servicios.finalizar-proceso', servicioFinalizar.value.id), {
+        preserveScroll: true,
+        onSuccess: () => {
+            servicioFinalizar.value = null;
+        },
+    });
+};
 </script>
 
 <template>
@@ -362,18 +477,26 @@ const formatearMoneda = (valor) => {
                             </div>
                         </div>
 
-                        <span
-                            v-if="srv.completado"
-                            class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-800"
-                        >
-                            ✓ Liquidado · {{ formatearMoneda(srv.valor_servicio) }}
-                        </span>
-                        <span
-                            v-else
-                            class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-900"
-                        >
-                            ⏳ {{ srv.proveedor_nombre ? 'Pendiente liquidación' : 'Pendiente de asignar proveedor' }}
-                        </span>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span
+                                v-if="estadoServicioEfectivo(srv) === 'completado'"
+                                class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-800"
+                            >
+                                ✓ {{ srv.completado ? `Completado · ${formatearMoneda(srv.valor_servicio)}` : 'Completado (por liquidar)' }}
+                            </span>
+                            <span
+                                v-else-if="estadoServicioEfectivo(srv) === 'en_proceso'"
+                                class="inline-flex items-center gap-1 rounded-full border border-sky-400 bg-sky-100 px-2.5 py-1 text-[11px] font-extrabold text-sky-950"
+                            >
+                                ⚙ En proceso
+                            </span>
+                            <span
+                                v-else
+                                class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-900"
+                            >
+                                ⏳ Solicitado
+                            </span>
+                        </div>
                     </div>
 
                     <!-- Fila 2: Badge destacado del Servicio a Ejecutar + Detalle específico -->
@@ -442,6 +565,36 @@ const formatearMoneda = (valor) => {
                             </span>
                         </div>
                     </div>
+
+                    <!-- Estado del traslado físico si tiene ubicacion_movimiento_id -->
+                    <div
+                        v-if="srv.ubicacion_movimiento_id"
+                        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] text-sky-950"
+                    >
+                        <div>
+                            <span class="font-extrabold">🚚 Traslado #{{ srv.ubicacion_movimiento_id }}:</span>
+                            <span class="ml-1 font-semibold">{{ etiquetaEstadoTraslado(srv.ubicacion_movimiento_estado) }}</span>
+                            <span v-if="srv.ubicacion_movimiento_destino" class="ml-1 text-sky-800">
+                                · {{ srv.ubicacion_movimiento_destino }}
+                            </span>
+                        </div>
+                        <Link
+                            :href="route('ubicaciones.index')"
+                            class="font-extrabold text-sky-800 underline hover:text-sky-950"
+                        >
+                            Ver en Ubicaciones →
+                        </Link>
+                    </div>
+
+                    <!-- Alerta visual de exclusividad simultánea -->
+                    <div
+                        v-if="estadoServicioEfectivo(srv) === 'solicitado' && otroServicioEnProceso(srv)"
+                        class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-950"
+                    >
+                        🔒 Vehículo actualmente en servicio:
+                        <strong>{{ otroServicioEnProceso(srv).servicio_titulo }}</strong> —
+                        <strong>{{ otroServicioEnProceso(srv).proveedor_nombre || 'Proveedor asignado' }}</strong>
+                    </div>
                 </div>
 
                 <!-- Pie de tarjeta: Acción directa -->
@@ -476,17 +629,274 @@ const formatearMoneda = (valor) => {
                         </a>
                     </div>
 
-                    <button
-                        v-else
-                        type="button"
-                        @click="abrirModalLiquidar(srv)"
-                        class="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-xs transition hover:bg-gray-800"
-                    >
-                        <span>Asignar Proveedor y Liquidar</span>
-                        <span>→</span>
-                    </button>
+                    <div v-else class="flex flex-wrap items-center gap-1.5">
+                        <button
+                            v-if="estadoServicioEfectivo(srv) === 'solicitado'"
+                            type="button"
+                            :disabled="Boolean(otroServicioEnProceso(srv))"
+                            :title="
+                                otroServicioEnProceso(srv)
+                                    ? `Vehículo actualmente en servicio: ${otroServicioEnProceso(srv).servicio_titulo} — ${otroServicioEnProceso(srv).proveedor_nombre || 'Proveedor'}`
+                                    : 'Iniciar servicio y generar movimiento físico al proveedor'
+                            "
+                            class="inline-flex items-center gap-1 rounded-lg bg-sky-700 px-3 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-45"
+                            @click="abrirModalIniciar(srv)"
+                        >
+                            ▶ Iniciar / Marcar en proceso
+                        </button>
+
+                        <button
+                            v-if="estadoServicioEfectivo(srv) === 'en_proceso'"
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-700"
+                            @click="abrirModalFinalizar(srv)"
+                        >
+                            ✅ Finalizar servicio
+                        </button>
+
+                        <button
+                            type="button"
+                            @click="abrirModalLiquidar(srv)"
+                            class="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-xs font-extrabold text-yellow-400 shadow-xs transition hover:bg-gray-800"
+                        >
+                            <span>Liquidar</span>
+                            <span>→</span>
+                        </button>
+                    </div>
                 </div>
             </article>
+        </div>
+
+        <!-- Modal Iniciar Servicio y Movimiento Físico -->
+        <div
+            v-if="servicioIniciar"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
+            @click.self="servicioIniciar = null"
+        >
+            <form
+                class="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"
+                @submit.prevent="enviarIniciarProceso"
+            >
+                <div class="flex items-start justify-between gap-3 border-b border-gray-200 bg-gray-900 px-5 py-4 text-white">
+                    <div>
+                        <span class="rounded bg-yellow-500 px-2 py-0.5 font-mono text-xs font-extrabold text-gray-950">
+                            {{ servicioIniciar.placa }}
+                        </span>
+                        <h3 class="mt-1 text-base font-extrabold">
+                            ▶ Iniciar Servicio y Traslado Físico
+                        </h3>
+                        <p class="text-xs text-gray-300">
+                            {{ servicioIniciar.servicio_titulo }} · {{ servicioIniciar.marca }} {{ servicioIniciar.modelo }}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        class="text-gray-400 hover:text-white"
+                        @click="servicioIniciar = null"
+                    >
+                        ✕
+                    </button>
+                </div>
+
+                <div class="space-y-3.5 p-5 text-xs">
+                    <div
+                        v-if="Object.keys(iniciarForm.errors).length > 0"
+                        class="rounded-lg border border-red-300 bg-red-50 p-3 font-semibold text-red-800"
+                    >
+                        <p v-for="(err, k) in iniciarForm.errors" :key="k">{{ err }}</p>
+                    </div>
+
+                    <div>
+                        <label class="block font-extrabold text-gray-700">Proveedor asignado *</label>
+                        <select
+                            v-model="iniciarForm.proveedor_id"
+                            :required="!servicioIniciar.proveedor_nombre"
+                            class="mt-1 w-full rounded-lg border-gray-300 text-xs font-semibold"
+                        >
+                            <option value="">
+                                {{ servicioIniciar.proveedor_nombre ? `Mantener: ${servicioIniciar.proveedor_nombre}` : 'Seleccione proveedor...' }}
+                            </option>
+                            <option
+                                v-for="prov in proveedoresGenerales"
+                                :key="prov.id_proveedor"
+                                :value="prov.id_proveedor"
+                            >
+                                {{ prov.nombre }}
+                            </option>
+                        </select>
+                    </div>
+
+                    <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3">
+                        <span class="block text-[10px] font-extrabold uppercase text-indigo-900">
+                            Ubicación destino generada dinámicamente
+                        </span>
+                        <p class="mt-0.5 text-sm font-black text-indigo-950">
+                            🔧 {{ destinoDinamicoIniciar }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label class="block font-extrabold text-gray-700">Responsable del traslado (Conductor o Vendedor) *</label>
+                        <select
+                            v-model="iniciarForm.responsable_traslado_id"
+                            required
+                            class="mt-1 w-full rounded-lg border-gray-300 text-xs font-semibold"
+                        >
+                            <option value="" disabled>Seleccione Conductor o Vendedor...</option>
+                            <option
+                                v-for="resp in responsablesTraslado"
+                                :key="resp.id"
+                                :value="resp.id"
+                            >
+                                {{ resp.name }} ({{ (resp.roles || []).join(', ') }})
+                            </option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block font-extrabold text-gray-700">Observaciones (opcional)</label>
+                        <textarea
+                            v-model="iniciarForm.observaciones"
+                            rows="2"
+                            placeholder="Notas para el traslado o el taller..."
+                            class="mt-1 w-full rounded-lg border-gray-300 text-xs"
+                        />
+                    </div>
+                </div>
+
+                <div class="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3.5">
+                    <button
+                        type="button"
+                        class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100"
+                        @click="servicioIniciar = null"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="submit"
+                        :disabled="iniciarForm.processing || !iniciarForm.responsable_traslado_id"
+                        class="rounded-lg bg-sky-700 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-sky-800 disabled:opacity-50"
+                    >
+                        {{ iniciarForm.processing ? 'Iniciando...' : '▶ Confirmar En proceso y Solicitar Traslado' }}
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Modal Finalizar Servicio (con retorno opcional) -->
+        <div
+            v-if="servicioFinalizar"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
+            @click.self="servicioFinalizar = null"
+        >
+            <form
+                class="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"
+                @submit.prevent="enviarFinalizarProceso"
+            >
+                <div class="flex items-start justify-between gap-3 border-b border-gray-200 bg-gray-900 px-5 py-4 text-white">
+                    <div>
+                        <span class="rounded bg-emerald-500 px-2 py-0.5 font-mono text-xs font-extrabold text-white">
+                            {{ servicioFinalizar.placa }}
+                        </span>
+                        <h3 class="mt-1 text-base font-extrabold">
+                            ✅ Finalizar Servicio: {{ servicioFinalizar.servicio_titulo }}
+                        </h3>
+                        <p class="text-xs text-gray-300">
+                            Proveedor: {{ servicioFinalizar.proveedor_nombre || '—' }}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        class="text-gray-400 hover:text-white"
+                        @click="servicioFinalizar = null"
+                    >
+                        ✕
+                    </button>
+                </div>
+
+                <div class="space-y-3.5 p-5 text-xs">
+                    <div
+                        v-if="Object.keys(finalizarForm.errors).length > 0"
+                        class="rounded-lg border border-red-300 bg-red-50 p-3 font-semibold text-red-800"
+                    >
+                        <p v-for="(err, k) in finalizarForm.errors" :key="k">{{ err }}</p>
+                    </div>
+
+                    <label class="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 font-bold text-amber-950">
+                        <input
+                            v-model="finalizarForm.generar_movimiento_retorno"
+                            type="checkbox"
+                            class="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span>Generar movimiento físico de regreso al patio / bodega / Alistamiento</span>
+                    </label>
+
+                    <div v-if="finalizarForm.generar_movimiento_retorno" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                            <label class="block font-extrabold text-gray-700">Patio / Bodega destino *</label>
+                            <select
+                                v-model="finalizarForm.destino_retorno_id"
+                                required
+                                class="mt-1 w-full rounded-lg border-gray-300 text-xs font-semibold"
+                            >
+                                <option value="" disabled>Seleccione destino...</option>
+                                <option
+                                    v-for="patio in patios"
+                                    :key="patio.id_patio"
+                                    :value="patio.id_patio"
+                                >
+                                    {{ patio.nombre }}
+                                </option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label class="block font-extrabold text-gray-700">Conductor / Vendedor *</label>
+                            <select
+                                v-model="finalizarForm.responsable_traslado_id"
+                                required
+                                class="mt-1 w-full rounded-lg border-gray-300 text-xs font-semibold"
+                            >
+                                <option value="" disabled>Seleccione responsable...</option>
+                                <option
+                                    v-for="resp in responsablesTraslado"
+                                    :key="resp.id"
+                                    :value="resp.id"
+                                >
+                                    {{ resp.name }} ({{ (resp.roles || []).join(', ') }})
+                                </option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block font-extrabold text-gray-700">Observaciones de cierre (opcional)</label>
+                        <textarea
+                            v-model="finalizarForm.observaciones"
+                            rows="2"
+                            placeholder="Notas al finalizar el servicio..."
+                            class="mt-1 w-full rounded-lg border-gray-300 text-xs"
+                        />
+                    </div>
+                </div>
+
+                <div class="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3.5">
+                    <button
+                        type="button"
+                        class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100"
+                        @click="servicioFinalizar = null"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="submit"
+                        :disabled="finalizarForm.processing"
+                        class="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                        {{ finalizarForm.processing ? 'Finalizando...' : '✅ Confirmar Servicio Completado' }}
+                    </button>
+                </div>
+            </form>
         </div>
 
         <!-- Modal Liquidar Servicio Externo -->
@@ -696,33 +1106,15 @@ const formatearMoneda = (valor) => {
                             </p>
                         </div>
 
-                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div>
-                                <label class="block font-bold text-gray-700">Número de factura (opcional)</label>
-                                <input
-                                    v-model="liquidarForm.numero_factura"
-                                    type="text"
-                                    maxlength="80"
-                                    :disabled="!servicioActivo.checklist_electrico_completado"
-                                    placeholder="Ej. 001-002-000012345"
-                                    class="mt-1 block w-full rounded-lg border-gray-300 text-xs shadow-xs"
-                                />
-                            </div>
-                            <div>
-                                <label class="block font-bold text-gray-700">Archivo de Factura (PDF/Imagen) *</label>
-                                <input
-                                    type="file"
-                                    required
-                                    :disabled="!servicioActivo.checklist_electrico_completado"
-                                    accept=".jpg,.jpeg,.png,.webp,.pdf"
-                                    class="mt-1 block w-full text-xs text-gray-700 file:mr-2 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-yellow-400 hover:file:bg-gray-800"
-                                    @change="alSeleccionarFactura"
-                                />
-                                <p v-if="liquidarForm.errors.archivo_factura" class="mt-1 text-red-600">
-                                    {{ liquidarForm.errors.archivo_factura }}
-                                </p>
-                            </div>
-                        </div>
+                        <!-- Lector Inteligente OCR de Factura Electrónica -->
+                        <LectorFacturaIA
+                            :form="liquidarForm"
+                            modulo="alistamiento_servicios"
+                            campo-total="valor_servicio"
+                        />
+                        <p v-if="liquidarForm.errors.archivo_factura" class="text-xs text-red-600">
+                            {{ liquidarForm.errors.archivo_factura }}
+                        </p>
 
                         <LectorComprobanteForm
                             :form="liquidarForm"

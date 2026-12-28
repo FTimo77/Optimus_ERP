@@ -13,8 +13,8 @@ const props = defineProps({
 const opcionesLlantaEmergencia = [
     {
         valor: 'buen_estado',
-        titulo: 'Buen estado',
-        subtitulo: 'Lista para uso',
+        titulo: 'Nueva',
+        subtitulo: 'Buen estado',
         icono: '🟢',
         claseActiva: 'border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-200',
     },

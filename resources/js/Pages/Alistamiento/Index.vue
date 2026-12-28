@@ -1,4 +1,5 @@
 <script setup>
+import CrearOrdenCompraModal from '@/Components/Alistamiento/CrearOrdenCompraModal.vue';
 import Etapa1InspeccionCompras from '@/Components/Alistamiento/Etapa1InspeccionCompras.vue';
 import Etapa2PreparacionVenta from '@/Components/Alistamiento/Etapa2PreparacionVenta.vue';
 import Etapa3AcabadoCombustible from '@/Components/Alistamiento/Etapa3AcabadoCombustible.vue';
@@ -7,11 +8,15 @@ import ResumenRecepcionConductor from '@/Components/Alistamiento/ResumenRecepcio
 import ServiciosExternosTab from '@/Components/Alistamiento/ServiciosExternosTab.vue';
 import TarjetaVehiculoAlistamiento from '@/Components/Alistamiento/TarjetaVehiculoAlistamiento.vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, useForm } from '@inertiajs/vue3';
+import { Head, useForm, usePage } from '@inertiajs/vue3';
 import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
     vehiculos: {
+        type: Array,
+        default: () => [],
+    },
+    vehiculosCatalogoOrden: {
         type: Array,
         default: () => [],
     },
@@ -67,6 +72,10 @@ const props = defineProps({
         type: Object,
         default: () => ({ tapiceria: [], volantes: [], placas: [], plasticos: [] }),
     },
+    catalogoOrdenTrabajoInterno: {
+        type: Array,
+        default: () => [],
+    },
     serviciosExternos: {
         type: Array,
         default: () => [],
@@ -76,6 +85,10 @@ const props = defineProps({
         default: () => [],
     },
     proveedoresAlistamientoCatalogo: {
+        type: Array,
+        default: () => [],
+    },
+    responsablesTraslado: {
         type: Array,
         default: () => [],
     },
@@ -100,10 +113,35 @@ const etiquetasLlanta = {
     no_tiene: '🔴 No tiene / Faltante',
 };
 
-const pestanaPrincipal = ref('vehiculos');
+const page = usePage();
+const extraerTabUrl = (url) => {
+    const texto = String(url || '');
+    const idx = texto.indexOf('?');
+    return idx === -1 ? '' : (new URLSearchParams(texto.slice(idx + 1)).get('tab') || '');
+};
+
+const tabInicial = extraerTabUrl(page.url);
+const pestanaPrincipal = ref(tabInicial === 'servicios' ? 'servicios' : 'vehiculos');
 const busqueda = ref('');
-const filtroEstado = ref('todos');
+const filtroEstado = ref(tabInicial === 'listos_patio' ? 'listos_patio' : 'todos');
 const itemSeleccionadoKey = ref(null);
+const mostrarModalOrdenCompra = ref(false);
+
+watch(
+    () => page.url,
+    (nuevaUrl) => {
+        const tab = extraerTabUrl(nuevaUrl);
+        if (tab === 'servicios') {
+            pestanaPrincipal.value = 'servicios';
+        } else if (tab === 'listos_patio') {
+            pestanaPrincipal.value = 'vehiculos';
+            filtroEstado.value = 'listos_patio';
+        } else if (tab === 'vehiculos') {
+            pestanaPrincipal.value = 'vehiculos';
+            filtroEstado.value = 'todos';
+        }
+    },
+);
 
 const obtenerKeyItem = (auto) =>
     auto.id_alistamiento ? `orden-${auto.id_alistamiento}` : `vehiculo-${auto.placa}`;
@@ -112,7 +150,11 @@ const vehiculosFiltrados = computed(() => {
     const q = busqueda.value.trim().toLowerCase();
 
     return props.vehiculos.filter((auto) => {
-        if (filtroEstado.value === 'esperando_retiro') {
+        if (['etapa_1', 'etapa_2', 'etapa_3', 'etapa_4'].includes(filtroEstado.value)) {
+            if (auto.etapa_actual !== filtroEstado.value) {
+                return false;
+            }
+        } else if (filtroEstado.value === 'esperando_retiro') {
             if (!['listo_para_retirar', 'pendiente_retiro'].includes(auto.estado_alistamiento)) {
                 return false;
             }
@@ -155,6 +197,7 @@ const vehiculoActivo = computed(
 const form = useForm({
     id_patio: '',
     kilometraje: 0,
+    tipo_pulido_externo: 'pulir',
     observaciones: '',
 });
 
@@ -210,6 +253,7 @@ const badgePrioridadTexto = (prioridad) => {
 const sincronizarFormulario = (auto) => {
     form.id_patio = auto?.id_patio ?? '';
     form.kilometraje = auto?.kilometraje ?? 0;
+    form.tipo_pulido_externo = auto?.tipo_pulido_externo === 'pasar_maquina' ? 'pasar_maquina' : 'pulir';
     form.observaciones = auto?.observaciones ?? '';
     form.clearErrors();
 
@@ -294,6 +338,10 @@ watch(vehiculoActivo, (nuevo) => {
     }
 });
 
+const etapa1Ref = ref(null);
+const etapa2Ref = ref(null);
+const etapa3Ref = ref(null);
+
 const guardarAvance = () => {
     if (!vehiculoActivo.value?.id_vehiculo || form.processing) {
         return;
@@ -332,9 +380,18 @@ const finalizarAlistamiento = () => {
                         Preparación técnica y estética de los vehículos recibidos por el Conductor o aprobados en Validación, listos para pasar a Inventario.
                     </p>
                 </div>
-                <span class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
-                    {{ resumen.total }} {{ resumen.total === 1 ? 'unidad en alistamiento' : 'unidades en alistamiento' }}
-                </span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-xs font-extrabold text-yellow-400 shadow-xs transition hover:bg-gray-800"
+                        @click="mostrarModalOrdenCompra = true"
+                    >
+                        <span>🛒 Crear orden de compras</span>
+                    </button>
+                    <span class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
+                        {{ resumen.total }} {{ resumen.total === 1 ? 'unidad en alistamiento' : 'unidades en alistamiento' }}
+                    </span>
+                </div>
             </div>
         </template>
 
@@ -389,97 +446,99 @@ const finalizarAlistamiento = () => {
                     :servicios="serviciosExternos"
                     :proveedores-generales="proveedoresGenerales"
                     :proveedores-alistamiento-catalogo="proveedoresAlistamientoCatalogo"
+                    :responsables-traslado="responsablesTraslado"
+                    :patios="patios"
                     :resumen="resumenServicios"
                 />
 
                 <template v-else>
-                <!-- 4 KPIs Visuales Superiores (Filtros rápidos al hacer clic) -->
+                <!-- 4 KPIs Visuales Superiores por Etapa (Filtros rápidos al hacer clic) -->
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <button
                         type="button"
-                        @click="filtroEstado = 'todos'"
+                        @click="filtroEstado = filtroEstado === 'etapa_1' ? 'todos' : 'etapa_1'"
                         class="group cursor-pointer rounded-2xl border bg-white p-4 text-left shadow-sm transition-all hover:shadow-md"
-                        :class="filtroEstado === 'todos' ? 'border-gray-900 ring-2 ring-gray-900/15' : 'border-gray-200'"
+                        :class="filtroEstado === 'etapa_1' ? 'border-gray-900 ring-2 ring-gray-900/15' : 'border-gray-200'"
                     >
                         <div class="flex items-center justify-between">
                             <span class="text-xs font-extrabold uppercase tracking-wide text-gray-500">
-                                Total en Alistamiento
+                                Etapa 1 — Inspección / Compras
                             </span>
                             <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-900 text-sm text-yellow-400">
-                                🔧
+                                📋
                             </span>
                         </div>
                         <p class="mt-2 text-3xl font-black text-gray-900">
-                            {{ resumen.total }}
+                            {{ resumen.etapa_1 ?? 0 }}
                         </p>
                         <p class="mt-0.5 text-[11px] text-gray-500">
-                            Unidades activas en taller / patio
+                            Recepción, checklist y requerimientos
                         </p>
                     </button>
 
                     <button
                         type="button"
-                        @click="filtroEstado = 'esperando_retiro'"
+                        @click="filtroEstado = filtroEstado === 'etapa_2' ? 'todos' : 'etapa_2'"
                         class="group cursor-pointer rounded-2xl border bg-sky-50/50 p-4 text-left shadow-sm transition-all hover:bg-sky-50 hover:shadow-md"
-                        :class="filtroEstado === 'esperando_retiro' ? 'border-sky-600 ring-2 ring-sky-500/20' : 'border-sky-200'"
+                        :class="filtroEstado === 'etapa_2' ? 'border-sky-600 ring-2 ring-sky-500/20' : 'border-sky-200'"
                     >
                         <div class="flex items-center justify-between">
                             <span class="text-xs font-extrabold uppercase tracking-wide text-sky-800">
-                                Esperando Retiro Conductor
+                                Etapa 2 — Preparación Venta
                             </span>
                             <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-sm text-white">
-                                🚚
+                                🧼
                             </span>
                         </div>
                         <p class="mt-2 text-3xl font-black text-sky-950">
-                            {{ resumen.esperando_retiro ?? ((resumen.listos_retiro ?? 0) + (resumen.pendientes_retiro ?? 0)) }}
+                            {{ resumen.etapa_2 ?? 0 }}
                         </p>
                         <p class="mt-0.5 text-[11px] text-sky-800/80">
-                            {{ resumen.listos_retiro ?? 0 }} por asignar · {{ resumen.pendientes_retiro ?? 0 }} en camino
+                            Lavandería, pintura, electrónica y mecánica
                         </p>
                     </button>
 
                     <button
                         type="button"
-                        @click="filtroEstado = 'con_pendientes'"
+                        @click="filtroEstado = filtroEstado === 'etapa_3' ? 'todos' : 'etapa_3'"
                         class="group cursor-pointer rounded-2xl border bg-amber-50/50 p-4 text-left shadow-sm transition-all hover:bg-amber-50 hover:shadow-md"
-                        :class="filtroEstado === 'con_pendientes' ? 'border-amber-600 ring-2 ring-amber-500/20' : 'border-amber-200'"
+                        :class="filtroEstado === 'etapa_3' ? 'border-amber-600 ring-2 ring-amber-500/20' : 'border-amber-200'"
                     >
                         <div class="flex items-center justify-between">
                             <span class="text-xs font-extrabold uppercase tracking-wide text-amber-800">
-                                Compras / Servicios Pendientes
+                                Etapa 3 — Servicios / Acabado
                             </span>
                             <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500 text-sm text-white">
-                                🛒
+                                ✨
                             </span>
                         </div>
                         <p class="mt-2 text-3xl font-black text-amber-950">
-                            {{ resumen.con_pendientes_servicios ?? 0 }}
+                            {{ resumen.etapa_3 ?? 0 }}
                         </p>
                         <p class="mt-0.5 text-[11px] text-amber-800/80">
-                            Con pedidos de Compras, Etapa 2/3 o gasolina baja
+                            Pulido, interiores y nivel de combustible
                         </p>
                     </button>
 
                     <button
                         type="button"
-                        @click="filtroEstado = 'listos_patio'"
+                        @click="filtroEstado = filtroEstado === 'etapa_4' ? 'todos' : 'etapa_4'"
                         class="group cursor-pointer rounded-2xl border bg-emerald-50/50 p-4 text-left shadow-sm transition-all hover:bg-emerald-50 hover:shadow-md"
-                        :class="filtroEstado === 'listos_patio' ? 'border-emerald-600 ring-2 ring-emerald-500/20' : 'border-emerald-200'"
+                        :class="filtroEstado === 'etapa_4' ? 'border-emerald-600 ring-2 ring-emerald-500/20' : 'border-emerald-200'"
                     >
                         <div class="flex items-center justify-between">
                             <span class="text-xs font-extrabold uppercase tracking-wide text-emerald-800">
-                                Listos para Asignar Patio
+                                Etapa 4 — Cierre / Asignar Patio
                             </span>
                             <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-sm text-white">
                                 ✅
                             </span>
                         </div>
                         <p class="mt-2 text-3xl font-black text-emerald-950">
-                            {{ resumen.listos_para_patio ?? 0 }}
+                            {{ resumen.etapa_4 ?? 0 }}
                         </p>
                         <p class="mt-0.5 text-[11px] text-emerald-800/80">
-                            Etapas 1–3 al día · listos para Etapa 4
+                            Etapas 1–3 al día · listos para asignar patio
                         </p>
                     </button>
                 </div>
@@ -705,6 +764,26 @@ const finalizarAlistamiento = () => {
 
                     <!-- MODO B: PREPARACIÓN TÉCNICA Y ASIGNACIÓN DE PATIO (YA ENTREGADO A ALISTAMIENTO) -->
                     <template v-else>
+                    <!-- Sugerencia compacta de patio visible desde Etapa 1, 2 y 3 -->
+                    <div
+                        v-if="subpestanaModal !== 'etapa4' && vehiculoActivo.recomendacion_patio?.patio_recomendado_id"
+                        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs text-emerald-950"
+                    >
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span class="font-extrabold">
+                                ★ Patio sugerido: {{ vehiculoActivo.recomendacion_patio.patio_recomendado_nombre }}
+                            </span>
+                            <span
+                                v-if="vehiculoActivo.recomendacion_patio.modelo_base_detectado"
+                                class="rounded border border-emerald-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800"
+                            >
+                                {{ vehiculoActivo.recomendacion_patio.modelo_base_detectado }}
+                            </span>
+                            <span class="text-[11px] text-emerald-900/85">
+                                {{ vehiculoActivo.recomendacion_patio.motivo }}
+                            </span>
+                        </div>
+                    </div>
                     <!-- Barra de Subpestañas: Etapa 1 (Inspección y Compras) vs Etapa 2 (Preparación para la Venta) vs Cierre (Patio y Finalización) -->
                     <div class="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-1.5">
                         <button
@@ -788,6 +867,7 @@ const finalizarAlistamiento = () => {
                     <!-- SUBPESTAÑA 1: ETAPA 1 — INSPECCIÓN TÉCNICA INTEGRAL Y ENVÍO AUTOMÁTICO A COMPRAS -->
                     <Etapa1InspeccionCompras
                         v-if="subpestanaModal === 'etapa1'"
+                        ref="etapa1Ref"
                         :vehiculo="vehiculoActivo"
                         :catalogo-repuestos="catalogoRepuestos"
                         :catalogo-accesorios="catalogoAccesorios"
@@ -795,24 +875,30 @@ const finalizarAlistamiento = () => {
                         :servicio-volante="servicioVolante"
                         :estados-llanta-catalogo="estadosLlantaCatalogo"
                         :proveedores-etapa1="proveedoresEtapa1"
+                        :catalogo-orden-trabajo-interno="catalogoOrdenTrabajoInterno"
                         @ir-etapa2="subpestanaModal = 'etapa2'"
                     />
 
                     <!-- SUBPESTAÑA 2: ETAPA 2 — PREPARACIÓN PARA LA VENTA (LAVANDERÍA, PINTURA, ELECTRÓNICA Y MECÁNICA) -->
                     <Etapa2PreparacionVenta
                         v-else-if="subpestanaModal === 'etapa2'"
+                        ref="etapa2Ref"
                         :vehiculo="vehiculoActivo"
                         :proveedores-lavanderia="proveedoresLavanderia"
                         :proveedores-pintura="proveedoresPintura"
+                        @ir-etapa1="subpestanaModal = 'etapa1'"
                         @ir-cierre="subpestanaModal = 'etapa3'"
                     />
 
                     <!-- SUBPESTAÑA 3: ETAPA 3 — ACABADO FINAL (PULIDO, LIMPIEZA DE INTERIORES Y COMBUSTIBLE) -->
                     <Etapa3AcabadoCombustible
                         v-else-if="subpestanaModal === 'etapa3'"
+                        ref="etapa3Ref"
                         :vehiculo="vehiculoActivo"
                         :proveedores-pulido="proveedoresPulido"
                         :proveedores-limpieza-interiores="proveedoresLimpiezaInteriores"
+                        :proveedores-generales="proveedoresGenerales"
+                        @ir-etapa4="subpestanaModal = 'etapa4'"
                     />
 
                     <!-- SUBPESTAÑA 4: ETAPA 4 — ASIGNACIÓN DE PATIO -->
@@ -855,38 +941,65 @@ const finalizarAlistamiento = () => {
                     <div v-else-if="subpestanaModal === 'etapa1'" class="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
-                            @click="subpestanaModal = 'etapa2'"
-                            class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-bold text-yellow-400 shadow-sm hover:bg-gray-800"
+                            :disabled="etapa1Ref?.guardando || etapa1Ref?.deshabilitado"
+                            @click="etapa1Ref?.guardarYContinuar()"
+                            class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                            Continuar a Etapa 2 (Preparación para la Venta) →
+                            {{ etapa1Ref?.guardando ? 'Guardando...' : 'Guardar y continuar a Etapa 2 →' }}
                         </button>
                     </div>
                     <div v-else-if="subpestanaModal === 'etapa2'" class="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
-                            @click="subpestanaModal = 'etapa3'"
-                            class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-bold text-yellow-400 shadow-sm hover:bg-gray-800"
+                            :disabled="etapa2Ref?.guardando"
+                            @click="subpestanaModal = 'etapa1'"
+                            class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-50"
                         >
-                            Continuar a Etapa 3 (Acabado Final y Combustible) →
+                            ← Volver a Etapa 1
+                        </button>
+                        <button
+                            type="button"
+                            :disabled="etapa2Ref?.guardando"
+                            @click="etapa2Ref?.guardarYContinuar()"
+                            class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {{ etapa2Ref?.guardando ? 'Guardando...' : 'Guardar y continuar a Etapa 3 →' }}
                         </button>
                     </div>
                     <div v-else-if="subpestanaModal === 'etapa3'" class="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
-                            @click="subpestanaModal = 'etapa4'"
-                            class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-bold text-yellow-400 shadow-sm hover:bg-gray-800"
+                            :disabled="etapa3Ref?.guardando"
+                            @click="subpestanaModal = 'etapa2'"
+                            class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-50"
                         >
-                            Continuar a Etapa 4 (Asignación de Patio) →
+                            ← Volver a Etapa 2
+                        </button>
+                        <button
+                            type="button"
+                            :disabled="etapa3Ref?.guardando"
+                            @click="etapa3Ref?.guardarYContinuar()"
+                            class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {{ etapa3Ref?.guardando ? 'Guardando...' : 'Guardar y continuar a Etapa 4 →' }}
                         </button>
                     </div>
                     <div v-else class="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            :disabled="form.processing"
+                            @click="subpestanaModal = 'etapa3'"
+                            class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-50"
+                        >
+                            ← Volver a Etapa 3
+                        </button>
                         <button
                             type="button"
                             @click="guardarAvance"
                             :disabled="form.processing"
                             class="rounded-lg border border-amber-400 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900 shadow-sm hover:bg-amber-100 disabled:opacity-50"
                         >
-                            {{ form.processing ? 'Guardando...' : '💾 Guardar avance' }}
+                            {{ form.processing ? 'Guardando...' : '💾 Solo guardar borrador' }}
                         </button>
                         <button
                             type="button"
@@ -901,5 +1014,14 @@ const finalizarAlistamiento = () => {
                 </div>
             </div>
         </div>
+
+        <CrearOrdenCompraModal
+            :show="mostrarModalOrdenCompra"
+            :vehiculos="vehiculosCatalogoOrden"
+            :catalogo-repuestos="catalogoRepuestos"
+            :catalogo-accesorios="catalogoAccesorios"
+            :estados-llanta-catalogo="estadosLlantaCatalogo"
+            @close="mostrarModalOrdenCompra = false"
+        />
     </AuthenticatedLayout>
 </template>

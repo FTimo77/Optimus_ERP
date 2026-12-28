@@ -10,6 +10,7 @@ use App\Models\Tipo_movimiento;
 use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
+use Carbon\CarbonInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -182,7 +183,7 @@ class CustodiaDocumentosService
             ]);
 
             $patioDestino = Patio::query()->find($custodiaBloqueada->patio_destino_id)?->nombre ?? 'Patio destino';
-            $nombreItem = CustodiaDocumentoVehiculo::ITEMS[$custodiaBloqueada->item] ?? $custodiaBloqueada->item;
+            $nombreItem = CustodiaDocumentoVehiculo::todosLosItems()[$custodiaBloqueada->item] ?? $custodiaBloqueada->item;
             $esMismoUsuario = (int) $custodiaBloqueada->usuario_entrega_id === (int) $usuarioReceptor->id;
 
             $tipoCustodia = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción de Custodia']);
@@ -620,6 +621,72 @@ class CustodiaDocumentosService
      *
      * @param  array<string, mixed>  $docChecklist
      */
+    /**
+     * Sincroniza los 4 documentos físicos del Paso 4 (categoría Particular) enviados
+     * desde Validación de Documentos hacia la tabla de custodia en Inventario para
+     * que Administración confirme su recepción física.
+     *
+     * @param  array<string, mixed>  $itemsMarcados
+     */
+    public function sincronizarDocsFisicosParticularHaciaAdmin(
+        Vehiculo $vehiculo,
+        ?User $usuarioEnvia,
+        array $itemsMarcados,
+        ?string $observacion,
+        CarbonInterface $momento,
+    ): void {
+        $patioAdmin = Patio::query()
+            ->where('nombre', 'like', '%Matriz%')
+            ->orWhere('nombre', 'like', '%Administraci%')
+            ->first()
+            ?? ($vehiculo->id_patio ? Patio::query()->find($vehiculo->id_patio) : null)
+            ?? Patio::firstOrCreate(['nombre' => 'Administración / Oficina Matriz']);
+
+        $obsLimpia = $observacion !== null && trim($observacion) !== ''
+            ? 'Enviado desde Documentos (Paso 4) · '.trim($observacion)
+            : 'Enviado desde Documentos (Paso 4) a Administración';
+
+        foreach (CustodiaDocumentoVehiculo::ITEMS_DOCS_FISICOS_ADMIN as $clave => $etiqueta) {
+            if (! (bool) ($itemsMarcados[$clave] ?? false)) {
+                continue;
+            }
+
+            $ultimo = CustodiaDocumentoVehiculo::query()
+                ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                ->where('item', $clave)
+                ->latest('id_custodia')
+                ->lockForUpdate()
+                ->first();
+
+            if ($ultimo !== null && $ultimo->estado === 'recibido') {
+                continue;
+            }
+
+            if ($ultimo !== null && $ultimo->estado === 'pendiente_recepcion') {
+                $ultimo->update([
+                    'usuario_entrega_id' => $usuarioEnvia?->id ?? $ultimo->usuario_entrega_id,
+                    'patio_destino_id' => $ultimo->patio_destino_id ?? $patioAdmin->id_patio,
+                    'observacion' => mb_substr($obsLimpia, 0, 500),
+                    'solicitado_en' => $momento,
+                ]);
+
+                continue;
+            }
+
+            CustodiaDocumentoVehiculo::create([
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'item' => $clave,
+                'estado' => 'pendiente_recepcion',
+                'usuario_entrega_id' => $usuarioEnvia?->id,
+                'usuario_recepcion_id' => null,
+                'patio_destino_id' => $patioAdmin->id_patio,
+                'patio_actual_id' => $vehiculo->id_patio,
+                'observacion' => mb_substr($obsLimpia, 0, 500),
+                'solicitado_en' => $momento,
+            ]);
+        }
+    }
+
     public function registrarRecepcionDesdeChecklistVendedor(
         Vehiculo $vehiculo,
         User $vendedor,

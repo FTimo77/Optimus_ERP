@@ -12,6 +12,7 @@ const page = usePage();
 const showingNavigationDropdown = ref(false);
 const showingVehiculosResponsive = ref(false);
 const showingOperacionesResponsive = ref(false);
+const showingContabilidadResponsive = ref(false);
 const showingAdminResponsive = ref(false);
 
 const roles = computed(() => page.props.auth?.roles ?? []);
@@ -30,7 +31,26 @@ const puedeVerEstadisticas = computed(
         esAdministracion.value ||
         roles.value.includes('Contabilidad') ||
         roles.value.includes('Jefe de Patio') ||
+        roles.value.includes('Vendedor') ||
         permissions.value.includes('ver reportes financieros'),
+);
+
+const puedeIngresarVehiculo = computed(
+    () =>
+        esAdministrador.value ||
+        esAdministracion.value ||
+        roles.value.includes('Vendedor') ||
+        permissions.value.includes('ingresar vehiculo'),
+);
+
+const puedeVerDocumentos = computed(
+    () =>
+        esAdministrador.value ||
+        esAdministracion.value ||
+        roles.value.includes('Vendedor'),
+);
+const documentosPendientesCount = computed(
+    () => Number(page.props.documentos_pendientes_count ?? 0),
 );
 
 const puedeVerMisVentas = computed(
@@ -54,8 +74,23 @@ const puedeVerAlistamiento = computed(
         roles.value.includes('Jefe de Alistamiento') ||
         esAdministrador.value,
 );
+const puedeVerAlistamientoInterno = computed(
+    () =>
+        roles.value.includes('Alistamiento Interno') ||
+        esAdministrador.value ||
+        permissions.value.includes('ver alistamiento interno'),
+);
+const puedeVerAlistamientoExterno = computed(
+    () =>
+        roles.value.includes('Alistamiento Externo') ||
+        esAdministrador.value ||
+        permissions.value.includes('ver alistamiento externo'),
+);
 const alistamientoPendientesCount = computed(
     () => Number(page.props.alistamiento_pendientes_count ?? 0),
+);
+const alistamientoServiciosPendientesCount = computed(
+    () => Number(page.props.alistamiento_servicios_pendientes_count ?? 0),
 );
 
 const puedeVerBodega = computed(
@@ -63,6 +98,14 @@ const puedeVerBodega = computed(
         roles.value.includes('Bodega') ||
         esAdministrador.value ||
         permissions.value.includes('ver bodega'),
+);
+const puedeVerUbicaciones = computed(
+    () =>
+        esAdministrador.value ||
+        roles.value.includes('Jefe de Alistamiento') ||
+        Boolean(page.props.auth?.user?.es_jefe_patio) ||
+        roles.value.includes('Conductor') ||
+        roles.value.includes('Vendedor'),
 );
 const bodegaPendientesCount = computed(
     () => Number(page.props.bodega_pendientes_count ?? 0),
@@ -72,7 +115,8 @@ const puedeVerOperaciones = computed(
     () =>
         puedeVerConductor.value ||
         puedeVerAlistamiento.value ||
-        puedeVerBodega.value,
+        puedeVerBodega.value ||
+        puedeVerUbicaciones.value,
 );
 const operacionesPendientesCount = computed(
     () =>
@@ -90,7 +134,6 @@ const comprasPendientesCount = computed(
 
 const puedeVerProveedores = computed(
     () =>
-        roles.value.includes('Compras') ||
         esAdministrador.value ||
         esAdministracion.value,
 );
@@ -107,31 +150,213 @@ const puedeVerCatalogos = computed(
 const puedeVerAdministracion = computed(
     () =>
         puedeVerProveedores.value ||
-        puedeVerCostosVehiculos.value ||
         puedeVerCatalogos.value ||
         esAdministrador.value,
 );
 
+const tabActual = computed(() => {
+    const url = String(page.url || '');
+    const queryIndex = url.indexOf('?');
+    if (queryIndex === -1) {
+        return '';
+    }
+    return new URLSearchParams(url.slice(queryIndex + 1)).get('tab') || '';
+});
+
+const esSoloCompras = computed(
+    () => roles.value.includes('Compras') && !esAdministrador.value && !esAdministracion.value,
+);
+const esSoloBodega = computed(
+    () =>
+        (roles.value.includes('Bodega') || permissions.value.includes('ver bodega')) &&
+        !esAdministrador.value &&
+        !esAdministracion.value,
+);
+const esSoloAlistamiento = computed(
+    () =>
+        (roles.value.includes('Alistamiento') || roles.value.includes('Jefe de Alistamiento')) &&
+        !esAdministrador.value &&
+        !esAdministracion.value,
+);
+const esSoloAlistamientoInterno = computed(
+    () =>
+        roles.value.includes('Alistamiento Interno') &&
+        !esAdministrador.value &&
+        !esAdministracion.value,
+);
+const esSoloAlistamientoExterno = computed(
+    () =>
+        roles.value.includes('Alistamiento Externo') &&
+        !esAdministrador.value &&
+        !esAdministracion.value,
+);
+const esRolDesglosado = computed(
+    () =>
+        esSoloCompras.value ||
+        esSoloBodega.value ||
+        esSoloAlistamiento.value ||
+        esSoloAlistamientoInterno.value ||
+        esSoloAlistamientoExterno.value,
+);
+
+const rutaLogoInicio = computed(() => {
+    if (puedeVerEstadisticas.value) return route('estadisticas.index');
+    if (esSoloCompras.value) return route('compras.index');
+    if (esSoloBodega.value) return route('bodega.index');
+    if (esSoloAlistamiento.value) return route('alistamiento.index');
+    if (esSoloAlistamientoInterno.value && !esSoloAlistamientoExterno.value) {
+        return route('alistamiento-interno.index');
+    }
+    if (esSoloAlistamientoExterno.value && !esSoloAlistamientoInterno.value) {
+        return route('alistamiento-externo.index');
+    }
+    return route('dashboard');
+});
+
 // Lista plana ordenada de todos los módulos individuales accesibles (excluyendo Inicio/Estadísticas)
 const modulosSecundariosVisibles = computed(() => {
-    const lista = [
-        {
+    // Desglose directo en 1 clic para roles enfocados en 2 módulos (Compras, Bodega y Alistamiento)
+    if (esSoloCompras.value) {
+        return [
+            {
+                key: 'compras-pendientes',
+                label: 'Requerimientos Pendientes',
+                href: route('compras.index', { tab: 'pendientes' }),
+                active: route().current('compras.*') && tabActual.value !== 'saldados',
+                badgeCount: comprasPendientesCount.value,
+                badgeClass: 'bg-red-600',
+            },
+            {
+                key: 'compras-saldados',
+                label: 'Historial / Saldados',
+                href: route('compras.index', { tab: 'saldados' }),
+                active: route().current('compras.*') && tabActual.value === 'saldados',
+                badgeCount: 0,
+                badgeClass: '',
+            },
+            {
+                key: 'vehiculos-index',
+                label: 'Inventario de Vehículos',
+                href: route('vehiculos.index'),
+                active: route().current('vehiculos.index'),
+                badgeCount: 0,
+                badgeClass: '',
+            },
+        ];
+    }
+
+    if (esSoloBodega.value) {
+        return [
+            {
+                key: 'bodega-solicitudes',
+                label: 'Recepción de Herramientas',
+                href: route('bodega.index', { tab: 'solicitudes' }),
+                active:
+                    route().current('bodega.*') &&
+                    (tabActual.value === '' ||
+                        tabActual.value === 'solicitudes' ||
+                        tabActual.value === 'recepciones_compra'),
+                badgeCount: bodegaPendientesCount.value,
+                badgeClass: 'bg-amber-600',
+            },
+            {
+                key: 'bodega-inventario',
+                label: 'Inventario de Bodega',
+                href: route('bodega.index', { tab: 'inventario' }),
+                active: route().current('bodega.*') && tabActual.value === 'inventario',
+                badgeCount: 0,
+                badgeClass: '',
+            },
+            {
+                key: 'bodega-kardex',
+                label: 'Kardex de Bodega',
+                href: route('bodega.index', { tab: 'kardex' }),
+                active: route().current('bodega.*') && tabActual.value === 'kardex',
+                badgeCount: 0,
+                badgeClass: '',
+            },
+            {
+                key: 'vehiculos-index',
+                label: 'Inventario de Vehículos',
+                href: route('vehiculos.index'),
+                active: route().current('vehiculos.index'),
+                badgeCount: 0,
+                badgeClass: '',
+            },
+        ];
+    }
+
+    if (esSoloAlistamiento.value) {
+        const itemsAlist = [
+            {
+                key: 'alistamiento-panel',
+                label: 'Panel de Vehículos',
+                href: route('alistamiento.index', { tab: 'vehiculos' }),
+                active:
+                    route().current('alistamiento.*') &&
+                    (tabActual.value === '' || tabActual.value === 'vehiculos'),
+                badgeCount: alistamientoPendientesCount.value,
+                badgeClass: 'bg-amber-500',
+            },
+            {
+                key: 'alistamiento-servicios',
+                label: 'Servicios Externos',
+                href: route('alistamiento.index', { tab: 'servicios' }),
+                active: route().current('alistamiento.*') && tabActual.value === 'servicios',
+                badgeCount: alistamientoServiciosPendientesCount.value,
+                badgeClass: 'bg-violet-600',
+            },
+            {
+                key: 'alistamiento-patio',
+                label: 'Listos para Patio (Etapa 4)',
+                href: route('alistamiento.index', { tab: 'listos_patio' }),
+                active: route().current('alistamiento.*') && tabActual.value === 'listos_patio',
+                badgeCount: 0,
+                badgeClass: '',
+            },
+            {
+                key: 'vehiculos-index',
+                label: 'Inventario de Vehículos',
+                href: route('vehiculos.index'),
+                active: route().current('vehiculos.index'),
+                badgeCount: 0,
+                badgeClass: '',
+            },
+        ];
+        if (puedeVerUbicaciones.value) {
+            itemsAlist.push({
+                key: 'ubicaciones',
+                label: 'Ubicaciones',
+                href: route('ubicaciones.index'),
+                active: route().current('ubicaciones.*'),
+                badgeCount: 0,
+                badgeClass: '',
+            });
+        }
+        return itemsAlist;
+    }
+
+    const lista = [];
+
+    if (puedeIngresarVehiculo.value) {
+        lista.push({
             key: 'vehiculos-create',
             label: 'Ingresar Vehículo',
             href: route('vehiculos.create'),
             active: route().current('vehiculos.create'),
             badgeCount: 0,
             badgeClass: '',
-        },
-        {
-            key: 'vehiculos-index',
-            label: 'Inventario',
-            href: route('vehiculos.index'),
-            active: route().current('vehiculos.index'),
-            badgeCount: 0,
-            badgeClass: '',
-        },
-    ];
+        });
+    }
+
+    lista.push({
+        key: 'vehiculos-index',
+        label: 'Inventario',
+        href: route('vehiculos.index'),
+        active: route().current('vehiculos.index'),
+        badgeCount: 0,
+        badgeClass: '',
+    });
 
     if (puedeVerConductor.value) {
         lista.push({
@@ -153,6 +378,26 @@ const modulosSecundariosVisibles = computed(() => {
             badgeClass: 'bg-amber-500',
         });
     }
+    if (puedeVerAlistamientoInterno.value) {
+        lista.push({
+            key: 'alistamiento-interno',
+            label: 'Alistamiento Interno',
+            href: route('alistamiento-interno.index'),
+            active: route().current('alistamiento-interno.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
+    if (puedeVerAlistamientoExterno.value) {
+        lista.push({
+            key: 'alistamiento-externo',
+            label: 'Alistamiento Externo',
+            href: route('alistamiento-externo.index'),
+            active: route().current('alistamiento-externo.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
     if (puedeVerBodega.value) {
         lista.push({
             key: 'bodega',
@@ -163,15 +408,27 @@ const modulosSecundariosVisibles = computed(() => {
             badgeClass: 'bg-amber-600',
         });
     }
+    if (puedeVerUbicaciones.value) {
+        lista.push({
+            key: 'ubicaciones',
+            label: 'Ubicaciones',
+            href: route('ubicaciones.index'),
+            active: route().current('ubicaciones.*'),
+            badgeCount: 0,
+            badgeClass: '',
+        });
+    }
 
-    lista.push({
-        key: 'validacion-documentos',
-        label: 'Documentos',
-        href: route('validacion-documentos.index'),
-        active: route().current('validacion-documentos.*'),
-        badgeCount: 0,
-        badgeClass: '',
-    });
+    if (puedeVerDocumentos.value) {
+        lista.push({
+            key: 'validacion-documentos',
+            label: 'Documentos',
+            href: route('validacion-documentos.index'),
+            active: route().current('validacion-documentos.*'),
+            badgeCount: documentosPendientesCount.value,
+            badgeClass: 'bg-amber-500',
+        });
+    }
 
     if (puedeVerMisVentas.value) {
         lista.push({
@@ -191,16 +448,6 @@ const modulosSecundariosVisibles = computed(() => {
             active: route().current('compras.*'),
             badgeCount: comprasPendientesCount.value,
             badgeClass: 'bg-red-600',
-        });
-    }
-    if (puedeVerCostosVehiculos.value) {
-        lista.push({
-            key: 'costos-vehiculos',
-            label: 'Pagos y Costos',
-            href: route('costos-vehiculos.index'),
-            active: route().current('costos-vehiculos.*'),
-            badgeCount: 0,
-            badgeClass: '',
         });
     }
     if (puedeVerProveedores.value) {
@@ -250,11 +497,17 @@ const operacionesActiva = computed(
     () =>
         route().current('conductor.*') ||
         route().current('alistamiento.*') ||
-        route().current('bodega.*'),
+        route().current('bodega.*') ||
+        route().current('ubicaciones.*'),
+);
+const contabilidadActiva = computed(
+    () =>
+        route().current('contabilidad.*') ||
+        route().current('costos-vehiculos.*') ||
+        route().current('pagos-proveedores.*'),
 );
 const administracionActiva = computed(
     () =>
-        route().current('costos-vehiculos.*') ||
         route().current('proveedores.*') ||
         route().current('usuarios.*') ||
         route().current('admin.catalogos.*'),
@@ -271,7 +524,7 @@ const administracionActiva = computed(
                         <div class="flex items-center">
                             <!-- Logo -->
                             <div class="flex shrink-0 items-center">
-                                <Link :href="puedeVerEstadisticas ? route('estadisticas.index') : route('dashboard')">
+                                <Link :href="rutaLogoInicio">
                                     <ApplicationLogo
                                         class="block h-24 w-auto fill-current text-gray-800"
                                     />
@@ -280,10 +533,10 @@ const administracionActiva = computed(
 
                             <!-- Navigation Links (Desktop) -->
                             <div
-                                class="hidden h-16 items-stretch sm:-my-px sm:ms-6 sm:flex"
-                                :class="usarMenuAgrupado ? 'space-x-5' : 'space-x-3 lg:space-x-5'"
+                                class="hidden h-16 items-stretch sm:-my-px sm:ms-4 sm:flex"
+                                :class="usarMenuAgrupado ? 'space-x-2.5 xl:space-x-4' : 'space-x-3 lg:space-x-5'"
                             >
-                                <!-- 1. Página Principal: Estadísticas (o Inicio si no tiene acceso a Estadísticas) -->
+                                <!-- 1. Página Principal: Estadísticas (o Inicio si no tiene acceso a Estadísticas ni menú desglosado) -->
                                 <NavLink
                                     v-if="puedeVerEstadisticas"
                                     :href="route('estadisticas.index')"
@@ -293,7 +546,7 @@ const administracionActiva = computed(
                                     Estadísticas
                                 </NavLink>
                                 <NavLink
-                                    v-else
+                                    v-else-if="!esRolDesglosado"
                                     :href="route('dashboard')"
                                     :active="route().current('dashboard')"
                                     class="whitespace-nowrap"
@@ -319,6 +572,63 @@ const administracionActiva = computed(
                                             {{ mod.badgeCount }}
                                         </span>
                                     </NavLink>
+
+                                    <!-- Dropdown: Contabilidad (modo plano) -->
+                                    <div v-if="puedeVerCostosVehiculos" class="inline-flex items-center">
+                                        <Dropdown align="left" width="56">
+                                            <template #trigger>
+                                                <button
+                                                    type="button"
+                                                    class="inline-flex h-16 items-center whitespace-nowrap border-b-2 px-1 pt-1 text-sm font-medium leading-5 transition duration-150 ease-in-out focus:outline-none"
+                                                    :class="
+                                                        contabilidadActiva
+                                                            ? 'border-indigo-400 text-gray-900 focus:border-indigo-700'
+                                                            : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 focus:border-gray-300 focus:text-gray-700'
+                                                    "
+                                                >
+                                                    Contabilidad
+                                                    <svg
+                                                        class="-me-0.5 ms-1.5 h-4 w-4"
+                                                        xmlns="http://www.w3.org/2000/svg"
+                                                        viewBox="0 0 20 20"
+                                                        fill="currentColor"
+                                                    >
+                                                        <path
+                                                            fill-rule="evenodd"
+                                                            d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"
+                                                            clip-rule="evenodd"
+                                                        />
+                                                    </svg>
+                                                </button>
+                                            </template>
+                                            <template #content>
+                                                <DropdownLink
+                                                    :href="route('contabilidad.index')"
+                                                    :class="route().current('contabilidad.index') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                                >
+                                                    Libro Central (Facturas y Pagos)
+                                                </DropdownLink>
+                                                <DropdownLink
+                                                    :href="route('costos-vehiculos.index')"
+                                                    :class="route().current('costos-vehiculos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                                >
+                                                    Costos por Vehículo
+                                                </DropdownLink>
+                                                <DropdownLink
+                                                    :href="route('pagos-proveedores.index')"
+                                                    :class="route().current('pagos-proveedores.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                                >
+                                                    Pago a Proveedores y Lotes
+                                                </DropdownLink>
+                                                <DropdownLink
+                                                    :href="route('contabilidad.configuracion')"
+                                                    :class="route().current('contabilidad.configuracion') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                                >
+                                                    Config. IVA y Retenciones
+                                                </DropdownLink>
+                                            </template>
+                                        </Dropdown>
+                                    </div>
                                 </template>
 
                                 <!-- MODO AGRUPADO: roles con muchos módulos (> 6 adicionales, ej. Administrador) mantienen dropdowns por categoría -->
@@ -450,17 +760,50 @@ const administracionActiva = computed(
                                                     </span>
                                                 </span>
                                             </DropdownLink>
+                                            <DropdownLink
+                                                v-if="puedeVerUbicaciones"
+                                                :href="route('ubicaciones.index')"
+                                                :class="route().current('ubicaciones.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                            >
+                                                Ubicaciones y Movimientos
+                                            </DropdownLink>
                                         </template>
                                     </Dropdown>
                                 </div>
 
-                                <!-- 4. Módulos Comerciales y Documentales -->
+                                <!-- 3.5 Pestañas independientes: Alistamiento Interno y Alistamiento Externo -->
                                 <NavLink
-                                    :href="route('validacion-documentos.index')"
-                                    :active="route().current('validacion-documentos.*')"
+                                    v-if="puedeVerAlistamientoInterno"
+                                    :href="route('alistamiento-interno.index')"
+                                    :active="route().current('alistamiento-interno.*')"
                                     class="whitespace-nowrap"
                                 >
-                                    Documentos
+                                    Alistamiento Interno
+                                </NavLink>
+
+                                <NavLink
+                                    v-if="puedeVerAlistamientoExterno"
+                                    :href="route('alistamiento-externo.index')"
+                                    :active="route().current('alistamiento-externo.*')"
+                                    class="whitespace-nowrap"
+                                >
+                                    Alistamiento Externo
+                                </NavLink>
+
+                                <!-- 4. Módulos Comerciales y Documentales -->
+                                <NavLink
+                                    v-if="puedeVerDocumentos"
+                                    :href="route('validacion-documentos.index')"
+                                    :active="route().current('validacion-documentos.*')"
+                                    class="gap-1.5 whitespace-nowrap"
+                                >
+                                    <span>Documentos</span>
+                                    <span
+                                        v-if="documentosPendientesCount > 0"
+                                        class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+                                    >
+                                        {{ documentosPendientesCount }}
+                                    </span>
                                 </NavLink>
 
                                 <NavLink
@@ -486,6 +829,64 @@ const administracionActiva = computed(
                                         {{ comprasPendientesCount }}
                                     </span>
                                 </NavLink>
+
+                                <!-- 4B. Dropdown: Contabilidad -->
+                                <div v-if="puedeVerCostosVehiculos" class="inline-flex items-center">
+                                    <Dropdown align="left" width="56">
+                                        <template #trigger>
+                                            <button
+                                                type="button"
+                                                class="inline-flex h-16 items-center whitespace-nowrap border-b-2 px-1 pt-1 text-sm font-medium leading-5 transition duration-150 ease-in-out focus:outline-none"
+                                                :class="
+                                                    contabilidadActiva
+                                                        ? 'border-indigo-400 text-gray-900 focus:border-indigo-700'
+                                                        : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 focus:border-gray-300 focus:text-gray-700'
+                                                "
+                                            >
+                                                Contabilidad
+                                                <svg
+                                                    class="-me-0.5 ms-1.5 h-4 w-4"
+                                                    xmlns="http://www.w3.org/2000/svg"
+                                                    viewBox="0 0 20 20"
+                                                    fill="currentColor"
+                                                >
+                                                    <path
+                                                        fill-rule="evenodd"
+                                                        d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"
+                                                        clip-rule="evenodd"
+                                                    />
+                                                </svg>
+                                            </button>
+                                        </template>
+
+                                        <template #content>
+                                            <DropdownLink
+                                                :href="route('contabilidad.index')"
+                                                :class="route().current('contabilidad.index') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                            >
+                                                Libro Central (Facturas y Pagos)
+                                            </DropdownLink>
+                                            <DropdownLink
+                                                :href="route('costos-vehiculos.index')"
+                                                :class="route().current('costos-vehiculos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                            >
+                                                Costos por Vehículo
+                                            </DropdownLink>
+                                            <DropdownLink
+                                                :href="route('pagos-proveedores.index')"
+                                                :class="route().current('pagos-proveedores.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                            >
+                                                Pago a Proveedores y Lotes
+                                            </DropdownLink>
+                                            <DropdownLink
+                                                :href="route('contabilidad.configuracion')"
+                                                :class="route().current('contabilidad.configuracion') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
+                                            >
+                                                Config. IVA y Retenciones
+                                            </DropdownLink>
+                                        </template>
+                                    </Dropdown>
+                                </div>
 
                                 <!-- 5. Dropdown: Administración -->
                                 <div v-if="puedeVerAdministracion" class="inline-flex items-center">
@@ -517,13 +918,6 @@ const administracionActiva = computed(
                                         </template>
 
                                         <template #content>
-                                            <DropdownLink
-                                                v-if="puedeVerCostosVehiculos"
-                                                :href="route('costos-vehiculos.index')"
-                                                :class="route().current('costos-vehiculos.*') ? 'bg-gray-100 font-semibold text-gray-900' : ''"
-                                            >
-                                                Pagos y Costos
-                                            </DropdownLink>
                                             <DropdownLink
                                                 v-if="puedeVerProveedores"
                                                 :href="route('proveedores.index')"
@@ -650,7 +1044,7 @@ const administracionActiva = computed(
                             Estadísticas
                         </ResponsiveNavLink>
                         <ResponsiveNavLink
-                            v-else
+                            v-else-if="!esRolDesglosado"
                             :href="route('dashboard')"
                             :active="route().current('dashboard')"
                         >
@@ -804,15 +1198,47 @@ const administracionActiva = computed(
                                         </span>
                                     </span>
                                 </ResponsiveNavLink>
+                                <ResponsiveNavLink
+                                    v-if="puedeVerUbicaciones"
+                                    :href="route('ubicaciones.index')"
+                                    :active="route().current('ubicaciones.*')"
+                                >
+                                    Ubicaciones y Movimientos
+                                </ResponsiveNavLink>
                             </div>
                         </div>
 
+                        <!-- Pestañas independientes móviles: Alistamiento Interno y Alistamiento Externo -->
+                        <ResponsiveNavLink
+                            v-if="puedeVerAlistamientoInterno"
+                            :href="route('alistamiento-interno.index')"
+                            :active="route().current('alistamiento-interno.*')"
+                        >
+                            Alistamiento Interno
+                        </ResponsiveNavLink>
+                        <ResponsiveNavLink
+                            v-if="puedeVerAlistamientoExterno"
+                            :href="route('alistamiento-externo.index')"
+                            :active="route().current('alistamiento-externo.*')"
+                        >
+                            Alistamiento Externo
+                        </ResponsiveNavLink>
+
                         <!-- Módulos Comerciales y Documentales -->
                         <ResponsiveNavLink
+                            v-if="puedeVerDocumentos"
                             :href="route('validacion-documentos.index')"
                             :active="route().current('validacion-documentos.*')"
                         >
-                            Documentos
+                            <span class="inline-flex items-center gap-2">
+                                <span>Documentos</span>
+                                <span
+                                    v-if="documentosPendientesCount > 0"
+                                    class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+                                >
+                                    {{ documentosPendientesCount }}
+                                </span>
+                            </span>
                         </ResponsiveNavLink>
                         <ResponsiveNavLink
                             v-if="puedeVerMisVentas"
@@ -836,6 +1262,61 @@ const administracionActiva = computed(
                                 </span>
                             </span>
                         </ResponsiveNavLink>
+
+                        <!-- Contabilidad desplegable en móvil -->
+                        <div v-if="puedeVerCostosVehiculos" class="border-t border-gray-100 pt-1">
+                            <button
+                                type="button"
+                                @click="showingContabilidadResponsive = !showingContabilidadResponsive"
+                                class="flex w-full items-center justify-between border-l-4 py-2 pe-4 ps-3 text-start text-base font-medium transition duration-150 ease-in-out focus:outline-none"
+                                :class="
+                                    contabilidadActiva
+                                        ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                                        : 'border-transparent text-gray-600 hover:border-gray-300 hover:bg-gray-50 hover:text-gray-800'
+                                "
+                            >
+                                <span>Contabilidad</span>
+                                <svg
+                                    class="h-4 w-4 transition-transform"
+                                    :class="{ 'rotate-180': showingContabilidadResponsive }"
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    viewBox="0 0 20 20"
+                                    fill="currentColor"
+                                >
+                                    <path
+                                        fill-rule="evenodd"
+                                        d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z"
+                                        clip-rule="evenodd"
+                                    />
+                                </svg>
+                            </button>
+                            <div v-show="showingContabilidadResponsive" class="space-y-1 bg-gray-50/70 ps-4">
+                                <ResponsiveNavLink
+                                    :href="route('contabilidad.index')"
+                                    :active="route().current('contabilidad.index')"
+                                >
+                                    Libro Central (Facturas y Pagos)
+                                </ResponsiveNavLink>
+                                <ResponsiveNavLink
+                                    :href="route('costos-vehiculos.index')"
+                                    :active="route().current('costos-vehiculos.*')"
+                                >
+                                    Costos por Vehículo
+                                </ResponsiveNavLink>
+                                <ResponsiveNavLink
+                                    :href="route('pagos-proveedores.index')"
+                                    :active="route().current('pagos-proveedores.*')"
+                                >
+                                    Pago a Proveedores y Lotes
+                                </ResponsiveNavLink>
+                                <ResponsiveNavLink
+                                    :href="route('contabilidad.configuracion')"
+                                    :active="route().current('contabilidad.configuracion')"
+                                >
+                                    Config. IVA y Retenciones
+                                </ResponsiveNavLink>
+                            </div>
+                        </div>
 
                         <!-- Administración desplegable en móvil -->
                         <div v-if="puedeVerAdministracion" class="border-t border-gray-100 pt-1">
@@ -865,13 +1346,6 @@ const administracionActiva = computed(
                                 </svg>
                             </button>
                             <div v-show="showingAdminResponsive" class="space-y-1 bg-gray-50/70 ps-4">
-                                <ResponsiveNavLink
-                                    v-if="puedeVerCostosVehiculos"
-                                    :href="route('costos-vehiculos.index')"
-                                    :active="route().current('costos-vehiculos.*')"
-                                >
-                                    Pagos y Costos
-                                </ResponsiveNavLink>
                                 <ResponsiveNavLink
                                     v-if="puedeVerProveedores"
                                     :href="route('proveedores.index')"

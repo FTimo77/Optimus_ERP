@@ -3,12 +3,14 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Proveedor extends Model
 {
     public const TIPOS = [
         'Vehiculo' => 'Vehículo / Concesionario',
+        'Notaria' => 'Notaría',
         'Repuestos' => 'Repuestos',
         'Taller_Externo' => 'Taller Externo',
         'Servicios' => 'Servicios',
@@ -21,6 +23,9 @@ class Proveedor extends Model
 
     protected $fillable = [
         'tipo',
+        'notaria_id',
+        'retencion_ir_id',
+        'retencion_iva_id',
         'ruc_cedula',
         'nombre',
         'representante_legal',
@@ -40,5 +45,35 @@ class Proveedor extends Model
     public function vehiculos(): HasMany
     {
         return $this->hasMany(Vehiculo::class, 'id_proveedor', 'id_proveedor');
+    }
+
+    public function notaria(): BelongsTo
+    {
+        return $this->belongsTo(Notaria::class, 'notaria_id', 'id');
+    }
+
+    public function retencionIr(): BelongsTo
+    {
+        return $this->belongsTo(ConfiguracionRetencion::class, 'retencion_ir_id', 'id');
+    }
+
+    public function retencionIva(): BelongsTo
+    {
+        return $this->belongsTo(ConfiguracionRetencion::class, 'retencion_iva_id', 'id');
+    }
+
+    public function tarifas(): HasMany
+    {
+        return $this->hasMany(ProveedorTarifa::class, 'proveedor_id', 'id_proveedor');
+    }
+
+    public function ordenesPago(): HasMany
+    {
+        return $this->hasMany(OrdenPagoProveedor::class, 'proveedor_id', 'id_proveedor');
+    }
+
+    public function lotes(): HasMany
+    {
+        return $this->hasMany(LoteProveedor::class, 'id_proveedor', 'id_proveedor');
     }
 }

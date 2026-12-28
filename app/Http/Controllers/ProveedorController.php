@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ConfiguracionRetencion;
+use App\Models\Notaria;
 use App\Models\Proveedor;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
@@ -18,7 +20,7 @@ use Throwable;
 
 class ProveedorController extends Controller
 {
-    private const ROLES_AUTORIZADOS = ['Administrador', 'Compras', 'Administracion'];
+    private const ROLES_AUTORIZADOS = ['Administrador', 'Administracion', 'Administración', 'Administrativo'];
 
     private const MAPA_DOCUMENTOS = [
         'cedula_ruc' => [
@@ -43,15 +45,40 @@ class ProveedorController extends Controller
         $this->asegurarAcceso($request->user());
 
         $proveedores = Proveedor::query()
+            ->with([
+                'notaria:id,nombre,numero_notaria,ciudad',
+                'retencionIr:id,codigo_sri,nombre,porcentaje',
+                'retencionIva:id,codigo_sri,nombre,porcentaje',
+            ])
             ->withCount('vehiculos')
             ->orderBy('nombre')
             ->get()
             ->map(fn (Proveedor $proveedor): array => $this->formatearProveedor($proveedor))
             ->values();
 
+        $notarias = Notaria::query()
+            ->where('activo', true)
+            ->orderBy('nombre')
+            ->get(['id', 'nombre', 'numero_notaria', 'ciudad']);
+
+        $retencionesIr = ConfiguracionRetencion::query()
+            ->where('tipo', ConfiguracionRetencion::TIPO_IR)
+            ->where('activo', true)
+            ->orderBy('porcentaje')
+            ->get(['id', 'codigo_sri', 'nombre', 'porcentaje']);
+
+        $retencionesIva = ConfiguracionRetencion::query()
+            ->where('tipo', ConfiguracionRetencion::TIPO_IVA)
+            ->where('activo', true)
+            ->orderBy('porcentaje')
+            ->get(['id', 'codigo_sri', 'nombre', 'porcentaje']);
+
         return Inertia::render('Proveedores/Index', [
             'proveedores' => $proveedores,
             'tipos' => Proveedor::TIPOS,
+            'notarias' => $notarias,
+            'retencionesIr' => $retencionesIr,
+            'retencionesIva' => $retencionesIva,
             'success' => session('success'),
         ]);
     }
@@ -162,6 +189,12 @@ class ProveedorController extends Controller
             ]);
         }
 
+        if ($proveedor->ordenesPago()->exists()) {
+            throw ValidationException::withMessages([
+                'proveedor' => 'No se puede eliminar este proveedor porque tiene órdenes de pago registradas.',
+            ]);
+        }
+
         $rutasEliminar = array_values(array_filter([
             $proveedor->ruta_cedula_ruc,
             $proveedor->ruta_nombramiento_contrato,
@@ -256,8 +289,13 @@ class ProveedorController extends Controller
             $reglaUnicoRuc->ignore($proveedor->id_proveedor, 'id_proveedor');
         }
 
+        $reglasNotaria = ['nullable', 'integer', 'exists:notarias,id'];
+
         return $request->validate([
             'tipo' => ['required', 'string', Rule::in(array_keys(Proveedor::TIPOS))],
+            'notaria_id' => $reglasNotaria,
+            'retencion_ir_id' => ['nullable', 'integer', 'exists:configuracion_retenciones,id'],
+            'retencion_iva_id' => ['nullable', 'integer', 'exists:configuracion_retenciones,id'],
             'ruc_cedula' => ['required', 'string', 'min:6', 'max:20', $reglaUnicoRuc],
             'nombre' => ['required', 'string', 'max:150'],
             'representante_legal' => ['nullable', 'string', 'max:150'],
@@ -277,8 +315,25 @@ class ProveedorController extends Controller
      */
     private function construirAtributosBase(array $validated): array
     {
+        $notariaId = isset($validated['notaria_id']) && $validated['notaria_id'] !== ''
+            ? (int) $validated['notaria_id']
+            : null;
+        if ($validated['tipo'] === 'Notaria') {
+            $notariaId = null;
+        }
+
+        $retencionIrId = isset($validated['retencion_ir_id']) && $validated['retencion_ir_id'] !== ''
+            ? (int) $validated['retencion_ir_id']
+            : null;
+        $retencionIvaId = isset($validated['retencion_iva_id']) && $validated['retencion_iva_id'] !== ''
+            ? (int) $validated['retencion_iva_id']
+            : null;
+
         return [
             'tipo' => $validated['tipo'],
+            'notaria_id' => $notariaId,
+            'retencion_ir_id' => $retencionIrId,
+            'retencion_iva_id' => $retencionIvaId,
             'ruc_cedula' => $validated['ruc_cedula'],
             'nombre' => $validated['nombre'],
             'representante_legal' => $validated['representante_legal'] ?? null,
@@ -290,6 +345,47 @@ class ProveedorController extends Controller
             'cedula' => $validated['ruc_cedula'],
             'correo' => $validated['email'] ?? null,
         ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $tarifas
+     */
+    private function sincronizarTarifas(Proveedor $proveedor, array $tarifas): void
+    {
+        $conceptosVigentes = [];
+
+        foreach ($tarifas as $fila) {
+            $concepto = trim((string) ($fila['concepto'] ?? ''));
+            if ($concepto === '') {
+                continue;
+            }
+            $clave = mb_strtolower($concepto, 'UTF-8');
+            $conceptosVigentes[$clave] = [
+                'concepto' => $concepto,
+                'monto' => round((float) ($fila['monto'] ?? 0), 2),
+                'activo' => array_key_exists('activo', $fila) ? (bool) $fila['activo'] : true,
+            ];
+        }
+
+        $existentes = $proveedor->tarifas()->get()->keyBy(
+            static fn (ProveedorTarifa $t): string => mb_strtolower(trim($t->concepto), 'UTF-8'),
+        );
+
+        $idsConservar = [];
+        foreach ($conceptosVigentes as $clave => $datos) {
+            $actual = $existentes->get($clave);
+            if ($actual !== null) {
+                $actual->update($datos);
+                $idsConservar[] = $actual->id;
+            } else {
+                $nueva = $proveedor->tarifas()->create($datos);
+                $idsConservar[] = $nueva->id;
+            }
+        }
+
+        $proveedor->tarifas()
+            ->when($idsConservar !== [], static fn ($q) => $q->whereNotIn('id', $idsConservar))
+            ->delete();
     }
 
     private function carpetaProveedor(string $rucCedula): string
@@ -333,6 +429,16 @@ class ProveedorController extends Controller
             'id_proveedor' => $proveedor->id_proveedor,
             'tipo' => $proveedor->tipo ?? 'Vehiculo',
             'tipo_etiqueta' => Proveedor::TIPOS[$proveedor->tipo ?? 'Vehiculo'] ?? ($proveedor->tipo ?? 'Vehículo'),
+            'notaria_id' => $proveedor->notaria_id !== null ? (int) $proveedor->notaria_id : null,
+            'notaria_nombre' => $proveedor->notaria?->nombre,
+            'retencion_ir_id' => $proveedor->retencion_ir_id !== null ? (int) $proveedor->retencion_ir_id : null,
+            'retencion_ir_etiqueta' => $proveedor->retencionIr
+                ? "{$proveedor->retencionIr->porcentaje}% ({$proveedor->retencionIr->codigo_sri})"
+                : null,
+            'retencion_iva_id' => $proveedor->retencion_iva_id !== null ? (int) $proveedor->retencion_iva_id : null,
+            'retencion_iva_etiqueta' => $proveedor->retencionIva
+                ? "{$proveedor->retencionIva->porcentaje}% ({$proveedor->retencionIva->codigo_sri})"
+                : null,
             'ruc_cedula' => $proveedor->ruc_cedula ?? $proveedor->cedula ?? '',
             'nombre' => $proveedor->nombre,
             'representante_legal' => $proveedor->representante_legal ?? '',

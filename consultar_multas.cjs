@@ -1,6 +1,7 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const path = require('path');
+const { bloquearRecursosPesados } = require('./scripts/auditoria/proxy_helper.cjs');
 
 if (!process.env.PUPPETEER_CACHE_DIR && process.platform === 'win32') {
     process.env.PUPPETEER_CACHE_DIR = 'C:\\Users\\LENOVO\\.cache\\puppeteer';
@@ -46,7 +47,7 @@ async function pedirMultasConToken(placaBuscada, token) {
                     'Referer': `https://multas.autority.io/fines?type=PLA&value=${placaBuscada}&entity=`,
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
                 },
-                signal: AbortSignal.timeout(25000)
+                signal: AbortSignal.timeout(8000)
             });
 
             const texto = await res.text();
@@ -73,7 +74,7 @@ async function crearSesionAnonimaAutority(placaBuscada) {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
             },
             body: JSON.stringify({ identifierType: 'PLA', value: placaBuscada }),
-            signal: AbortSignal.timeout(10000)
+            signal: AbortSignal.timeout(6000)
         });
         const json = await res.json();
         const token = json?.data?.token ? String(json.data.token).trim() : '';
@@ -105,6 +106,7 @@ async function renovarTokenYConsultarConPuppeteer(placaBuscada) {
 
         browser = await puppeteer.launch(opcionesLaunch);
         const page = await browser.newPage();
+        await bloquearRecursosPesados(page, { bloquearCss: true });
 
         // Inyectamos un interceptor directo en el window.fetch y XMLHttpRequest de la página
         await page.evaluateOnNewDocument(() => {
@@ -197,7 +199,7 @@ async function renovarTokenYConsultarConPuppeteer(placaBuscada) {
         const urlFines = `https://multas.autority.io/fines?type=PLA&value=${placaBuscada}&entity=`;
         await page.goto(urlFines, {
             waitUntil: 'domcontentloaded',
-            timeout: 25000
+            timeout: 10000
         });
 
         // Esperamos hasta 10 segundos revisando tanto los eventos de red como el interceptor interno
@@ -268,7 +270,7 @@ async function renovarTokenYConsultarConPuppeteer(placaBuscada) {
         }
 
     } catch (error) {
-        const errOut = JSON.stringify({ status: 'error', message: error.message, data: [] });
+        const errOut = JSON.stringify({ status: 'error', data: [], error: error.message, message: error.message });
         if (archivoSalida) {
             fs.writeFileSync(archivoSalida, errOut, 'utf8');
         } else {

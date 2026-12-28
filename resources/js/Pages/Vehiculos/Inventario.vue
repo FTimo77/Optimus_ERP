@@ -1,11 +1,13 @@
 <script setup>
+import LectorFacturaIA from '@/Components/Contabilidad/LectorFacturaIA.vue';
+import Modal from '@/Components/Modal.vue';
 import {
     documentosFaltantes,
     formatearMoneda,
     useInventarioFiltros,
 } from '@/Composables/useInventarioVehiculos';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, Link, router } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { computed, defineAsyncComponent, reactive, ref } from 'vue';
 
 const DetalleVehiculoModal = defineAsyncComponent(
@@ -95,7 +97,13 @@ const seccionesAdministrativas = computed(() => {
     const vendidosLimpios = [];
 
     for (const v of props.vehiculos || []) {
-        if (Boolean(v.es_vendido) && (!v.nivel_alerta || v.nivel_alerta === 'ninguno') && !tieneAlertaTraspaso(v)) {
+        if (
+            Boolean(v.es_vendido) &&
+            (!v.nivel_alerta || v.nivel_alerta === 'ninguno') &&
+            !tieneAlertaTraspaso(v) &&
+            !v.pendiente_recibir_docs_venta &&
+            !v.pendiente_factura_venta
+        ) {
             vendidosLimpios.push(v);
         } else {
             activos.push(v);
@@ -107,6 +115,49 @@ const seccionesAdministrativas = computed(() => {
 
 const vehiculosActivosYConPendientes = computed(() => seccionesAdministrativas.value.activos);
 const vehiculosVendidosSinAlertas = computed(() => seccionesAdministrativas.value.vendidosLimpios);
+
+// Modal de subida de Factura de Venta (Administrativo / Administrador)
+const vehiculoFacturaVenta = ref(null);
+const facturaVentaForm = useForm({
+    archivo_factura: null,
+    numero_factura: '',
+    clave_acceso_sri: '',
+    fecha_emision_factura: '',
+    ruc_emisor: '',
+    razon_social_emisor: '',
+    subtotal_0: 0,
+    subtotal_iva: 0,
+    porcentaje_iva: 15,
+    valor_iva: 0,
+    total_factura: 0,
+    datos_ocr_json: '',
+});
+
+const abrirModalFacturaVenta = (auto) => {
+    vehiculoFacturaVenta.value = auto;
+    facturaVentaForm.reset();
+    facturaVentaForm.clearErrors();
+    facturaVentaForm.porcentaje_iva = 15;
+    facturaVentaForm.total_factura = Number(auto.precio_final || auto.precio_venta || 0);
+};
+
+const cerrarModalFacturaVenta = () => {
+    if (facturaVentaForm.processing) return;
+    vehiculoFacturaVenta.value = null;
+    facturaVentaForm.clearErrors();
+};
+
+const guardarFacturaVenta = () => {
+    if (!vehiculoFacturaVenta.value || !facturaVentaForm.archivo_factura) return;
+    facturaVentaForm.post(route('vehiculos.subir-factura-venta', vehiculoFacturaVenta.value.id_vehiculo), {
+        forceFormData: true,
+        preserveScroll: true,
+        onSuccess: () => {
+            vehiculoFacturaVenta.value = null;
+            facturaVentaForm.reset();
+        },
+    });
+};
 
 const vehiculosFuenteTabla = computed(() => {
     if (!esVistaAdministrativa.value) {
@@ -169,6 +220,18 @@ const cerrarDetalles = () => {
 
 const exportandoExcel = ref(false);
 
+const confirmarDuplicadoLlave = (auto) => {
+    if (!window.confirm(`¿Confirmas que ya se recibió el duplicado (2da llave) del vehículo ${auto.id_vehiculo}? Se actualizará a 2 llaves y se apagará la alerta.`)) {
+        return;
+    }
+
+    router.post(
+        route('vehiculos.confirmar-duplicado-llave', auto.id_vehiculo),
+        {},
+        { preserveScroll: true },
+    );
+};
+
 const exportarInventarioExcel = () => {
     if (exportandoExcel.value) {
         return;
@@ -206,6 +269,7 @@ const exportarInventarioExcel = () => {
                         <span>{{ exportandoExcel ? '⏳ Exportando...' : '📊 Exportar a Excel' }}</span>
                     </button>
                     <Link
+                        v-if="usuarioActual?.puede_ingresar_vehiculo"
                         :href="route('vehiculos.create')"
                         class="w-fit rounded-md bg-yellow-500 px-3 py-1.5 text-xs font-bold text-black shadow-xs transition hover:bg-yellow-600"
                     >
@@ -518,32 +582,100 @@ const exportarInventarioExcel = () => {
                                             </span>
                                         </div>
                                     </td>
-                                    <td class="whitespace-nowrap px-1.5 py-2 text-center">
-                                        <template v-if="['empresa', 'nuevos'].includes(String(auto.metodo_ingreso || '').trim().toLowerCase())">
-                                            <span
-                                                v-if="auto.llaves_en_posesion"
-                                                class="inline-flex items-center rounded border border-green-300 bg-green-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-green-800"
-                                                :title="`Llaves en posesión física de la empresa (${auto.cantidad_llaves_fisicas || auto.cantidad_llaves_confirmadas || 1})`"
-                                            >
-                                                🔑 {{ auto.cantidad_llaves_fisicas || auto.cantidad_llaves_confirmadas || 1 }}
+                                    <td
+                                        class="max-w-[140px] px-1.5 py-2 text-center"
+                                        @click.stop="abrirDetalles(auto, 'sec-custodia-docs')"
+                                    >
+                                        <div
+                                            v-if="auto.llaves_pendiente_recibir"
+                                            class="flex flex-col items-center gap-0.5"
+                                            :title="`Llaves pendientes de recibir en Administración · En poder de: ${auto.llaves_poseedor_nombre || 'Sin asignar'} — Clic para abrir Entrega-Recepción`"
+                                        >
+                                            <span class="inline-flex items-center whitespace-nowrap rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-950">
+                                                🔑 {{ auto.cantidad_llaves || 1 }} {{ Number(auto.cantidad_llaves || 1) === 1 ? 'llave' : 'llaves' }}
+                                            </span>
+                                            <span class="inline-flex items-center whitespace-nowrap rounded border border-amber-400 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-950">
+                                                ⚠ Pendiente recibir
                                             </span>
                                             <span
+                                                v-if="auto.llaves_poseedor_nombre"
+                                                class="max-w-[130px] truncate text-[10px] font-medium leading-tight text-amber-900"
+                                            >
+                                                Tiene: {{ auto.llaves_poseedor_nombre }}
+                                            </span>
+                                            <button
+                                                v-if="auto.alerta_duplicado_llave"
+                                                type="button"
+                                                class="mt-0.5 inline-flex items-center whitespace-nowrap rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[9px] font-bold leading-none text-red-800 hover:bg-red-100"
+                                                title="El vehículo tiene 2da llave pendiente. Haz clic para confirmar recepción."
+                                                @click.stop="confirmarDuplicadoLlave(auto)"
+                                            >
+                                                ⚠ Pedir duplicado
+                                            </button>
+                                        </div>
+
+                                        <div
+                                            v-else-if="auto.estado_duplicado_llave || auto.llaves_custodia_estado_raw === 'recibido'"
+                                            class="flex flex-col items-center gap-0.5"
+                                            :title="`${auto.cantidad_llaves || 1} llave(s) · ${auto.llaves_custodia_estado || 'Confirmado'}${auto.llaves_poseedor_nombre ? ` (${auto.llaves_poseedor_nombre})` : ''} — Clic para abrir Entrega-Recepción`"
+                                        >
+                                            <span
+                                                class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                                                :class="auto.llaves_custodia_estado_raw === 'recibido' || auto.llaves_en_posesion
+                                                    ? 'border-green-300 bg-green-100 text-green-800'
+                                                    : 'border-slate-300 bg-slate-100 text-slate-700'"
+                                            >
+                                                🔑 {{ auto.cantidad_llaves || 1 }} {{ Number(auto.cantidad_llaves || 1) === 1 ? 'llave' : 'llaves' }}
+                                            </span>
+                                            <span
+                                                v-if="auto.llaves_poseedor_nombre"
+                                                class="max-w-[130px] truncate text-[10px] font-medium leading-tight text-emerald-800"
+                                            >
+                                                👤 {{ auto.llaves_poseedor_nombre }}
+                                            </span>
+                                            <button
+                                                v-if="auto.alerta_duplicado_llave"
+                                                type="button"
+                                                class="mt-0.5 inline-flex items-center whitespace-nowrap rounded border border-amber-400 bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold leading-none text-amber-950 hover:bg-amber-200"
+                                                title="El vehículo tiene 2da llave pendiente. Haz clic para confirmar recepción."
+                                                @click.stop="confirmarDuplicadoLlave(auto)"
+                                            >
+                                                ⚠ Pedir duplicado
+                                            </button>
+                                        </div>
+
+                                        <template v-else-if="['empresa', 'nuevos'].includes(String(auto.metodo_ingreso || '').trim().toLowerCase())">
+                                            <div v-if="auto.llaves_en_posesion" class="flex flex-col items-center gap-0.5">
+                                                <span
+                                                    class="inline-flex items-center whitespace-nowrap rounded border border-green-300 bg-green-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-green-800"
+                                                    :title="`Llaves en posesión física de la empresa (${auto.cantidad_llaves_fisicas || auto.cantidad_llaves_confirmadas || 1})`"
+                                                >
+                                                    🔑 {{ auto.cantidad_llaves_fisicas || auto.cantidad_llaves_confirmadas || 1 }}
+                                                </span>
+                                                <span
+                                                    v-if="auto.llaves_poseedor_nombre"
+                                                    class="max-w-[130px] truncate text-[10px] font-medium leading-tight text-emerald-800"
+                                                >
+                                                    👤 {{ auto.llaves_poseedor_nombre }}
+                                                </span>
+                                            </div>
+                                            <span
                                                 v-else-if="Number(auto.cantidad_llaves_confirmadas || 0) > 0"
-                                                class="inline-flex items-center rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-red-800"
+                                                class="inline-flex items-center whitespace-nowrap rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-red-800"
                                                 :title="`${auto.cantidad_llaves_confirmadas} llave(s) confirmada(s) por el proveedor, pero aún sin posesión física en la empresa.`"
                                             >
                                                 ⚠️ {{ auto.cantidad_llaves_confirmadas }} sin pos.
                                             </span>
                                             <span
                                                 v-else
-                                                class="inline-flex items-center rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-red-800"
+                                                class="inline-flex items-center whitespace-nowrap rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-red-800"
                                                 title="La empresa aún no tiene las llaves físicas en su poder."
                                             >
                                                 ⚠️ Sin llaves
                                             </span>
                                         </template>
                                         <template v-else>
-                                            <span class="text-[11px] text-gray-400" title="No aplica control de retiro de llaves para categoría Particular">
+                                            <span class="text-[11px] text-gray-400" title="Sin registro de custodia de llaves">
                                                 —
                                             </span>
                                         </template>
@@ -662,6 +794,45 @@ const exportarInventarioExcel = () => {
                                             >
                                                 {{ auto.estado?.nombre }}
                                             </span>
+                                            <span
+                                                v-if="esVistaAdministrativa && auto.pendiente_recibir_docs_venta"
+                                                class="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-900"
+                                                title="El vendedor aún no ha completado la entrega de documentos físicos a Administración"
+                                            >
+                                                ⚠ Pendiente recibir docs vendedor
+                                            </span>
+                                            <div
+                                                v-if="esVistaAdministrativa && auto.pendiente_factura_venta"
+                                                class="inline-flex flex-wrap items-center gap-1"
+                                            >
+                                                <span
+                                                    class="inline-flex items-center gap-1 rounded border border-red-400 bg-red-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-red-900"
+                                                    title="Vehículo vendido pendiente de cargar la Factura de Venta en Contabilidad"
+                                                >
+                                                    ⚠ Falta Factura de Venta
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    class="rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-bold leading-none text-yellow-400 hover:bg-gray-800"
+                                                    @click.stop="abrirModalFacturaVenta(auto)"
+                                                >
+                                                    Subir Factura
+                                                </button>
+                                            </div>
+                                            <span
+                                                v-if="auto.solicitud_anulacion_activa"
+                                                class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-extrabold leading-none"
+                                                :class="auto.solicitud_anulacion_activa.estado === 'pendiente_admin'
+                                                    ? 'border-red-400 bg-red-50 text-red-900'
+                                                    : 'border-amber-400 bg-amber-50 text-amber-900'"
+                                                :title="auto.solicitud_anulacion_activa.motivo"
+                                            >
+                                                {{
+                                                    auto.solicitud_anulacion_activa.estado === 'pendiente_admin'
+                                                        ? 'Anulación pendiente: Administrador'
+                                                        : 'Anulación pendiente: Contabilidad'
+                                                }}
+                                            </span>
                                             <button
                                                 v-if="tieneAlertaTraspaso(auto)"
                                                 type="button"
@@ -730,5 +901,54 @@ const exportarInventarioExcel = () => {
             @close="vehiculoModalTraspaso = null"
             @confirmado="onTraspasoConfirmado"
         />
+
+        <!-- MODAL COMPACTO DE SUBIDA DE FACTURA DE VENTA (ADMINISTRATIVO / ADMINISTRADOR) -->
+        <Modal :show="Boolean(vehiculoFacturaVenta)" max-width="3xl" @close="cerrarModalFacturaVenta">
+            <form v-if="vehiculoFacturaVenta" class="space-y-4 p-6" @submit.prevent="guardarFacturaVenta">
+                <div class="flex items-center justify-between border-b border-gray-200 pb-3">
+                    <div>
+                        <h3 class="text-base font-extrabold text-gray-900">
+                            Subir Factura de Venta · <span class="font-mono">{{ vehiculoFacturaVenta.id_vehiculo }}</span>
+                        </h3>
+                        <p class="text-xs text-gray-500">
+                            {{ vehiculoFacturaVenta.marca?.nombre || '' }} {{ vehiculoFacturaVenta.modelo || '' }} {{ vehiculoFacturaVenta.anio || '' }} · Se vinculará automáticamente en Contabilidad → Libro Central.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        class="text-sm font-bold text-gray-400 hover:text-gray-700"
+                        @click="cerrarModalFacturaVenta"
+                    >
+                        ✕
+                    </button>
+                </div>
+
+                <LectorFacturaIA
+                    :form="facturaVentaForm"
+                    modulo="ventas"
+                />
+
+                <p v-if="facturaVentaForm.errors.archivo_factura" class="text-xs font-bold text-red-600">
+                    {{ facturaVentaForm.errors.archivo_factura }}
+                </p>
+
+                <div class="flex justify-end gap-2 border-t border-gray-200 pt-3">
+                    <button
+                        type="button"
+                        class="rounded-md border border-gray-300 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                        @click="cerrarModalFacturaVenta"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="submit"
+                        :disabled="facturaVentaForm.processing || !facturaVentaForm.archivo_factura"
+                        class="rounded-md bg-gray-900 px-5 py-2 text-xs font-bold text-yellow-400 shadow-sm hover:bg-gray-800 disabled:opacity-50"
+                    >
+                        {{ facturaVentaForm.processing ? 'Guardando...' : 'Guardar Factura de Venta' }}
+                    </button>
+                </div>
+            </form>
+        </Modal>
     </AuthenticatedLayout>
 </template>

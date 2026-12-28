@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AsientoContable;
 use App\Models\BodegaElemento;
 use App\Models\BodegaKardex;
 use App\Models\CustodiaDocumentoVehiculo;
@@ -11,11 +12,14 @@ use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\MultaVehiculo;
 use App\Models\PagoVehiculo;
+use App\Models\SolicitudAnulacionVehiculo;
+use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_movimiento;
 use App\Models\TipoContrato;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
+use App\Services\ContabilidadService;
 use App\Services\Costos\CostoVehiculoService;
 use App\Services\Inventario\CompletarFichaMatriculaNuevoService;
 use App\Services\Inventario\CustodiaDocumentosService;
@@ -57,6 +61,55 @@ class InventarioVehiculoController extends Controller
     public function exportarExcel(Request $request): StreamedResponse
     {
         return $this->excelExportService->exportar($request->user());
+    }
+
+    public function confirmarDuplicadoLlave(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($usuario !== null, 403);
+
+        DB::transaction(function () use ($vehiculo, $usuario): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $nuevaCantidad = max(
+                2,
+                (int) ($vehiculoBloqueado->cantidad_llaves_fisicas ?? 0),
+                (int) ($vehiculoBloqueado->cantidad_llaves_confirmadas ?? 0),
+            );
+
+            $vehiculoBloqueado->update([
+                'recibio_duplicado' => true,
+                'tiene_segunda_llave' => true,
+                'estado_duplicado_llave' => 'recibido',
+                'llaves_en_posesion' => true,
+                'cantidad_llaves_fisicas' => $nuevaCantidad,
+                'cantidad_llaves_confirmadas' => $nuevaCantidad,
+                'fecha_recepcion_llaves' => now(),
+            ]);
+
+            ValidacionDocumento::query()
+                ->where('placa', $vehiculoBloqueado->id_vehiculo)
+                ->update([
+                    'recibio_duplicado' => true,
+                    'tiene_segunda_llave' => true,
+                    'estado_duplicado_llave' => 'recibido',
+                    'cantidad_llaves_confirmadas' => $nuevaCantidad,
+                ]);
+
+            $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Recepción de Llaves']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Duplicado de llave (2da llave) recibido y confirmado por {$usuario->name}. Total actualizado a {$nuevaCantidad} llaves; alerta de seguimiento cerrada.",
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', "Duplicado de llave confirmado para {$vehiculo->id_vehiculo}. Total actualizado a 2 llaves.");
     }
 
     public function pagarMulta(Request $request, Vehiculo $vehiculo, MultaVehiculo $multa): RedirectResponse
@@ -555,7 +608,7 @@ class InventarioVehiculoController extends Controller
                     'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                     'id_usuario' => $request->user()->id,
                     'descripcion' => sprintf(
-                        '%s saldada por $%s (registrado en Pagos y Costos)%s.',
+                        '%s saldada por $%s (registrado en Costos)%s.',
                         $concepto,
                         number_format($monto, 2, '.', ','),
                         $tipo === 'matricula' ? ' · Tipo de contrato actualizado automáticamente a Propio' : '',
@@ -574,7 +627,7 @@ class InventarioVehiculoController extends Controller
 
         $etiqueta = $tipo === 'matricula' ? 'Generación de matrícula' : 'Transferencia de dominio';
 
-        return back()->with('success', "{$etiqueta} saldada ($".number_format($monto, 2).") y sumada a Pagos y Costos de {$vehiculo->id_vehiculo}.");
+        return back()->with('success', "{$etiqueta} saldada ($".number_format($monto, 2).") y sumada a Costos de {$vehiculo->id_vehiculo}.");
     }
 
     public function descargarComprobanteTramiteAdmin(Request $request, Vehiculo $vehiculo, string $tipo): StreamedResponse
@@ -1113,6 +1166,7 @@ class InventarioVehiculoController extends Controller
                 $vehiculoBloqueado->update([
                     'id_estado' => $estadoVendido->id_estado,
                 ]);
+                SolicitudCompraAlistamiento::liberarRepuestosPorVenta($vehiculoBloqueado, $request->user());
             }
 
             $ventaBloqueada->save();
@@ -1351,5 +1405,338 @@ class InventarioVehiculoController extends Controller
         });
 
         return back()->with('success', "Recepción física confirmada para {$recibidasCount} herramienta(s) de {$vehiculo->id_vehiculo}. Movimiento registrado en Bodega y Kardex.");
+    }
+
+    public function solicitarAnulacion(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($usuario !== null, 403);
+
+        $validated = $request->validate([
+            'motivo' => ['required', 'string', 'min:5', 'max:2000'],
+        ], [
+            'motivo.required' => 'Debes ingresar el motivo de la solicitud de anulación.',
+            'motivo.min' => 'El motivo debe tener al menos 5 caracteres.',
+        ]);
+
+        $motivo = trim($validated['motivo']);
+
+        DB::transaction(static function () use ($vehiculo, $usuario, $motivo): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->with('estado:id_estado,nombre')
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $estadoActual = mb_strtolower(trim((string) ($vehiculoBloqueado->estado?->nombre ?? '')), 'UTF-8');
+            if (in_array($estadoActual, ['inactivo', 'vendido', 'entregado'], true)) {
+                throw ValidationException::withMessages([
+                    'vehiculo' => 'No se puede solicitar anulación de un vehículo que ya está Inactivo, Vendido o Entregado.',
+                ]);
+            }
+
+            $yaPendiente = SolicitudAnulacionVehiculo::query()
+                ->where('id_vehiculo', $vehiculoBloqueado->id_vehiculo)
+                ->whereIn('estado', SolicitudAnulacionVehiculo::ESTADOS_ACTIVOS)
+                ->lockForUpdate()
+                ->exists();
+
+            if ($yaPendiente) {
+                throw ValidationException::withMessages([
+                    'vehiculo' => 'Este vehículo ya tiene una solicitud de anulación en curso.',
+                ]);
+            }
+
+            SolicitudAnulacionVehiculo::query()->create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'solicitado_por_user_id' => $usuario->id,
+                'motivo' => $motivo,
+                'estado' => SolicitudAnulacionVehiculo::ESTADO_PENDIENTE_CONTABILIDAD,
+            ]);
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Solicitud de Anulación de Vehículo']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Solicitud de anulación iniciada por {$usuario->name} (pendiente aprobación de Contabilidad). Motivo: {$motivo}",
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        NotificacionService::enviarARol(
+            ['Contabilidad'],
+            [
+                'categoria' => 'inventario_anulacion',
+                'prioridad' => 'alta',
+                'titulo' => "Solicitud de anulación pendiente de Contabilidad ({$vehiculo->id_vehiculo})",
+                'mensaje' => "{$usuario->name} solicitó anular el vehículo {$vehiculo->id_vehiculo}. Motivo: {$motivo}",
+                'url_accion' => '/vehiculos/inventario',
+                'referencia_placa' => $vehiculo->id_vehiculo,
+                'actor_nombre' => $usuario->name,
+            ],
+            $usuario->id,
+        );
+
+        return back()->with('success', "Solicitud de anulación registrada para {$vehiculo->id_vehiculo}. Queda pendiente de aprobación por Contabilidad.");
+    }
+
+    public function aprobarAnulacionContabilidad(Request $request, SolicitudAnulacionVehiculo $solicitud): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($usuario !== null && $usuario->hasAnyRole(['Contabilidad', 'Administrador']), 403);
+
+        DB::transaction(static function () use ($solicitud, $usuario): void {
+            $bloqueada = SolicitudAnulacionVehiculo::query()
+                ->whereKey($solicitud->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($bloqueada->estado !== SolicitudAnulacionVehiculo::ESTADO_PENDIENTE_CONTABILIDAD) {
+                throw ValidationException::withMessages([
+                    'solicitud' => 'Esta solicitud no está pendiente de aprobación por Contabilidad.',
+                ]);
+            }
+
+            $ahora = now();
+            $bloqueada->update([
+                'estado' => SolicitudAnulacionVehiculo::ESTADO_PENDIENTE_ADMIN,
+                'aprobado_contabilidad_user_id' => $usuario->id,
+                'aprobado_contabilidad_at' => $ahora,
+            ]);
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Aprobación Anulación — Contabilidad']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $bloqueada->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Anulación aprobada en 1.ª instancia por Contabilidad ({$usuario->name}). Pendiente aprobación final de Administrador.",
+                'fecha_movimiento' => $ahora,
+            ]);
+        });
+
+        NotificacionService::enviarARol(
+            ['Administrador'],
+            [
+                'categoria' => 'inventario_anulacion',
+                'prioridad' => 'alta',
+                'titulo' => "Anulación pendiente de aprobación final ({$solicitud->id_vehiculo})",
+                'mensaje' => "Contabilidad ({$usuario->name}) aprobó la solicitud de anulación de {$solicitud->id_vehiculo}. Requiere aprobación final de Administrador.",
+                'url_accion' => '/vehiculos/inventario',
+                'referencia_placa' => $solicitud->id_vehiculo,
+                'actor_nombre' => $usuario->name,
+            ],
+            $usuario->id,
+        );
+
+        return back()->with('success', "Aprobación de Contabilidad registrada para {$solicitud->id_vehiculo}. Queda pendiente la aprobación final de Administrador.");
+    }
+
+    public function aprobarAnulacionAdmin(Request $request, SolicitudAnulacionVehiculo $solicitud): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($usuario !== null && $usuario->hasRole('Administrador'), 403);
+
+        DB::transaction(static function () use ($solicitud, $usuario): void {
+            $bloqueada = SolicitudAnulacionVehiculo::query()
+                ->whereKey($solicitud->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($bloqueada->estado !== SolicitudAnulacionVehiculo::ESTADO_PENDIENTE_ADMIN) {
+                throw ValidationException::withMessages([
+                    'solicitud' => 'No se puede ejecutar la aprobación final sin que Contabilidad haya aprobado primero.',
+                ]);
+            }
+
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($bloqueada->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $estadoInactivo = EstadoVehiculo::firstOrCreate(['nombre' => 'Inactivo']);
+            $ahora = now();
+
+            $bloqueada->update([
+                'estado' => SolicitudAnulacionVehiculo::ESTADO_APROBADA,
+                'aprobado_admin_user_id' => $usuario->id,
+                'aprobado_admin_at' => $ahora,
+            ]);
+
+            $vehiculoBloqueado->update([
+                'id_estado' => $estadoInactivo->id_estado,
+            ]);
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Anulación de Vehículo Aprobada']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Anulación aprobada finalmente por Administrador ({$usuario->name}). Vehículo pasado a estado Inactivo. Motivo original: {$bloqueada->motivo}",
+                'fecha_movimiento' => $ahora,
+            ]);
+        });
+
+        return back()->with('success', "Vehículo {$solicitud->id_vehiculo} anulado y pasado a estado Inactivo.");
+    }
+
+    public function rechazarAnulacion(Request $request, SolicitudAnulacionVehiculo $solicitud): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless($usuario !== null && $usuario->hasAnyRole(['Contabilidad', 'Administrador']), 403);
+
+        $validated = $request->validate([
+            'observacion_rechazo' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $observacion = isset($validated['observacion_rechazo']) && trim((string) $validated['observacion_rechazo']) !== ''
+            ? trim((string) $validated['observacion_rechazo'])
+            : null;
+
+        DB::transaction(static function () use ($solicitud, $usuario, $observacion): void {
+            $bloqueada = SolicitudAnulacionVehiculo::query()
+                ->whereKey($solicitud->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! in_array($bloqueada->estado, SolicitudAnulacionVehiculo::ESTADOS_ACTIVOS, true)) {
+                throw ValidationException::withMessages([
+                    'solicitud' => 'Esta solicitud de anulación ya fue procesada.',
+                ]);
+            }
+
+            if (
+                $bloqueada->estado === SolicitudAnulacionVehiculo::ESTADO_PENDIENTE_ADMIN
+                && ! $usuario->hasRole('Administrador')
+            ) {
+                abort(403, 'Solo Administrador puede rechazar en la etapa final.');
+            }
+
+            $bloqueada->update([
+                'estado' => SolicitudAnulacionVehiculo::ESTADO_RECHAZADA,
+                'rechazado_por_user_id' => $usuario->id,
+                'observacion_rechazo' => $observacion,
+            ]);
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Solicitud de Anulación Rechazada']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $bloqueada->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => "Solicitud de anulación rechazada por {$usuario->name}. El vehículo continúa activo."
+                    .($observacion ? " Observación: {$observacion}" : ''),
+                'fecha_movimiento' => now(),
+            ]);
+        });
+
+        return back()->with('success', "Solicitud de anulación de {$solicitud->id_vehiculo} rechazada. El vehículo continúa activo.");
+    }
+
+    public function subirFacturaVenta(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        $usuario = $request->user();
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole(['Administrador', 'Administracion', 'Administración', 'Administrativo']),
+            403,
+            'Solo Administración o Administrador puede subir la Factura de Venta.',
+        );
+
+        $validated = $request->validate([
+            'archivo_factura' => ['required', 'file', 'extensions:pdf,jpg,jpeg,png,webp', 'max:10240'],
+            'numero_factura' => ['nullable', 'string', 'max:20'],
+            'clave_acceso_sri' => ['nullable', 'string', 'max:49'],
+            'fecha_emision_factura' => ['nullable', 'date'],
+            'ruc_emisor' => ['nullable', 'string', 'max:13'],
+            'razon_social_emisor' => ['nullable', 'string', 'max:255'],
+            'subtotal_0' => ['nullable', 'numeric', 'min:0'],
+            'subtotal_iva' => ['nullable', 'numeric', 'min:0'],
+            'porcentaje_iva' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'valor_iva' => ['nullable', 'numeric', 'min:0'],
+            'total_factura' => ['nullable', 'numeric', 'min:0'],
+            'datos_ocr_json' => ['nullable', 'string'],
+        ], [
+            'archivo_factura.required' => 'Debes seleccionar el archivo PDF o imagen de la Factura de Venta.',
+        ]);
+
+        $rutaFactura = $request->file('archivo_factura')->store("facturas_venta/{$vehiculo->id_vehiculo}", 'local');
+        if (! is_string($rutaFactura)) {
+            throw new RuntimeException('No se pudo almacenar la Factura de Venta en almacenamiento privado.');
+        }
+
+        $datosOcr = null;
+        if (is_string($validated['datos_ocr_json'] ?? null) && trim($validated['datos_ocr_json']) !== '') {
+            $decoded = json_decode($validated['datos_ocr_json'], true);
+            if (is_array($decoded)) {
+                $datosOcr = $decoded;
+            }
+        }
+
+        try {
+            DB::transaction(function () use ($vehiculo, $validated, $rutaFactura, $datosOcr, $usuario): void {
+                $asientoExistente = AsientoContable::query()
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->where('origen_modulo', 'Ventas')
+                    ->latest('id')
+                    ->lockForUpdate()
+                    ->first();
+
+                $venta = Venta::query()
+                    ->with('cliente:id_cliente,nombre_completo')
+                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
+                    ->latest('id_venta')
+                    ->first();
+
+                $totalFallback = round(
+                    (float) ($validated['total_factura']
+                        ?? ($asientoExistente?->total_factura
+                            ?? ($venta?->precio_venta ?: ($venta?->precio_acordado ?: ($vehiculo->precio_final ?: 0))))),
+                    2,
+                );
+
+                app(ContabilidadService::class)->registrarDesdeModulo([
+                    'tipo_movimiento' => 'ingreso',
+                    'origen_modulo' => 'Ventas',
+                    'referencia_tabla' => $asientoExistente?->referencia_tabla ?? 'ventas_facturas',
+                    'referencia_id' => $asientoExistente?->referencia_id ?? $venta?->id_venta,
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'user_id' => $usuario->id,
+                    'numero_factura' => $validated['numero_factura'] ?? null,
+                    'clave_acceso_sri' => $validated['clave_acceso_sri'] ?? null,
+                    'fecha_emision_factura' => $validated['fecha_emision_factura'] ?? now()->toDateString(),
+                    'ruc_emisor' => $validated['ruc_emisor'] ?? null,
+                    'razon_social_emisor' => $validated['razon_social_emisor'] ?? null,
+                    'subtotal_0' => isset($validated['subtotal_0']) ? (float) $validated['subtotal_0'] : null,
+                    'subtotal_iva' => isset($validated['subtotal_iva']) ? (float) $validated['subtotal_iva'] : null,
+                    'porcentaje_iva' => isset($validated['porcentaje_iva']) ? (float) $validated['porcentaje_iva'] : null,
+                    'valor_iva' => isset($validated['valor_iva']) ? (float) $validated['valor_iva'] : null,
+                    'total_factura' => $totalFallback,
+                    'numero_comprobante' => $asientoExistente?->numero_comprobante,
+                    'fecha_hora_comprobante' => $asientoExistente?->fecha_hora_comprobante?->toDateTimeString(),
+                    'nombre_pagador' => $asientoExistente?->nombre_pagador ?? $venta?->cliente?->nombre_completo,
+                    'ruta_factura' => $rutaFactura,
+                    'ruta_comprobante' => $asientoExistente?->ruta_comprobante,
+                    'estado' => $asientoExistente?->estado ?? AsientoContable::ESTADO_PAGADO,
+                    'datos_ocr_json' => $datosOcr ?? $asientoExistente?->datos_ocr_json,
+                ]);
+
+                $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Factura de Venta Cargada']);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                    'id_usuario' => $usuario->id,
+                    'descripcion' => sprintf(
+                        'Factura de venta %s cargada por %s y vinculada al Libro Central de Contabilidad.',
+                        ! empty($validated['numero_factura']) ? "N° {$validated['numero_factura']}" : '(archivo privado)',
+                        $usuario->name,
+                    ),
+                    'fecha_movimiento' => now(),
+                ]);
+            });
+        } catch (Throwable $e) {
+            Storage::disk('local')->delete($rutaFactura);
+            throw $e;
+        }
+
+        return back()->with('success', "Factura de venta de {$vehiculo->id_vehiculo} cargada y registrada en Contabilidad.");
     }
 }

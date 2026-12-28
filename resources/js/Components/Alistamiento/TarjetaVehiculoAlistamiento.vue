@@ -159,13 +159,15 @@ const clicEtapa = (claveEtapa) => {
 <template>
     <article
         class="overflow-hidden rounded-2xl border bg-white shadow-sm transition-all duration-200"
-        :class="
+        :class="[
+            !esSoloLectura ? 'cursor-pointer hover:border-blue-400 hover:shadow-md' : '',
             auto.prioridad === 'alta' && !esPendienteValidacion
-                ? 'border-l-4 border-gray-200 border-l-red-500 hover:shadow-md'
+                ? 'border-l-4 border-gray-200 border-l-red-500'
                 : progreso.listo_para_etapa4
-                  ? 'border-emerald-300 hover:shadow-md'
-                  : 'border-gray-200 hover:shadow-md'
-        "
+                  ? 'border-emerald-300'
+                  : 'border-gray-200',
+        ]"
+        @click="clicTarjetaCabecera"
     >
         <!-- 1. CABECERA DE IDENTIFICACIÓN -->
         <div class="flex flex-col gap-4 border-b border-gray-100 p-4 lg:flex-row lg:items-center lg:justify-between">
@@ -257,6 +259,23 @@ const clicEtapa = (claveEtapa) => {
                                 ⚠️ Checklist Simplificado
                             </span>
                         </div>
+                        <div
+                            v-if="auto.recomendacion_patio?.patio_recomendado_id"
+                            class="mt-1.5 inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] text-emerald-950"
+                        >
+                            <span class="font-extrabold">
+                                ★ Patio sugerido: {{ auto.recomendacion_patio.patio_recomendado_nombre }}
+                            </span>
+                            <span
+                                v-if="auto.recomendacion_patio.modelo_base_detectado"
+                                class="rounded border border-emerald-200 bg-white/90 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-800"
+                            >
+                                {{ auto.recomendacion_patio.modelo_base_detectado }}
+                            </span>
+                            <span class="text-emerald-900/80">
+                                {{ auto.recomendacion_patio.motivo }}
+                            </span>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -294,7 +313,7 @@ const clicEtapa = (claveEtapa) => {
                                   ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                                   : 'bg-gray-900 text-yellow-400 hover:bg-gray-800'
                         "
-                        @click="clicTarjetaCabecera"
+                        @click.stop="clicTarjetaCabecera"
                     >
                         {{
                             esListoParaRetirar
@@ -352,7 +371,7 @@ const clicEtapa = (claveEtapa) => {
                               ? 'Primero asigna un Conductor para el retiro'
                               : 'Disponible cuando el vehículo llegue a instalaciones'
                     "
-                    @click="clicEtapa(etapa.clave)"
+                    @click.stop="clicEtapa(etapa.clave)"
                 >
                     <div class="w-full space-y-2.5">
                         <!-- Encabezado de etapa -->

@@ -43,6 +43,7 @@ class AlistamientoPreparacionServicio extends Model
         'tipo_servicio',
         'es_opcional',
         'proveedor_nombre',
+        'proveedor_id',
         'proveedor_lavanderia_id',
         'proveedor_pintura_id',
         'proveedor_pulido_id',
@@ -51,6 +52,9 @@ class AlistamientoPreparacionServicio extends Model
         'items_arrastrados_conductor',
         'descripcion_trabajo',
         'estado',
+        'ubicacion_movimiento_id',
+        'fecha_inicio_proceso',
+        'fecha_finalizacion',
         'monto_final',
         'numero_factura',
         'ruta_factura',
@@ -79,7 +83,21 @@ class AlistamientoPreparacionServicio extends Model
             'lectura_manual_forzada' => 'boolean',
             'datos_ocr_json' => 'array',
             'fecha_saldado' => 'datetime',
+            'fecha_inicio_proceso' => 'datetime',
+            'fecha_finalizacion' => 'datetime',
+            'proveedor_id' => 'integer',
+            'ubicacion_movimiento_id' => 'integer',
         ];
+    }
+
+    public function proveedor(): BelongsTo
+    {
+        return $this->belongsTo(Proveedor::class, 'proveedor_id', 'id_proveedor');
+    }
+
+    public function ubicacionMovimiento(): BelongsTo
+    {
+        return $this->belongsTo(UbicacionMovimiento::class, 'ubicacion_movimiento_id');
     }
 
     public function vehiculo(): BelongsTo

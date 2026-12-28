@@ -45,6 +45,8 @@ const form = useForm({
         tiene_rtv: Boolean(docGuardada.value.tiene_rtv ?? false),
         tiene_llaves: Boolean(docGuardada.value.tiene_llaves ?? true),
         cantidad_llaves_recibidas: Number(docGuardada.value.cantidad_llaves_recibidas || 1),
+        recibio_duplicado: Boolean(docGuardada.value.recibio_duplicado ?? (Number(docGuardada.value.cantidad_llaves_recibidas || 1) >= 2)),
+        tiene_segunda_llave: Boolean(docGuardada.value.tiene_segunda_llave ?? docGuardada.value.recibio_duplicado ?? false),
         observacion: docGuardada.value.observacion ?? '',
     },
     observaciones: datosGuardados.value.observaciones ?? '',
@@ -116,7 +118,18 @@ const etiquetaLlanta = (valor) => {
                         <ul class="mt-1.5 space-y-1">
                             <li>Matrícula: <strong>{{ docGuardada.tiene_matricula ? 'Sí' : 'No' }}</strong></li>
                             <li>RTV: <strong>{{ docGuardada.tiene_rtv ? 'Sí' : 'No' }}</strong></li>
-                            <li>Llaves: <strong>{{ docGuardada.tiene_llaves ? `Sí (${docGuardada.cantidad_llaves_recibidas || 1})` : 'No' }}</strong></li>
+                            <li>
+                                Llaves:
+                                <strong>
+                                    {{
+                                        docGuardada.recibio_duplicado
+                                            ? `${Math.max(2, Number(docGuardada.cantidad_llaves_recibidas || 2))} llaves (duplicado recibido)`
+                                            : docGuardada.tiene_segunda_llave
+                                                ? '1 llave (2da llave pendiente de seguimiento)'
+                                                : '1 llave (sin duplicado)'
+                                    }}
+                                </strong>
+                            </li>
                         </ul>
                     </div>
                     <div class="rounded-lg border border-gray-200 bg-gray-50 p-3">

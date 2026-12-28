@@ -189,10 +189,35 @@ async function fetchConProxyOpcional(urlStr, options = {}) {
 }
 
 /**
+ * Intercepta y aborta recursos pesados (imágenes, fuentes, media y opcionalmente CSS)
+ * para acelerar drásticamente las cargas en Puppeteer sin afectar script/xhr/fetch.
+ */
+async function bloquearRecursosPesados(page, { bloquearCss = false } = {}) {
+    if (!page || page.isClosed()) return;
+    try {
+        await page.setRequestInterception(true);
+        const bloqueados = new Set(['image', 'font', 'media']);
+        if (bloquearCss) {
+            bloqueados.add('stylesheet');
+        }
+        page.on('request', (req) => {
+            try {
+                if (req.isInterceptResolutionHandled && req.isInterceptResolutionHandled()) return;
+                if (bloqueados.has(req.resourceType())) {
+                    req.abort().catch(() => {});
+                } else {
+                    req.continue().catch(() => {});
+                }
+            } catch (_) {}
+        });
+    } catch (_) {}
+}
+
+/**
  * Abre una pestaña dentro de un BrowserContext aislado para evitar fugas de RAM en Docker
  * y aplicar AUDITORIA_PROXY_URL selectivamente cuando esté configurada.
  */
-async function abrirPaginaAislada(browser, { usarProxy = true } = {}) {
+async function abrirPaginaAislada(browser, { usarProxy = true, bloquearCss = false } = {}) {
     const proxy = usarProxy ? obtenerConfigProxy() : null;
 
     let context = null;
@@ -214,6 +239,7 @@ async function abrirPaginaAislada(browser, { usarProxy = true } = {}) {
     }
 
     await page.setUserAgent(DEFAULT_UA);
+    await bloquearRecursosPesados(page, { bloquearCss });
 
     const cerrar = async () => {
         if (page) await page.close().catch(() => {});
@@ -228,5 +254,6 @@ module.exports = {
     obtenerConfigProxy,
     describirErrorRed,
     fetchConProxyOpcional,
+    bloquearRecursosPesados,
     abrirPaginaAislada
 };

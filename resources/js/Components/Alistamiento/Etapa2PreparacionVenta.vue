@@ -17,7 +17,7 @@ const props = defineProps({
     },
 });
 
-const emit = defineEmits(['ir-cierre']);
+const emit = defineEmits(['ir-cierre', 'ir-etapa1']);
 
 const metaBloques = [
     {
@@ -110,15 +110,25 @@ const textoBotonGuardar = computed(() => {
     return 'Guardar Etapa 2 (Sin servicios)';
 });
 
-const guardarEtapa2 = () => {
+const guardarEtapa2 = (avanzarEtapa3 = false) => {
     if (!props.vehiculo?.id_vehiculo || etapa2Form.processing) {
         return;
     }
 
     etapa2Form.post(route('alistamiento.etapa2.guardar', props.vehiculo.id_vehiculo), {
         preserveScroll: true,
+        onSuccess: () => {
+            if (avanzarEtapa3) {
+                emit('ir-cierre');
+            }
+        },
     });
 };
+
+defineExpose({
+    guardarYContinuar: () => guardarEtapa2(true),
+    guardando: computed(() => etapa2Form.processing),
+});
 
 const formatoMoneda = (valor) =>
     `$${Number(valor || 0).toLocaleString('en-US', {
@@ -253,18 +263,27 @@ const formatoMoneda = (valor) =>
             <div class="flex flex-wrap items-center gap-2">
                 <button
                     type="button"
-                    @click="emit('ir-cierre')"
-                    class="rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-bold text-gray-700 transition hover:bg-gray-100"
+                    :disabled="etapa2Form.processing"
+                    @click="emit('ir-etapa1')"
+                    class="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-600 transition hover:bg-gray-100 disabled:opacity-50"
                 >
-                    Ir a Etapa 3 →
+                    ← Volver a Etapa 1
                 </button>
                 <button
                     type="button"
                     :disabled="etapa2Form.processing"
-                    @click="guardarEtapa2"
+                    @click="guardarEtapa2(false)"
+                    class="rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-bold text-gray-700 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    {{ etapa2Form.processing ? 'Guardando...' : 'Solo guardar borrador' }}
+                </button>
+                <button
+                    type="button"
+                    :disabled="etapa2Form.processing"
+                    @click="guardarEtapa2(true)"
                     class="rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                    {{ textoBotonGuardar }}
+                    {{ etapa2Form.processing ? 'Guardando...' : 'Guardar y continuar a Etapa 3 →' }}
                 </button>
             </div>
         </div>

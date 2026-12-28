@@ -36,6 +36,8 @@ const listaPaises = ref([...props.paises]);
 const listaColores = ref([...props.colores]);
 const listaTiposVehiculo = ref([...props.tiposVehiculo]);
 const listaServicios = ref([...props.servicios]);
+const listaCombustibles = ref([...(props.combustibles || [])]);
+const listaTransmisiones = ref([...(props.transmisiones || [])]);
 const imagenesInput = ref(null);
 
 // 3. Estado del buscador por placa
@@ -226,6 +228,12 @@ const buscarPorPlaca = async () => {
             if (Array.isArray(res.data.catalogos.servicios)) {
                 listaServicios.value = res.data.catalogos.servicios;
             }
+            if (Array.isArray(res.data.catalogos.combustibles)) {
+                listaCombustibles.value = res.data.catalogos.combustibles;
+            }
+            if (Array.isArray(res.data.catalogos.transmisiones)) {
+                listaTransmisiones.value = res.data.catalogos.transmisiones;
+            }
 
             // Rellenamos automáticamente los campos del formulario
             if (v.chasis) form.chasis = v.chasis;
@@ -233,6 +241,8 @@ const buscarPorPlaca = async () => {
             if (v.modelo) form.modelo = v.modelo;
             if (v.anio) form.anio = v.anio;
             if (v.cilindraje) form.cilindraje = String(v.cilindraje);
+            if (v.id_tipo_combustible) form.id_tipo_combustible = v.id_tipo_combustible;
+            if (v.id_transmision) form.id_transmision = v.id_transmision;
             if (v.id_marca) {
                 form.id_marca = v.id_marca;
                 const marcaEncontrada = listaMarcas.value.find(
@@ -352,8 +362,10 @@ watch(categoriaSeleccionada, (nuevaCategoria) => {
     form.categoria_ingreso = nuevaCategoria;
     form.validacion_id = null;
     form.documento_matricula = null;
-    if (nuevaCategoria !== 'particular') {
+    if (nuevaCategoria !== 'particular' && nuevaCategoria !== 'empresa') {
         form.forma_pago = '';
+    }
+    if (nuevaCategoria !== 'particular') {
         form.tiene_descuento_multas = false;
         form.descuento_multas = '';
     }
@@ -380,9 +392,51 @@ watch(
     },
 );
 
+const cargandoAutority = ref(false);
+
+const consultarAutorityEnSegundoPlano = async (placaObjetivo) => {
+    const placaLimpia = String(placaObjetivo || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!placaLimpia) return;
+
+    cargandoAutority.value = true;
+    try {
+        const res = await axios.post(route('vehiculos.auditoria-autority'), {
+            placa: placaLimpia,
+        });
+        if (!resultadoAuditoria.value) return;
+        const multasResp = res?.data?.multas || {
+            ok: false,
+            cargando: false,
+            tiene_multas: false,
+            cantidad: 0,
+            total: 0,
+            listado: [],
+            mensaje: 'Autority no respondió',
+        };
+        resultadoAuditoria.value.multas = multasResp;
+        resultadoAuditoria.value.total_deudas = Number(
+            (Number(multasResp?.total ?? 0) + Number(resultadoAuditoria.value.sri?.total ?? 0)).toFixed(2),
+        );
+    } catch (_) {
+        if (!resultadoAuditoria.value) return;
+        resultadoAuditoria.value.multas = {
+            ok: false,
+            cargando: false,
+            tiene_multas: false,
+            cantidad: 0,
+            total: 0,
+            listado: [],
+            mensaje: 'Autority no respondió',
+        };
+    } finally {
+        cargandoAutority.value = false;
+    }
+};
+
 const onArchivoMatriculaSeleccionado = () => {
     errorAuditoria.value = '';
     resultadoAuditoria.value = null;
+    cargandoAutority.value = false;
     puedeEnviarRevisionManual.value = false;
     camposAxisPendientes.value = [];
     form.validacion_id = null;
@@ -405,6 +459,21 @@ const onAuditoriaExitosa = (data) => {
     for (const { key } of camposAxisFormulario) {
         form[key] = '';
     }
+    if (Array.isArray(data.catalogos?.combustibles)) {
+        listaCombustibles.value = data.catalogos.combustibles;
+    }
+    if (Array.isArray(data.catalogos?.transmisiones)) {
+        listaTransmisiones.value = data.catalogos.transmisiones;
+    }
+    if (data.datos_oficiales?.cilindraje) {
+        form.cilindraje = String(data.datos_oficiales.cilindraje);
+    }
+    if (data.datos_oficiales?.id_tipo_combustible && !form.id_tipo_combustible) {
+        form.id_tipo_combustible = data.datos_oficiales.id_tipo_combustible;
+    }
+    if (data.datos_oficiales?.id_transmision && !form.id_transmision) {
+        form.id_transmision = data.datos_oficiales.id_transmision;
+    }
     form.ultima_fecha_revision = data.ultima_fecha_revision
         || data.datos_oficiales?.ultima_fecha_revision
         || data.datos_oficiales?.fecha_ultima_revision_desde
@@ -415,6 +484,11 @@ const onAuditoriaExitosa = (data) => {
     form.lugar_revision = '';
     if (camposAxisPendientes.value.includes('id_vehiculo')) {
         form.id_vehiculo = data.datos_documento?.placa || '';
+    }
+
+    const placaParaAutority = data.datos_oficiales?.placa || data.datos_documento?.placa || form.id_vehiculo || '';
+    if (data?.multas?.cargando && placaParaAutority) {
+        consultarAutorityEnSegundoPlano(placaParaAutority);
     }
     puedeEnviarRevisionManual.value = false;
     form.documento_matricula = null;
@@ -702,11 +776,13 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 tabindex="0"
                                 title="Haz clic para verificar en el portal oficial de Autority"
                                 class="cursor-pointer rounded-lg border p-4 transition"
-                                :class="!resultadoAuditoria.multas?.ok
-                                    ? 'bg-amber-950/40 border-amber-500 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
-                                    : resultadoAuditoria.multas?.tiene_multas
-                                        ? 'bg-red-950/50 border-red-500 hover:ring-2 hover:ring-red-400'
-                                        : 'bg-green-950/40 border-green-600 hover:ring-1 hover:ring-green-400'"
+                                :class="cargandoAutority || resultadoAuditoria.multas?.cargando
+                                    ? 'bg-slate-800/80 border-sky-500/70 hover:border-sky-400'
+                                    : !resultadoAuditoria.multas?.ok
+                                        ? 'bg-amber-950/40 border-amber-500 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
+                                        : resultadoAuditoria.multas?.tiene_multas
+                                            ? 'bg-red-950/50 border-red-500 hover:ring-2 hover:ring-red-400'
+                                            : 'bg-green-950/40 border-green-600 hover:ring-1 hover:ring-green-400'"
                                 @click="abrirPortalVerificacion('multas')"
                                 @keydown.enter.prevent="abrirPortalVerificacion('multas')"
                                 @keydown.space.prevent="abrirPortalVerificacion('multas')"
@@ -714,29 +790,53 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 <div class="flex items-start justify-between gap-2">
                                     <div class="min-w-0">
                                         <h5
-                                            class="text-xs font-extrabold uppercase tracking-wider"
-                                            :class="!resultadoAuditoria.multas?.ok
-                                                ? 'text-amber-400'
-                                                : resultadoAuditoria.multas?.tiene_multas
-                                                    ? 'text-red-400'
-                                                    : 'text-green-400'"
+                                            class="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider"
+                                            :class="cargandoAutority || resultadoAuditoria.multas?.cargando
+                                                ? 'text-sky-300'
+                                                : !resultadoAuditoria.multas?.ok
+                                                    ? 'text-amber-400'
+                                                    : resultadoAuditoria.multas?.tiene_multas
+                                                        ? 'text-red-400'
+                                                        : 'text-green-400'"
                                         >
-                                            {{ !resultadoAuditoria.multas?.ok
-                                                ? '⚠️ Autority no respondió (Multas no verificadas)'
-                                                : resultadoAuditoria.multas?.tiene_multas
-                                                    ? `🚨 ${resultadoAuditoria.multas.cantidad} Multa(s) Pendiente(s)`
-                                                    : '✅ Sin Multas de Tránsito (Autority)' }}
+                                            <svg
+                                                v-if="cargandoAutority || resultadoAuditoria.multas?.cargando"
+                                                class="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400"
+                                                xmlns="http://www.w3.org/2000/svg"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                            >
+                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+                                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                                            </svg>
+                                            <span>
+                                                {{ cargandoAutority || resultadoAuditoria.multas?.cargando
+                                                    ? 'Consultando multas en Autority...'
+                                                    : !resultadoAuditoria.multas?.ok
+                                                        ? '⚠️ Autority no respondió (Multas no verificadas)'
+                                                        : resultadoAuditoria.multas?.tiene_multas
+                                                            ? `🚨 ${resultadoAuditoria.multas.cantidad} Multa(s) Pendiente(s)`
+                                                            : '✅ Sin Multas de Tránsito (Autority)' }}
+                                            </span>
                                         </h5>
                                         <p class="mt-0.5 text-[11px] text-gray-300">
-                                            {{ resultadoAuditoria.multas?.ok && resultadoAuditoria.multas?.tiene_multas && Number(resultadoAuditoria.multas?.total || 0) <= 0
-                                                ? 'Multa detectada con valor $0.00: es necesaria revisión manual.'
-                                                : (resultadoAuditoria.multas?.mensaje || 'Fuente oficial: Autority') }}
+                                            {{ cargandoAutority || resultadoAuditoria.multas?.cargando
+                                                ? 'Esta tarjeta se actualizará automáticamente en unos segundos sin recargar la página.'
+                                                : resultadoAuditoria.multas?.ok && resultadoAuditoria.multas?.tiene_multas && Number(resultadoAuditoria.multas?.total || 0) <= 0
+                                                    ? 'Multa detectada con valor $0.00: es necesaria revisión manual.'
+                                                    : (resultadoAuditoria.multas?.mensaje || 'Fuente oficial: Autority') }}
                                         </p>
                                     </div>
 
                                     <div class="flex shrink-0 flex-col items-end gap-1.5">
                                         <span
-                                            v-if="!resultadoAuditoria.multas?.ok"
+                                            v-if="cargandoAutority || resultadoAuditoria.multas?.cargando"
+                                            class="rounded bg-sky-900/70 px-2.5 py-1 text-xs font-bold uppercase text-sky-200"
+                                        >
+                                            Cargando...
+                                        </span>
+                                        <span
+                                            v-else-if="!resultadoAuditoria.multas?.ok"
                                             class="rounded bg-amber-900/70 px-2.5 py-1 text-xs font-bold uppercase text-amber-300"
                                         >
                                             No disponible
@@ -1058,360 +1158,547 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                             </div>
                         </div>
 
-                        <!-- 2. Fiscalía por CÉDULA DEL PROPIETARIO (Solo alerta si es SOSPECHOSO / DENUNCIADO) -->
-                        <div
-                            role="button"
-                            tabindex="0"
-                            title="Haz clic para abrir el portal de Fiscalía y verificar la cédula"
-                            class="mt-4 cursor-pointer rounded-lg border p-4 transition"
-                            :class="!resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
-                                ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
-                                : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                    ? 'border-red-600 bg-red-950 hover:ring-2 hover:ring-red-400'
-                                    : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
-                            @click="abrirPortalVerificacion('fiscalia_cedula')"
-                            @keydown.enter.prevent="abrirPortalVerificacion('fiscalia_cedula')"
-                            @keydown.space.prevent="abrirPortalVerificacion('fiscalia_cedula')"
-                        >
-                            <div class="flex items-start justify-between gap-3">
-                                <div class="min-w-0">
-                                    <h4
-                                        class="text-xs font-extrabold uppercase tracking-wider"
-                                        :class="!resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
-                                            ? 'text-amber-400'
-                                            : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                                ? 'text-red-300 font-black'
-                                                : 'text-green-400'"
-                                    >
-                                        {{ !resultadoAuditoria.fiscalia_cedula?.consultado
-                                            ? (resultadoAuditoria.fiscalia_cedula?.cedula && resultadoAuditoria.fiscalia_cedula.cedula !== 'No detectada'
-                                                ? '⚠️ Cédula inválida para consulta'
-                                                : '⚠️ Cédula no detectada en la matrícula')
-                                            : resultadoAuditoria.fiscalia_cedula?.ok === false
-                                                ? '⚠️ Fiscalía no pudo verificar la cédula'
-                                                : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                                    ? `🚨 ¡ALERTA! Propietario figura como SOSPECHOSO/DENUNCIADO en ${resultadoAuditoria.fiscalia_cedula.cantidad} caso(s)`
-                                                    : '✅ Propietario sin denuncias como Sospechoso o Denunciado' }}
-                                    </h4>
-                                    <p class="mt-0.5 text-[11px] text-gray-300">
-                                        Cédula auditada: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.fiscalia_cedula?.cedula || 'No disponible' }}</span>
-                                        <span v-if="resultadoAuditoria.fiscalia_cedula?.ok && !resultadoAuditoria.fiscalia_cedula?.tiene_denuncias && resultadoAuditoria.fiscalia_cedula?.procesos_otros_roles > 0" class="ml-1 text-gray-400">
-                                            (Aparece en {{ resultadoAuditoria.fiscalia_cedula.procesos_otros_roles }} proceso(s) en otros roles o sin clasificación)
-                                        </span>
-                                    </p>
-                                    <p
-                                        v-if="resultadoAuditoria.fiscalia_cedula?.ok === false && resultadoAuditoria.fiscalia_cedula?.motivo"
-                                        class="mt-1 break-words text-[11px] text-amber-200"
-                                        role="status"
-                                    >
-                                        Detalle de consulta: {{ resultadoAuditoria.fiscalia_cedula.motivo }}
-                                    </p>
-                                </div>
-                                <div class="flex shrink-0 flex-col items-end gap-1.5">
-                                    <span
-                                        class="rounded px-2.5 py-1 font-mono text-xs font-bold"
-                                        :class="!resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
-                                            ? 'bg-amber-900/70 text-amber-300'
-                                            : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                                ? 'bg-red-600 text-white'
-                                                : 'bg-green-800 text-green-200'"
-                                    >
-                                        {{ !resultadoAuditoria.fiscalia_cedula?.consultado
-                                            ? (resultadoAuditoria.fiscalia_cedula?.cedula && resultadoAuditoria.fiscalia_cedula.cedula !== 'No detectada'
-                                                ? 'CÉDULA INVÁLIDA'
-                                                : 'SIN CÉDULA')
-                                            : resultadoAuditoria.fiscalia_cedula?.ok === false
+                        <!-- 2. Fiscalía por PLACA y CÉDULA (lado a lado en escritorio) -->
+                        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                            <!-- Fiscalía por PLACA -->
+                            <div
+                                v-if="resultadoAuditoria.fiscalia"
+                                role="button"
+                                tabindex="0"
+                                title="Haz clic para abrir el portal de Fiscalía y verificar por placa"
+                                class="cursor-pointer rounded-lg border p-4 transition"
+                                :class="resultadoAuditoria.fiscalia?.ok === false
+                                    ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
+                                    : resultadoAuditoria.fiscalia?.tiene_denuncias
+                                        ? 'border-red-600 bg-red-950/70 hover:ring-2 hover:ring-red-400'
+                                        : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
+                                @click="abrirPortalVerificacion('fiscalia')"
+                                @keydown.enter.prevent="abrirPortalVerificacion('fiscalia')"
+                                @keydown.space.prevent="abrirPortalVerificacion('fiscalia')"
+                            >
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="min-w-0">
+                                        <h4
+                                            class="text-xs font-extrabold uppercase tracking-wider"
+                                            :class="resultadoAuditoria.fiscalia?.ok === false
+                                                ? 'text-amber-400'
+                                                : resultadoAuditoria.fiscalia?.tiene_denuncias
+                                                    ? 'text-red-300 font-black'
+                                                    : 'text-green-400'"
+                                        >
+                                            {{ resultadoAuditoria.fiscalia?.ok === false
+                                                ? '⚠️ Fiscalía por Placa no disponible'
+                                                : resultadoAuditoria.fiscalia?.tiene_denuncias
+                                                    ? `🚨 ${resultadoAuditoria.fiscalia.cantidad} Denuncia(s) en Fiscalía por Placa`
+                                                    : '✅ Sin Denuncias en Fiscalía (Placa)' }}
+                                        </h4>
+                                    </div>
+                                    <div class="flex shrink-0 flex-col items-end gap-1.5">
+                                        <span
+                                            class="rounded px-2.5 py-1 font-mono text-xs font-bold"
+                                            :class="resultadoAuditoria.fiscalia?.ok === false
+                                                ? 'bg-amber-900/70 text-amber-300'
+                                                : resultadoAuditoria.fiscalia?.tiene_denuncias
+                                                    ? 'bg-red-600 text-white'
+                                                    : 'bg-green-800 text-green-200'"
+                                        >
+                                            {{ resultadoAuditoria.fiscalia?.ok === false
                                                 ? 'NO VERIFICADA'
+                                                : `${resultadoAuditoria.fiscalia?.cantidad || 0} registro(s)` }}
+                                        </span>
+                                        <span
+                                            class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
+                                            :class="resultadoAuditoria.fiscalia?.ok !== false && resultadoAuditoria.fiscalia?.tiene_denuncias
+                                                ? 'bg-red-600 text-white shadow-xs'
+                                                : resultadoAuditoria.fiscalia?.ok === false
+                                                    ? 'bg-amber-600 text-white shadow-xs'
+                                                    : 'bg-white/10 text-gray-200'"
+                                        >
+                                            {{ resultadoAuditoria.fiscalia?.ok === false || resultadoAuditoria.fiscalia?.tiene_denuncias
+                                                ? 'Verificar en sitio oficial ↗'
+                                                : 'Consultar fuente ↗' }}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div
+                                    v-if="resultadoAuditoria.fiscalia?.tiene_denuncias && resultadoAuditoria.fiscalia?.listado?.length"
+                                    class="mt-2.5 grid max-h-60 cursor-text grid-cols-1 gap-2 overflow-y-auto border-t border-red-800/50 pt-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"
+                                    @click.stop
+                                >
+                                    <div
+                                        v-for="(d, idx) in resultadoAuditoria.fiscalia.listado"
+                                        :key="idx"
+                                        class="select-text rounded border border-red-800/60 bg-red-950/40 p-2 text-[11px] leading-snug"
+                                    >
+                                        <div class="flex flex-wrap items-center justify-between gap-1">
+                                            <span class="font-mono font-bold text-red-300">{{ d.noticia_delito || d.ndd }}</span>
+                                            <span class="text-[10px] text-red-200/80">{{ d.fecha }}</span>
+                                        </div>
+                                        <p
+                                            class="mt-1 line-clamp-2 font-semibold text-white"
+                                            :title="d.descripcion"
+                                        >
+                                            {{ d.descripcion }}
+                                        </p>
+                                        <p class="mt-1 truncate text-[10px] text-gray-400" :title="d.localidad">
+                                            {{ d.localidad }}
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Fiscalía por CÉDULA DEL PROPIETARIO (Solo alerta si es SOSPECHOSO / DENUNCIADO) -->
+                            <div
+                                role="button"
+                                tabindex="0"
+                                title="Haz clic para abrir el portal de Fiscalía y verificar la cédula"
+                                class="cursor-pointer rounded-lg border p-4 transition"
+                                :class="!resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
+                                    ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
+                                    : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
+                                        ? 'border-red-600 bg-red-950 hover:ring-2 hover:ring-red-400'
+                                        : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
+                                @click="abrirPortalVerificacion('fiscalia_cedula')"
+                                @keydown.enter.prevent="abrirPortalVerificacion('fiscalia_cedula')"
+                                @keydown.space.prevent="abrirPortalVerificacion('fiscalia_cedula')"
+                            >
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="min-w-0">
+                                        <h4
+                                            class="text-xs font-extrabold uppercase tracking-wider"
+                                            :class="!resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
+                                                ? 'text-amber-400'
                                                 : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                                    ? 'SOSPECHOSO / DENUNCIADO'
-                                                    : 'LIMPIO' }}
-                                    </span>
-                                    <span
-                                        class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
-                                        :class="resultadoAuditoria.fiscalia_cedula?.ok && resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                            ? 'bg-red-600 text-white shadow-xs'
-                                            : !resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
-                                                ? 'bg-amber-600 text-white shadow-xs'
-                                                : 'bg-white/10 text-gray-200'"
+                                                    ? 'text-red-300 font-black'
+                                                    : 'text-green-400'"
+                                        >
+                                            {{ !resultadoAuditoria.fiscalia_cedula?.consultado
+                                                ? (resultadoAuditoria.fiscalia_cedula?.cedula && resultadoAuditoria.fiscalia_cedula.cedula !== 'No detectada'
+                                                    ? '⚠️ Cédula inválida para consulta'
+                                                    : '⚠️ Cédula no detectada en la matrícula')
+                                                : resultadoAuditoria.fiscalia_cedula?.ok === false
+                                                    ? '⚠️ Fiscalía no pudo verificar la cédula'
+                                                    : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
+                                                        ? `🚨 ¡ALERTA! Propietario figura como SOSPECHOSO/DENUNCIADO en ${resultadoAuditoria.fiscalia_cedula.cantidad} caso(s)`
+                                                        : '✅ Propietario sin denuncias como Sospechoso o Denunciado' }}
+                                        </h4>
+                                        <p class="mt-0.5 text-[11px] text-gray-300">
+                                            Cédula auditada: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.fiscalia_cedula?.cedula || 'No disponible' }}</span>
+                                            <span v-if="resultadoAuditoria.fiscalia_cedula?.ok && !resultadoAuditoria.fiscalia_cedula?.tiene_denuncias && resultadoAuditoria.fiscalia_cedula?.procesos_otros_roles > 0" class="ml-1 text-gray-400">
+                                                (Aparece en {{ resultadoAuditoria.fiscalia_cedula.procesos_otros_roles }} proceso(s) en otros roles o sin clasificación)
+                                            </span>
+                                        </p>
+                                        <p
+                                            v-if="resultadoAuditoria.fiscalia_cedula?.ok === false && resultadoAuditoria.fiscalia_cedula?.motivo"
+                                            class="mt-1 break-words text-[11px] text-amber-200"
+                                            role="status"
+                                        >
+                                            Detalle de consulta: {{ resultadoAuditoria.fiscalia_cedula.motivo }}
+                                        </p>
+                                    </div>
+                                    <div class="flex shrink-0 flex-col items-end gap-1.5">
+                                        <span
+                                            class="rounded px-2.5 py-1 font-mono text-xs font-bold"
+                                            :class="!resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
+                                                ? 'bg-amber-900/70 text-amber-300'
+                                                : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
+                                                    ? 'bg-red-600 text-white'
+                                                    : 'bg-green-800 text-green-200'"
+                                        >
+                                            {{ !resultadoAuditoria.fiscalia_cedula?.consultado
+                                                ? (resultadoAuditoria.fiscalia_cedula?.cedula && resultadoAuditoria.fiscalia_cedula.cedula !== 'No detectada'
+                                                    ? 'CÉDULA INVÁLIDA'
+                                                    : 'SIN CÉDULA')
+                                                : resultadoAuditoria.fiscalia_cedula?.ok === false
+                                                    ? 'NO VERIFICADA'
+                                                    : resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
+                                                        ? 'SOSPECHOSO / DENUNCIADO'
+                                                        : 'LIMPIO' }}
+                                        </span>
+                                        <span
+                                            class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
+                                            :class="resultadoAuditoria.fiscalia_cedula?.ok && resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
+                                                ? 'bg-red-600 text-white shadow-xs'
+                                                : !resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false
+                                                    ? 'bg-amber-600 text-white shadow-xs'
+                                                    : 'bg-white/10 text-gray-200'"
+                                        >
+                                            {{ !resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false || resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
+                                                ? 'Verificar en sitio oficial ↗'
+                                                : 'Consultar fuente ↗' }}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div
+                                    v-if="resultadoAuditoria.fiscalia_cedula?.tiene_denuncias && resultadoAuditoria.fiscalia_cedula?.listado?.length"
+                                    class="mt-2.5 grid max-h-60 cursor-text grid-cols-1 gap-2 overflow-y-auto border-t border-red-800/50 pt-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"
+                                    @click.stop
+                                >
+                                    <div
+                                        v-for="(d, idx) in resultadoAuditoria.fiscalia_cedula.listado"
+                                        :key="idx"
+                                        class="select-text rounded border border-red-800/60 bg-red-950/40 p-2 text-[11px] leading-snug"
                                     >
-                                        {{ !resultadoAuditoria.fiscalia_cedula?.consultado || resultadoAuditoria.fiscalia_cedula?.ok === false || resultadoAuditoria.fiscalia_cedula?.tiene_denuncias
-                                            ? 'Verificar en sitio oficial ↗'
-                                            : 'Consultar fuente ↗' }}
-                                    </span>
+                                        <div class="flex flex-wrap items-center justify-between gap-1">
+                                            <span class="font-mono font-bold text-red-300">{{ d.noticia_delito || d.ndd }}</span>
+                                            <span class="text-[10px] text-red-200/80">{{ d.fecha }}</span>
+                                        </div>
+                                        <span
+                                            v-if="d.rol"
+                                            class="mt-1 inline-block rounded bg-red-800/80 px-1.5 py-0.5 text-[9px] font-bold uppercase text-red-100"
+                                        >
+                                            {{ d.rol }}
+                                        </span>
+                                        <p
+                                            class="mt-1 line-clamp-2 font-semibold text-white"
+                                            :title="d.descripcion"
+                                        >
+                                            {{ d.descripcion }}
+                                        </p>
+                                        <p class="mt-1 truncate text-[10px] text-gray-400" :title="d.localidad">
+                                            {{ d.localidad }}
+                                        </p>
+                                    </div>
                                 </div>
                             </div>
-
-                            <ul
-                                v-if="resultadoAuditoria.fiscalia_cedula?.tiene_denuncias"
-                                class="mt-3 max-h-40 cursor-text space-y-2 overflow-y-auto border-t border-red-800 pt-2 text-xs text-red-100"
-                                @click.stop
-                            >
-                                <li v-for="(denuncia, idx) in resultadoAuditoria.fiscalia_cedula.listado" :key="idx" class="select-text rounded bg-red-900/60 p-2">
-                                    <div class="flex justify-between font-bold">
-                                        <span>NDD: {{ denuncia.noticia_delito }} ({{ denuncia.rol }})</span>
-                                        <span>{{ denuncia.fecha }}</span>
-                                    </div>
-                                    <p v-if="denuncia.nombre_sujeto" class="mt-1 text-[11px] text-amber-200">
-                                        Sujeto: {{ denuncia.nombre_sujeto }}
-                                    </p>
-                                    <p class="mt-0.5 text-[11px] text-red-200">Ubicación: {{ denuncia.localidad }}</p>
-                                    <p class="mt-0.5 text-[11px] font-semibold text-white">Delito: {{ denuncia.descripcion }}</p>
-                                </li>
-                            </ul>
                         </div>
 
-                        <!-- 3. Pensiones Alimenticias (SUPA - Alerta solo si hay 3 o más pagos pendientes) -->
-                        <div
-                            v-if="resultadoAuditoria.supa"
-                            role="button"
-                            tabindex="0"
-                            title="Haz clic para abrir el portal SUPA y verificar"
-                            class="mt-4 cursor-pointer rounded-lg border p-4 transition"
-                            :class="!resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
-                                ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
-                                : resultadoAuditoria.supa?.tiene_alerta
-                                    ? 'border-red-600 bg-red-950 hover:ring-2 hover:ring-red-400'
-                                    : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
-                            @click="abrirPortalVerificacion('supa')"
-                            @keydown.enter.prevent="abrirPortalVerificacion('supa')"
-                            @keydown.space.prevent="abrirPortalVerificacion('supa')"
-                        >
-                            <div class="flex items-start justify-between gap-3">
-                                <div class="min-w-0">
-                                    <h4
-                                        class="text-xs font-extrabold uppercase tracking-wider"
-                                        :class="!resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
-                                            ? 'text-amber-400'
-                                            : resultadoAuditoria.supa?.tiene_alerta
-                                                ? 'text-red-300 font-black'
-                                                : 'text-green-400'"
-                                    >
-                                        {{ !resultadoAuditoria.supa?.consultado
-                                            ? '⚠️ SUPA no consultado (cédula no disponible)'
-                                            : resultadoAuditoria.supa?.ok === false
-                                                ? '⚠️ SUPA no pudo verificar la cédula'
+                        <!-- 3. SUPA y 4. SATJE / Judicatura (lado a lado en escritorio) -->
+                        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                            <!-- Pensiones Alimenticias (SUPA - Alerta solo si hay 3 o más pagos pendientes) -->
+                            <div
+                                v-if="resultadoAuditoria.supa"
+                                role="button"
+                                tabindex="0"
+                                title="Haz clic para abrir el portal SUPA y verificar"
+                                class="cursor-pointer rounded-lg border p-4 transition"
+                                :class="!resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
+                                    ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
+                                    : resultadoAuditoria.supa?.tiene_alerta
+                                        ? 'border-red-600 bg-red-950 hover:ring-2 hover:ring-red-400'
+                                        : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
+                                @click="abrirPortalVerificacion('supa')"
+                                @keydown.enter.prevent="abrirPortalVerificacion('supa')"
+                                @keydown.space.prevent="abrirPortalVerificacion('supa')"
+                            >
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="min-w-0">
+                                        <h4
+                                            class="text-xs font-extrabold uppercase tracking-wider"
+                                            :class="!resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
+                                                ? 'text-amber-400'
                                                 : resultadoAuditoria.supa?.tiene_alerta
-                                                    ? `🚨 ¡ALERTA SUPA! ${resultadoAuditoria.supa.pagos_pendientes} pago(s) pendiente(s) de pensión alimenticia`
-                                                    : '✅ Pensiones Alimenticias al Día (SUPA)' }}
-                                    </h4>
-                                    <p class="mt-0.5 text-[11px] text-gray-300">
-                                        Cédula: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.supa?.cedula || 'No disponible' }}</span>
-                                        <span class="ml-2 text-gray-400">· {{ resultadoAuditoria.supa?.error || resultadoAuditoria.supa?.mensaje }}</span>
-                                    </p>
+                                                    ? 'text-red-300 font-black'
+                                                    : 'text-green-400'"
+                                        >
+                                            {{ !resultadoAuditoria.supa?.consultado
+                                                ? '⚠️ SUPA no consultado (cédula no disponible)'
+                                                : resultadoAuditoria.supa?.ok === false
+                                                    ? '⚠️ SUPA no pudo verificar la cédula'
+                                                    : resultadoAuditoria.supa?.tiene_alerta
+                                                        ? `🚨 ¡ALERTA SUPA! ${resultadoAuditoria.supa.pagos_pendientes} pago(s) pendiente(s) de pensión alimenticia`
+                                                        : '✅ Pensiones Alimenticias al Día (SUPA)' }}
+                                        </h4>
+                                        <p class="mt-0.5 text-[11px] text-gray-300">
+                                            Cédula: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.supa?.cedula || 'No disponible' }}</span>
+                                            <span class="ml-2 text-gray-400">· {{ resultadoAuditoria.supa?.error || resultadoAuditoria.supa?.mensaje }}</span>
+                                        </p>
+                                    </div>
+                                    <div class="flex shrink-0 flex-col items-end gap-1.5">
+                                        <span
+                                            class="rounded px-2.5 py-1 font-mono text-xs font-bold"
+                                            :class="!resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
+                                                ? 'bg-amber-900/70 text-amber-300'
+                                                : resultadoAuditoria.supa?.tiene_alerta
+                                                    ? 'bg-red-600 text-white'
+                                                    : 'bg-green-800 text-green-200'"
+                                        >
+                                            {{ !resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
+                                                ? 'NO VERIFICADA'
+                                                : resultadoAuditoria.supa?.tiene_alerta
+                                                    ? `${resultadoAuditoria.supa.pagos_pendientes} PENDIENTES ($${Number(resultadoAuditoria.supa?.saldo_pendiente || 0).toFixed(2)})`
+                                                    : 'SIN ALERTAS' }}
+                                        </span>
+                                        <span
+                                            class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
+                                            :class="resultadoAuditoria.supa?.consultado && resultadoAuditoria.supa?.ok !== false && resultadoAuditoria.supa?.tiene_alerta
+                                                ? 'bg-red-600 text-white shadow-xs'
+                                                : !resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
+                                                    ? 'bg-amber-600 text-white shadow-xs'
+                                                    : 'bg-white/10 text-gray-200'"
+                                        >
+                                            {{ !resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false || resultadoAuditoria.supa?.tiene_alerta
+                                                ? 'Verificar en sitio oficial ↗'
+                                                : 'Consultar fuente ↗' }}
+                                        </span>
+                                    </div>
                                 </div>
-                                <div class="flex shrink-0 flex-col items-end gap-1.5">
-                                    <span
-                                        class="rounded px-2.5 py-1 font-mono text-xs font-bold"
-                                        :class="!resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
-                                            ? 'bg-amber-900/70 text-amber-300'
-                                            : resultadoAuditoria.supa?.tiene_alerta
-                                                ? 'bg-red-600 text-white'
-                                                : 'bg-green-800 text-green-200'"
+
+                                <div
+                                    v-if="resultadoAuditoria.supa?.tiene_alerta && resultadoAuditoria.supa?.listado?.length"
+                                    class="mt-2.5 grid max-h-60 cursor-text grid-cols-1 gap-2 overflow-y-auto border-t border-red-800/50 pt-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"
+                                    @click.stop
+                                >
+                                    <div
+                                        v-for="(tarjeta, idx) in resultadoAuditoria.supa.listado.filter(t => t.pagos_pendientes > 0)"
+                                        :key="idx"
+                                        class="select-text rounded border border-red-800/60 bg-red-950/40 p-2 text-[11px] leading-snug"
                                     >
-                                        {{ !resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
-                                            ? 'NO VERIFICADA'
-                                            : resultadoAuditoria.supa?.tiene_alerta
-                                                ? `${resultadoAuditoria.supa.pagos_pendientes} PENDIENTES ($${Number(resultadoAuditoria.supa?.saldo_pendiente || 0).toFixed(2)})`
-                                                : 'SIN ALERTAS' }}
-                                    </span>
-                                    <span
-                                        class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
-                                        :class="resultadoAuditoria.supa?.consultado && resultadoAuditoria.supa?.ok !== false && resultadoAuditoria.supa?.tiene_alerta
-                                            ? 'bg-red-600 text-white shadow-xs'
-                                            : !resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false
-                                                ? 'bg-amber-600 text-white shadow-xs'
-                                                : 'bg-white/10 text-gray-200'"
-                                    >
-                                        {{ !resultadoAuditoria.supa?.consultado || resultadoAuditoria.supa?.ok === false || resultadoAuditoria.supa?.tiene_alerta
-                                            ? 'Verificar en sitio oficial ↗'
-                                            : 'Consultar fuente ↗' }}
-                                    </span>
+                                        <div class="flex flex-wrap items-center justify-between gap-1">
+                                            <span class="truncate font-mono font-bold text-red-300" :title="`${tarjeta.codigo_tarjeta} · ${tarjeta.proceso_judicial}`">
+                                                {{ tarjeta.codigo_tarjeta || tarjeta.proceso_judicial }}
+                                            </span>
+                                            <span
+                                                v-if="tarjeta.rol || tarjeta.tipo"
+                                                class="rounded bg-red-800/80 px-1.5 py-0.5 text-[9px] font-bold uppercase text-red-100"
+                                            >
+                                                {{ tarjeta.rol || tarjeta.tipo }}
+                                            </span>
+                                        </div>
+                                        <p
+                                            class="mt-1 line-clamp-2 text-red-100"
+                                            :title="tarjeta.dependencia"
+                                        >
+                                            {{ tarjeta.dependencia }}
+                                        </p>
+                                        <p class="mt-1 font-mono text-[10px] font-bold text-red-200">
+                                            {{ tarjeta.pagos_pendientes }} pend. · ${{ Number(tarjeta.saldo_pendiente || 0).toFixed(2) }}
+                                        </p>
+                                    </div>
                                 </div>
                             </div>
 
-                            <ul
-                                v-if="resultadoAuditoria.supa?.tiene_alerta && resultadoAuditoria.supa?.listado?.length"
-                                class="mt-3 max-h-44 cursor-text space-y-2 overflow-y-auto border-t border-red-800 pt-2 text-xs text-red-100"
-                                @click.stop
+                            <!-- Causas Judiciales (SATJE - Función Judicial por Cédula) -->
+                            <div
+                                v-if="resultadoAuditoria.satje"
+                                role="button"
+                                tabindex="0"
+                                title="Haz clic para abrir el portal SATJE (Función Judicial)"
+                                class="cursor-pointer rounded-lg border p-4 transition"
+                                :class="!resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
+                                    ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
+                                    : resultadoAuditoria.satje?.tiene_causas
+                                        ? 'border-red-600 bg-red-950/70 hover:ring-2 hover:ring-red-400'
+                                        : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
+                                @click="abrirPortalVerificacion('satje')"
+                                @keydown.enter.prevent="abrirPortalVerificacion('satje')"
+                                @keydown.space.prevent="abrirPortalVerificacion('satje')"
                             >
-                                <li
-                                    v-for="(tarjeta, idx) in resultadoAuditoria.supa.listado.filter(t => t.pagos_pendientes > 0)"
-                                    :key="idx"
-                                    class="select-text rounded bg-red-900/60 p-2"
-                                >
-                                    <div class="flex justify-between font-bold">
-                                        <span>Tarjeta {{ tarjeta.codigo_tarjeta }} · Juicio {{ tarjeta.proceso_judicial }}</span>
-                                        <span>{{ tarjeta.pagos_pendientes }} pendiente(s) · ${{ Number(tarjeta.saldo_pendiente || 0).toFixed(2) }}</span>
-                                    </div>
-                                    <p class="mt-0.5 text-[11px] text-red-200">{{ tarjeta.dependencia }}</p>
-                                </li>
-                            </ul>
-                        </div>
-
-                        <!-- 4. Causas Judiciales (SATJE - Función Judicial por Cédula) -->
-                        <div
-                            v-if="resultadoAuditoria.satje"
-                            role="button"
-                            tabindex="0"
-                            title="Haz clic para abrir el portal SATJE (Función Judicial)"
-                            class="mt-4 cursor-pointer rounded-lg border p-4 transition"
-                            :class="!resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
-                                ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
-                                : resultadoAuditoria.satje?.tiene_causas
-                                    ? 'border-red-600 bg-red-950/70 hover:ring-2 hover:ring-red-400'
-                                    : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
-                            @click="abrirPortalVerificacion('satje')"
-                            @keydown.enter.prevent="abrirPortalVerificacion('satje')"
-                            @keydown.space.prevent="abrirPortalVerificacion('satje')"
-                        >
-                            <div class="flex items-start justify-between gap-3">
-                                <div class="min-w-0">
-                                    <h4
-                                        class="text-xs font-extrabold uppercase tracking-wider"
-                                        :class="!resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
-                                            ? 'text-amber-400'
-                                            : resultadoAuditoria.satje?.tiene_causas
-                                                ? 'text-red-300 font-black'
-                                                : 'text-green-400'"
-                                    >
-                                        {{ !resultadoAuditoria.satje?.consultado
-                                            ? '⚠️ SATJE no consultado (cédula no disponible)'
-                                            : resultadoAuditoria.satje?.ok === false
-                                                ? '⚠️ SATJE no pudo verificar la cédula'
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="min-w-0">
+                                        <h4
+                                            class="text-xs font-extrabold uppercase tracking-wider"
+                                            :class="!resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
+                                                ? 'text-amber-400'
                                                 : resultadoAuditoria.satje?.tiene_causas
-                                                    ? `🚨 Función Judicial: ${resultadoAuditoria.satje.cantidad_demandado} Causa(s) como Demandado`
-                                                    : '✅ Sin Causas como Demandado (SATJE)' }}
-                                    </h4>
-                                    <p class="mt-0.5 text-[11px] text-gray-300">
-                                        Cédula: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.satje?.cedula || 'No disponible' }}</span>
-                                        <span class="ml-2 text-gray-400">· {{ resultadoAuditoria.satje?.error || resultadoAuditoria.satje?.mensaje }}</span>
-                                    </p>
+                                                    ? 'text-red-300 font-black'
+                                                    : 'text-green-400'"
+                                        >
+                                            {{ !resultadoAuditoria.satje?.consultado
+                                                ? '⚠️ SATJE no consultado (cédula no disponible)'
+                                                : resultadoAuditoria.satje?.ok === false
+                                                    ? '⚠️ SATJE no pudo verificar la cédula'
+                                                    : resultadoAuditoria.satje?.tiene_causas
+                                                        ? `🚨 Función Judicial: ${resultadoAuditoria.satje.cantidad_demandado} Causa(s) como Demandado`
+                                                        : '✅ Sin Causas como Demandado (SATJE)' }}
+                                        </h4>
+                                        <p class="mt-0.5 text-[11px] text-gray-300">
+                                            Cédula: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.satje?.cedula || 'No disponible' }}</span>
+                                            <span class="ml-2 text-gray-400">· {{ resultadoAuditoria.satje?.error || resultadoAuditoria.satje?.mensaje }}</span>
+                                        </p>
+                                    </div>
+                                    <div class="flex shrink-0 flex-col items-end gap-1.5">
+                                        <span
+                                            class="rounded px-2.5 py-1 font-mono text-xs font-bold"
+                                            :class="!resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
+                                                ? 'bg-amber-900/70 text-amber-300'
+                                                : resultadoAuditoria.satje?.tiene_causas
+                                                    ? 'bg-red-600 text-white'
+                                                    : 'bg-green-800 text-green-200'"
+                                        >
+                                            {{ !resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
+                                                ? 'NO VERIFICADA'
+                                                : resultadoAuditoria.satje?.tiene_causas
+                                                    ? `${resultadoAuditoria.satje.cantidad_demandado} DEMANDADO`
+                                                    : 'LIMPIO' }}
+                                        </span>
+                                        <span
+                                            class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
+                                            :class="resultadoAuditoria.satje?.consultado && resultadoAuditoria.satje?.ok !== false && resultadoAuditoria.satje?.tiene_causas
+                                                ? 'bg-red-600 text-white shadow-xs'
+                                                : !resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
+                                                    ? 'bg-amber-600 text-white shadow-xs'
+                                                    : 'bg-white/10 text-gray-200'"
+                                        >
+                                            {{ !resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false || resultadoAuditoria.satje?.tiene_causas
+                                                ? 'Verificar en sitio oficial ↗'
+                                                : 'Consultar fuente ↗' }}
+                                        </span>
+                                    </div>
                                 </div>
-                                <div class="flex shrink-0 flex-col items-end gap-1.5">
-                                    <span
-                                        class="rounded px-2.5 py-1 font-mono text-xs font-bold"
-                                        :class="!resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
-                                            ? 'bg-amber-900/70 text-amber-300'
-                                            : resultadoAuditoria.satje?.tiene_causas
-                                                ? 'bg-red-600 text-white'
-                                                : 'bg-green-800 text-green-200'"
+
+                                <div
+                                    v-if="resultadoAuditoria.satje?.ok && resultadoAuditoria.satje?.listado?.length"
+                                    class="mt-2.5 grid max-h-60 cursor-text grid-cols-1 gap-2 overflow-y-auto border-t border-red-800/50 pt-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"
+                                    @click.stop
+                                >
+                                    <div
+                                        v-for="(causa, idx) in resultadoAuditoria.satje.listado"
+                                        :key="idx"
+                                        class="select-text rounded border p-2 text-[11px] leading-snug"
+                                        :class="causa.rol === 'DEMANDADO' || causa.rol === 'PROCESADO'
+                                            ? 'border-red-800/60 bg-red-950/40'
+                                            : 'border-gray-700/80 bg-gray-900/60'"
                                     >
-                                        {{ !resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
-                                            ? 'NO VERIFICADA'
-                                            : resultadoAuditoria.satje?.tiene_causas
-                                                ? `${resultadoAuditoria.satje.cantidad_demandado} DEMANDADO`
-                                                : 'LIMPIO' }}
-                                    </span>
-                                    <span
-                                        class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
-                                        :class="resultadoAuditoria.satje?.consultado && resultadoAuditoria.satje?.ok !== false && resultadoAuditoria.satje?.tiene_causas
-                                            ? 'bg-red-600 text-white shadow-xs'
-                                            : !resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false
-                                                ? 'bg-amber-600 text-white shadow-xs'
-                                                : 'bg-white/10 text-gray-200'"
-                                    >
-                                        {{ !resultadoAuditoria.satje?.consultado || resultadoAuditoria.satje?.ok === false || resultadoAuditoria.satje?.tiene_causas
-                                            ? 'Verificar en sitio oficial ↗'
-                                            : 'Consultar fuente ↗' }}
-                                    </span>
+                                        <div class="flex flex-wrap items-center justify-between gap-1">
+                                            <span class="truncate font-mono font-bold" :class="causa.rol === 'DEMANDADO' || causa.rol === 'PROCESADO' ? 'text-red-300' : 'text-gray-200'">
+                                                {{ causa.id_juicio }}
+                                            </span>
+                                            <span class="text-[10px] text-gray-400">
+                                                {{ causa.fecha_ingreso ? causa.fecha_ingreso.slice(0, 10) : '' }}
+                                            </span>
+                                        </div>
+                                        <span
+                                            v-if="causa.rol"
+                                            class="mt-1 inline-block rounded px-1.5 py-0.5 text-[9px] font-bold uppercase"
+                                            :class="causa.rol === 'DEMANDADO' || causa.rol === 'PROCESADO'
+                                                ? 'bg-red-800/80 text-red-100'
+                                                : 'bg-gray-700 text-gray-200'"
+                                        >
+                                            {{ causa.rol }}
+                                        </span>
+                                        <p
+                                            class="mt-1 line-clamp-2 font-semibold text-white"
+                                            :title="causa.delito_accion || causa.materia"
+                                        >
+                                            {{ causa.delito_accion || causa.materia }}
+                                        </p>
+                                        <p
+                                            v-if="causa.dependencia || causa.juzgado"
+                                            class="mt-1 truncate text-[10px] text-gray-400"
+                                            :title="causa.dependencia || causa.juzgado"
+                                        >
+                                            {{ causa.dependencia || causa.juzgado }}
+                                        </p>
+                                    </div>
                                 </div>
                             </div>
-
-                            <ul
-                                v-if="resultadoAuditoria.satje?.ok && resultadoAuditoria.satje?.listado?.length"
-                                class="mt-3 max-h-44 cursor-text space-y-2 overflow-y-auto border-t border-gray-700 pt-2 text-xs text-gray-100"
-                                @click.stop
-                            >
-                                <li
-                                    v-for="(causa, idx) in resultadoAuditoria.satje.listado"
-                                    :key="idx"
-                                    class="select-text rounded p-2"
-                                    :class="causa.rol === 'DEMANDADO' ? 'bg-red-900/60' : 'bg-gray-900/70'"
-                                >
-                                    <div class="flex justify-between font-bold">
-                                        <span>Juicio {{ causa.id_juicio }} ({{ causa.rol }})</span>
-                                        <span>{{ causa.fecha_ingreso ? causa.fecha_ingreso.slice(0, 10) : '' }}</span>
-                                    </div>
-                                    <p class="mt-0.5 text-[11px] font-semibold text-white">{{ causa.delito_accion }}</p>
-                                </li>
-                            </ul>
                         </div>
 
-                        <!-- 5. Fiscalía por PLACA -->
+                        <!-- 4B. Deudas Firmes del SRI por Cédula / RUC -->
                         <div
-                            v-if="resultadoAuditoria.fiscalia"
+                            v-if="resultadoAuditoria.sri_deudas"
                             role="button"
                             tabindex="0"
-                            title="Haz clic para abrir el portal de Fiscalía y verificar por placa"
+                            title="Haz clic para abrir el portal oficial del SRI"
                             class="mt-4 cursor-pointer rounded-lg border p-4 transition"
-                            :class="resultadoAuditoria.fiscalia?.ok === false
+                            :class="!resultadoAuditoria.sri_deudas?.consultado || resultadoAuditoria.sri_deudas?.ok === false
                                 ? 'border-amber-500 bg-amber-950/40 hover:border-amber-300 hover:ring-1 hover:ring-amber-400'
-                                : resultadoAuditoria.fiscalia?.tiene_denuncias
+                                : resultadoAuditoria.sri_deudas?.tiene_deudas
                                     ? 'border-red-600 bg-red-950/70 hover:ring-2 hover:ring-red-400'
                                     : 'border-green-600 bg-green-950/30 hover:ring-1 hover:ring-green-400'"
-                            @click="abrirPortalVerificacion('fiscalia')"
-                            @keydown.enter.prevent="abrirPortalVerificacion('fiscalia')"
-                            @keydown.space.prevent="abrirPortalVerificacion('fiscalia')"
+                            @click="abrirPortalVerificacion('sri')"
+                            @keydown.enter.prevent="abrirPortalVerificacion('sri')"
+                            @keydown.space.prevent="abrirPortalVerificacion('sri')"
                         >
-                            <div class="flex items-start justify-between gap-3">
-                                <div class="min-w-0">
+                            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                                <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                                     <h4
                                         class="text-xs font-extrabold uppercase tracking-wider"
-                                        :class="resultadoAuditoria.fiscalia?.ok === false
+                                        :class="!resultadoAuditoria.sri_deudas?.consultado || resultadoAuditoria.sri_deudas?.ok === false
                                             ? 'text-amber-400'
-                                            : resultadoAuditoria.fiscalia?.tiene_denuncias
+                                            : resultadoAuditoria.sri_deudas?.tiene_deudas
                                                 ? 'text-red-300 font-black'
                                                 : 'text-green-400'"
                                     >
-                                        {{ resultadoAuditoria.fiscalia?.ok === false
-                                            ? '⚠️ Fiscalía por Placa no disponible'
-                                            : resultadoAuditoria.fiscalia?.tiene_denuncias
-                                                ? `🚨 ${resultadoAuditoria.fiscalia.cantidad} Denuncia(s) en Fiscalía por Placa`
-                                                : '✅ Sin Denuncias en Fiscalía (Placa)' }}
+                                        {{ !resultadoAuditoria.sri_deudas?.consultado
+                                            ? '⚠️ Deudas Firmes SRI no consultadas'
+                                            : resultadoAuditoria.sri_deudas?.ok === false
+                                                ? '⚠️ SRI no verificó deudas firmes'
+                                                : resultadoAuditoria.sri_deudas?.tiene_deudas
+                                                    ? `🚨 Deudas Firmes SRI (${resultadoAuditoria.sri_deudas.cantidad})`
+                                                    : '✅ Sin Deudas Firmes SRI' }}
                                     </h4>
-                                </div>
-                                <div class="flex shrink-0 flex-col items-end gap-1.5">
+                                    <span class="text-[11px] text-gray-300">
+                                        ID: <span class="font-mono font-bold text-white">{{ resultadoAuditoria.sri_deudas?.ruc || resultadoAuditoria.sri_deudas?.identificacion || 'N/D' }}</span>
+                                    </span>
+                                    <span v-if="resultadoAuditoria.sri_deudas?.fecha_corte" class="text-[11px] text-gray-400">
+                                        Corte: <strong class="font-mono text-gray-200">{{ resultadoAuditoria.sri_deudas.fecha_corte }}</strong>
+                                    </span>
                                     <span
-                                        class="rounded px-2.5 py-1 font-mono text-xs font-bold"
-                                        :class="resultadoAuditoria.fiscalia?.ok === false
-                                            ? 'bg-amber-900/70 text-amber-300'
-                                            : resultadoAuditoria.fiscalia?.tiene_denuncias
-                                                ? 'bg-red-600 text-white'
-                                                : 'bg-green-800 text-green-200'"
+                                        v-if="Number(resultadoAuditoria.sri_deudas?.suspendidas || 0) > 0"
+                                        class="text-[11px] font-semibold text-amber-300"
                                     >
-                                        {{ resultadoAuditoria.fiscalia?.ok === false
-                                            ? 'NO VERIFICADA'
-                                            : `${resultadoAuditoria.fiscalia?.cantidad || 0} registro(s)` }}
+                                        Suspendidas: ${{ Number(resultadoAuditoria.sri_deudas.suspendidas).toFixed(2) }}
+                                    </span>
+                                    <span v-if="resultadoAuditoria.sri_deudas?.error" class="break-words text-[11px] text-amber-200">
+                                        {{ resultadoAuditoria.sri_deudas.error }}
+                                    </span>
+                                </div>
+                                <div class="flex shrink-0 items-center gap-2">
+                                    <span
+                                        v-if="!resultadoAuditoria.sri_deudas?.consultado || resultadoAuditoria.sri_deudas?.ok === false"
+                                        class="rounded bg-amber-900/70 px-2.5 py-1 font-mono text-xs font-bold text-amber-300"
+                                    >
+                                        NO VERIFICADA
+                                    </span>
+                                    <span
+                                        v-else
+                                        class="font-mono text-base font-extrabold"
+                                        :class="resultadoAuditoria.sri_deudas?.tiene_deudas ? 'text-red-400' : 'text-green-400'"
+                                    >
+                                        ${{ Number(resultadoAuditoria.sri_deudas?.deuda_firme || 0).toFixed(2) }}
                                     </span>
                                     <span
                                         class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold"
-                                        :class="resultadoAuditoria.fiscalia?.ok !== false && resultadoAuditoria.fiscalia?.tiene_denuncias
+                                        :class="resultadoAuditoria.sri_deudas?.consultado && resultadoAuditoria.sri_deudas?.ok !== false && resultadoAuditoria.sri_deudas?.tiene_deudas
                                             ? 'bg-red-600 text-white shadow-xs'
-                                            : resultadoAuditoria.fiscalia?.ok === false
+                                            : !resultadoAuditoria.sri_deudas?.consultado || resultadoAuditoria.sri_deudas?.ok === false
                                                 ? 'bg-amber-600 text-white shadow-xs'
                                                 : 'bg-white/10 text-gray-200'"
                                     >
-                                        {{ resultadoAuditoria.fiscalia?.ok === false || resultadoAuditoria.fiscalia?.tiene_denuncias
-                                            ? 'Verificar en sitio oficial ↗'
-                                            : 'Consultar fuente ↗' }}
+                                        {{ !resultadoAuditoria.sri_deudas?.consultado || resultadoAuditoria.sri_deudas?.ok === false || resultadoAuditoria.sri_deudas?.tiene_deudas
+                                            ? 'Verificar ↗'
+                                            : 'Fuente ↗' }}
                                     </span>
                                 </div>
                             </div>
-                            <ul
-                                v-if="resultadoAuditoria.fiscalia?.tiene_denuncias && resultadoAuditoria.fiscalia?.listado?.length"
-                                class="mt-3 max-h-40 cursor-text space-y-2 overflow-y-auto border-t border-red-800 pt-2 text-xs text-red-100"
+
+                            <div
+                                v-if="resultadoAuditoria.sri_deudas?.tiene_deudas && resultadoAuditoria.sri_deudas?.listado?.length"
+                                class="mt-2.5 grid max-h-60 cursor-text grid-cols-1 gap-2 overflow-y-auto border-t border-red-800/50 pt-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"
                                 @click.stop
                             >
-                                <li v-for="(denuncia, idx) in resultadoAuditoria.fiscalia.listado" :key="idx" class="select-text rounded bg-red-900/60 p-2">
-                                    <div class="flex justify-between font-bold">
-                                        <span>Expediente / NDD: {{ denuncia.noticia_delito }}</span>
-                                        <span>{{ denuncia.fecha }}</span>
+                                <div
+                                    v-for="(item, idx) in resultadoAuditoria.sri_deudas.listado"
+                                    :key="idx"
+                                    class="select-text rounded border border-red-800/60 bg-red-950/40 p-2 text-[11px] leading-snug"
+                                >
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="truncate font-bold text-white" :title="item.impuesto">
+                                            {{ item.impuesto }}
+                                        </span>
+                                        <span v-if="item.anio_fiscal" class="shrink-0 font-mono text-[10px] font-bold text-red-200">
+                                            {{ item.anio_fiscal }}
+                                        </span>
                                     </div>
-                                    <p class="mt-1 text-[11px] text-red-200">Ubicación: {{ denuncia.localidad }}</p>
-                                    <p class="mt-0.5 text-[11px] text-white">Delito / Asunto: {{ denuncia.descripcion }}</p>
-                                </li>
-                            </ul>
+                                    <div class="mt-1 flex items-center justify-between gap-2">
+                                        <span class="font-mono font-bold text-red-200">
+                                            ${{ Number(item.saldo_deuda || 0).toFixed(2) }}
+                                        </span>
+                                        <span v-if="item.fecha_emision" class="text-[10px] text-gray-400">
+                                            {{ item.fecha_emision }}
+                                        </span>
+                                    </div>
+                                    <p class="mt-1 truncate font-mono text-[10px] text-gray-300">
+                                        Imp: ${{ Number(item.saldo_impuesto || 0).toFixed(2) }} · Int: ${{ Number(item.saldo_interes || 0).toFixed(2) }} · Mul: ${{ Number(item.saldo_multa || 0).toFixed(2) }}
+                                    </p>
+                                </div>
+                            </div>
                         </div>
+
                         </div>
 
                         <form
@@ -1567,14 +1854,13 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 </div>
                                 <div>
                                     <label for="lugar-revision" class="block text-sm font-medium text-gray-200">
-                                        Lugar de revisión
+                                        Lugar de revisión (opcional)
                                     </label>
                                     <input
                                         id="lugar-revision"
                                         v-model="form.lugar_revision"
                                         type="text"
                                         maxlength="150"
-                                        required
                                         class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm"
                                     />
                                     <p v-if="form.errors.lugar_revision" class="mt-1 text-xs text-red-300">
@@ -1605,7 +1891,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     <label for="combustible-auditoria" class="block text-sm font-medium text-gray-200">Combustible</label>
                                     <select id="combustible-auditoria" v-model="form.id_tipo_combustible" required class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm">
                                         <option value="" disabled>Seleccione...</option>
-                                        <option v-for="item in combustibles" :key="item.id_tipo_combustible" :value="item.id_tipo_combustible">{{ item.nombre }}</option>
+                                        <option v-for="item in listaCombustibles" :key="item.id_tipo_combustible" :value="item.id_tipo_combustible">{{ item.nombre }}</option>
                                     </select>
                                     <p v-if="form.errors.id_tipo_combustible" class="mt-1 text-xs text-red-300">{{ form.errors.id_tipo_combustible }}</p>
                                 </div>
@@ -1613,7 +1899,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     <label for="transmision-auditoria" class="block text-sm font-medium text-gray-200">Transmisión</label>
                                     <select id="transmision-auditoria" v-model="form.id_transmision" required class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm">
                                         <option value="" disabled>Seleccione...</option>
-                                        <option v-for="item in transmisiones" :key="item.id_transmision" :value="item.id_transmision">{{ item.nombre }}</option>
+                                        <option v-for="item in listaTransmisiones" :key="item.id_transmision" :value="item.id_transmision">{{ item.nombre }}</option>
                                     </select>
                                     <p v-if="form.errors.id_transmision" class="mt-1 text-xs text-red-300">{{ form.errors.id_transmision }}</p>
                                 </div>
@@ -1663,18 +1949,21 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                         <p v-else-if="form.errors.descuento_multas" class="mt-1 text-xs text-red-300">{{ form.errors.descuento_multas }}</p>
                                     </div>
                                 </div>
-                                <div v-if="categoriaSeleccionada === 'particular'">
-                                    <label for="forma-pago-auditoria" class="block text-sm font-medium text-gray-200">Forma de Pago *</label>
+                                <div v-if="categoriaSeleccionada === 'particular' || categoriaSeleccionada === 'empresa'">
+                                    <label for="forma-pago-auditoria" class="block text-sm font-medium text-gray-200">
+                                        {{ categoriaSeleccionada === 'empresa' ? 'Método de pago *' : 'Forma de Pago *' }}
+                                    </label>
                                     <select
                                         id="forma-pago-auditoria"
                                         v-model="form.forma_pago"
                                         required
                                         class="mt-1 block w-full rounded-md border-gray-600 bg-gray-800 text-white shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
                                     >
-                                        <option value="" disabled>Seleccione forma de pago...</option>
+                                        <option value="" disabled>Seleccione método de pago...</option>
                                         <option value="contado">De contado</option>
-                                        <option value="credito">Crédito</option>
-                                        <option value="cuotas_contado">Cuotas de contado</option>
+                                        <option v-if="categoriaSeleccionada === 'empresa'" value="cuotas">Por cuotas</option>
+                                        <option value="credito">{{ categoriaSeleccionada === 'empresa' ? 'A crédito' : 'Crédito' }}</option>
+                                        <option v-if="categoriaSeleccionada === 'particular'" value="cuotas_contado">Cuotas de contado</option>
                                     </select>
                                     <p v-if="form.errors.forma_pago" class="mt-1 text-xs text-red-300">{{ form.errors.forma_pago }}</p>
                                 </div>
@@ -2349,7 +2638,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 <label class="block text-sm font-medium text-gray-700">Combustible</label>
                                 <select v-model="form.id_tipo_combustible" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required>
                                     <option value="" disabled>Seleccione...</option>
-                                    <option v-for="item in combustibles" :key="item.id_tipo_combustible" :value="item.id_tipo_combustible">
+                                    <option v-for="item in listaCombustibles" :key="item.id_tipo_combustible" :value="item.id_tipo_combustible">
                                         {{ item.nombre }}
                                     </option>
                                 </select>
@@ -2359,7 +2648,7 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 <label class="block text-sm font-medium text-gray-700">Transmisión</label>
                                 <select v-model="form.id_transmision" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm" required>
                                     <option value="" disabled>Seleccione...</option>
-                                    <option v-for="item in transmisiones" :key="item.id_transmision" :value="item.id_transmision">
+                                    <option v-for="item in listaTransmisiones" :key="item.id_transmision" :value="item.id_transmision">
                                         {{ item.nombre }}
                                     </option>
                                 </select>
@@ -2406,18 +2695,21 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     <p v-else-if="form.errors.descuento_multas" class="mt-1 text-xs text-red-600">{{ form.errors.descuento_multas }}</p>
                                 </div>
                             </div>
-                            <div v-if="categoriaSeleccionada === 'particular'">
-                                <label for="forma-pago-manual" class="block text-sm font-medium text-gray-700">Forma de Pago *</label>
+                            <div v-if="categoriaSeleccionada === 'particular' || categoriaSeleccionada === 'empresa'">
+                                <label for="forma-pago-manual" class="block text-sm font-medium text-gray-700">
+                                    {{ categoriaSeleccionada === 'empresa' ? 'Método de pago *' : 'Forma de Pago *' }}
+                                </label>
                                 <select
                                     id="forma-pago-manual"
                                     v-model="form.forma_pago"
                                     required
                                     class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
                                 >
-                                    <option value="" disabled>Seleccione forma de pago...</option>
+                                    <option value="" disabled>Seleccione método de pago...</option>
                                     <option value="contado">De contado</option>
-                                    <option value="credito">Crédito</option>
-                                    <option value="cuotas_contado">Cuotas de contado</option>
+                                    <option v-if="categoriaSeleccionada === 'empresa'" value="cuotas">Por cuotas</option>
+                                    <option value="credito">{{ categoriaSeleccionada === 'empresa' ? 'A crédito' : 'Crédito' }}</option>
+                                    <option v-if="categoriaSeleccionada === 'particular'" value="cuotas_contado">Cuotas de contado</option>
                                 </select>
                                 <p v-if="form.errors.forma_pago" class="mt-1 text-xs text-red-600">{{ form.errors.forma_pago }}</p>
                             </div>

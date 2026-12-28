@@ -31,15 +31,42 @@ class EstadisticasController extends Controller
 
         abort_unless(
             $usuario !== null && (
-                $usuario->hasAnyRole(['Administrador', 'Administracion', 'Contabilidad', 'Jefe de Patio'])
+                $usuario->hasAnyRole([
+                    'Administrador',
+                    'Administracion',
+                    'Administración',
+                    'Administrativo',
+                    'Contabilidad',
+                    'Jefe de Patio',
+                    'Vendedor',
+                ])
                 || $usuario->can('ver reportes financieros')
             ),
             403,
             'No tienes permiso para acceder al módulo de Estadísticas.',
         );
 
-        $puedeVerFinanzas = $usuario->hasAnyRole(['Administrador', 'Administracion', 'Contabilidad'])
-            || $usuario->can('ver reportes financieros');
+        $esSoloVendedor = $usuario->hasRole('Vendedor')
+            && ! $usuario->hasAnyRole([
+                'Administrador',
+                'Administracion',
+                'Administración',
+                'Administrativo',
+                'Contabilidad',
+                'Jefe de Patio',
+            ])
+            && ! $usuario->can('ver reportes financieros');
+
+        $puedeVerFinanzas = ! $esSoloVendedor && (
+            $usuario->hasAnyRole([
+                'Administrador',
+                'Administracion',
+                'Administración',
+                'Administrativo',
+                'Contabilidad',
+            ])
+            || $usuario->can('ver reportes financieros')
+        );
 
         $validated = $request->validate([
             'fecha_inicio' => ['nullable', 'date_format:Y-m-d'],
@@ -51,7 +78,9 @@ class EstadisticasController extends Controller
 
         $fechaInicio = $validated['fecha_inicio'] ?? null;
         $fechaFin = $validated['fecha_fin'] ?? null;
-        $userId = isset($validated['user_id']) ? (int) $validated['user_id'] : null;
+        $userId = $esSoloVendedor
+            ? $usuario->id
+            : (isset($validated['user_id']) ? (int) $validated['user_id'] : null);
         $idFuenteFiltro = $validated['id_fuente_venta'] ?? null;
         $estadoFiltro = $validated['estado'] ?? 'cerradas';
 
@@ -281,11 +310,13 @@ class EstadisticasController extends Controller
             ? round(($gananciaNetaTotal / $facturacionTotal) * 100, 2)
             : 0.0;
 
-        $vendedoresCatalogo = User::query()
-            ->orderBy('name')
-            ->get(['id', 'name'])
-            ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name])
-            ->all();
+        $vendedoresCatalogo = $esSoloVendedor
+            ? [['id' => $usuario->id, 'name' => $usuario->name]]
+            : User::query()
+                ->orderBy('name')
+                ->get(['id', 'name'])
+                ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name])
+                ->all();
 
         $fuentesCatalogo = FuenteVenta::query()
             ->orderBy('nombre')
