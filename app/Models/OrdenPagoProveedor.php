@@ -14,6 +14,21 @@ class OrdenPagoProveedor extends Model
 
     public const ESTADO_ANULADO = 'anulado';
 
+    public const CATEGORIA_PROVEEDOR = 'proveedor';
+
+    public const CATEGORIA_NOTARIA = 'notaria';
+
+    public const CATEGORIA_IMPUESTOS_SRI = 'impuestos_sri';
+
+    /**
+     * @var list<string>
+     */
+    public const CATEGORIAS = [
+        self::CATEGORIA_PROVEEDOR,
+        self::CATEGORIA_NOTARIA,
+        self::CATEGORIA_IMPUESTOS_SRI,
+    ];
+
     /**
      * @var list<string>
      */
@@ -29,11 +44,16 @@ class OrdenPagoProveedor extends Model
         'numero_orden',
         'vehiculo_id',
         'expediente_id',
+        'asiento_contable_id',
         'proveedor_id',
         'notaria_id',
         'proveedor_origen_id',
         'tipo_contrato',
         'concepto',
+        'subtotal',
+        'iva',
+        'retencion',
+        'categoria_pago',
         'monto',
         'estado',
         'fecha_emision',
@@ -50,6 +70,9 @@ class OrdenPagoProveedor extends Model
     protected function casts(): array
     {
         return [
+            'subtotal' => 'decimal:2',
+            'iva' => 'decimal:2',
+            'retencion' => 'decimal:2',
             'monto' => 'decimal:2',
             'fecha_emision' => 'datetime',
             'fecha_pago' => 'datetime',
@@ -101,6 +124,11 @@ class OrdenPagoProveedor extends Model
     public function expediente(): BelongsTo
     {
         return $this->belongsTo(ValidacionDocumento::class, 'expediente_id');
+    }
+
+    public function asientoContable(): BelongsTo
+    {
+        return $this->belongsTo(AsientoContable::class, 'asiento_contable_id');
     }
 
     public function creadoPor(): BelongsTo

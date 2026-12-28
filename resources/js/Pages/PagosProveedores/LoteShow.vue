@@ -278,12 +278,12 @@ const claseBadgeEstado = (estado) => {
                     </p>
                 </div>
 
-                <!-- Tarjetas KPI -->
+                <!-- Tarjetas KPI + Desglose Fiscal del Lote (asientos_contables) -->
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
                         <p class="text-[11px] font-bold uppercase tracking-wide text-gray-500">Total Lote</p>
                         <p class="mt-1 font-mono text-2xl font-extrabold text-gray-900">
-                            {{ formatoMoneda(lote.monto_total) }}
+                            {{ formatoMoneda(lote.total_lote ?? lote.monto_total) }}
                         </p>
                         <p class="mt-0.5 text-[11px] text-gray-500">{{ vehiculos.length }} vehículo(s) en este lote</p>
                     </div>
@@ -301,11 +301,39 @@ const claseBadgeEstado = (estado) => {
                     </div>
                 </div>
 
+                <!-- Franja de Desglose Fiscal del Lote (Subtotal + IVA - Retención = Total a pagar) -->
+                <div class="grid grid-cols-2 gap-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs sm:grid-cols-4">
+                    <div>
+                        <span class="block text-[10px] font-bold uppercase tracking-wide text-gray-600">Subtotal Lote</span>
+                        <span class="font-mono text-base font-extrabold text-gray-900">
+                            {{ formatoMoneda(lote.total_subtotal_lote ?? lote.monto_total) }}
+                        </span>
+                    </div>
+                    <div>
+                        <span class="block text-[10px] font-bold uppercase tracking-wide text-indigo-800">+ IVA Facturas</span>
+                        <span class="font-mono text-base font-extrabold text-indigo-900">
+                            {{ formatoMoneda(lote.total_iva_lote ?? 0) }}
+                        </span>
+                    </div>
+                    <div>
+                        <span class="block text-[10px] font-bold uppercase tracking-wide text-amber-800">- Retenciones</span>
+                        <span class="font-mono text-base font-extrabold text-amber-900">
+                            {{ formatoMoneda(lote.total_retencion_lote ?? 0) }}
+                        </span>
+                    </div>
+                    <div>
+                        <span class="block text-[10px] font-bold uppercase tracking-wide text-emerald-800">= Total a Pagar</span>
+                        <span class="font-mono text-base font-black text-emerald-900">
+                            {{ formatoMoneda(lote.total_lote ?? lote.monto_total) }}
+                        </span>
+                    </div>
+                </div>
+
                 <!-- Desglose de Vehículos del Lote -->
                 <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
                     <div class="border-b border-gray-200 bg-gray-50 px-4 py-3">
                         <h3 class="text-sm font-extrabold text-gray-900">
-                            Vehículos del Lote y Costo de Adquisición Individual
+                            Vehículos del Lote y Desglose Fiscal de Facturas
                         </h3>
                     </div>
                     <div class="overflow-x-auto">
@@ -313,9 +341,13 @@ const claseBadgeEstado = (estado) => {
                             <thead class="bg-gray-900 text-[11px] font-bold uppercase tracking-wide text-yellow-400">
                                 <tr>
                                     <th class="px-3 py-2.5 text-left">Placa</th>
-                                    <th class="px-3 py-2.5 text-left">Vehículo</th>
+                                    <th class="px-3 py-2.5 text-left">Vehículo / Factura</th>
                                     <th class="px-3 py-2.5 text-left">Estado operativo</th>
-                                    <th class="px-3 py-2.5 text-right">Costo adquisición</th>
+                                    <th class="px-3 py-2.5 text-right">Costo adq.</th>
+                                    <th class="px-3 py-2.5 text-right">Subtotal</th>
+                                    <th class="px-3 py-2.5 text-right">IVA</th>
+                                    <th class="px-3 py-2.5 text-right">Retención</th>
+                                    <th class="px-3 py-2.5 text-right">Total</th>
                                     <th class="px-3 py-2.5 text-right">Pagado</th>
                                     <th class="px-3 py-2.5 text-right">Saldo</th>
                                     <th class="px-3 py-2.5 text-center">Estado pago</th>
@@ -340,10 +372,28 @@ const claseBadgeEstado = (estado) => {
                                                 {{ v.categoria_ingreso === 'nuevos' ? 'Nuevo' : 'Empresa' }}
                                             </span>
                                         </div>
+                                        <p v-if="v.numero_factura" class="mt-0.5 font-mono text-[10px] font-normal text-indigo-700">
+                                            Fac. {{ v.numero_factura }}
+                                        </p>
+                                        <p v-else-if="!v.tiene_factura_asiento" class="mt-0.5 text-[10px] font-normal italic text-gray-400">
+                                            Sin factura escaneada (respaldo costo adq.)
+                                        </p>
                                     </td>
                                     <td class="px-3 py-2.5 text-gray-600">{{ v.estado_vehiculo }}</td>
-                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-bold text-gray-900">
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-gray-600">
                                         {{ formatoMoneda(v.costo_adquisicion) }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-gray-800">
+                                        {{ formatoMoneda(v.subtotal ?? v.costo_adquisicion) }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-indigo-800">
+                                        {{ formatoMoneda(v.iva ?? 0) }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-amber-800">
+                                        {{ formatoMoneda(v.retencion ?? 0) }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold text-gray-900">
+                                        {{ formatoMoneda(v.total_neto ?? v.total_factura ?? v.costo_adquisicion) }}
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-emerald-700">
                                         {{ formatoMoneda(v.monto_pagado) }}
@@ -364,7 +414,11 @@ const claseBadgeEstado = (estado) => {
                             <tfoot class="bg-gray-50 font-extrabold">
                                 <tr>
                                     <td colspan="3" class="px-3 py-2.5 text-right text-gray-700">TOTAL DEL LOTE:</td>
-                                    <td class="px-3 py-2.5 text-right font-mono text-gray-900">{{ formatoMoneda(lote.monto_total) }}</td>
+                                    <td class="px-3 py-2.5 text-right font-mono text-gray-700">{{ formatoMoneda(lote.monto_total) }}</td>
+                                    <td class="px-3 py-2.5 text-right font-mono text-gray-900">{{ formatoMoneda(lote.total_subtotal_lote ?? lote.monto_total) }}</td>
+                                    <td class="px-3 py-2.5 text-right font-mono text-indigo-900">{{ formatoMoneda(lote.total_iva_lote ?? 0) }}</td>
+                                    <td class="px-3 py-2.5 text-right font-mono text-amber-900">{{ formatoMoneda(lote.total_retencion_lote ?? 0) }}</td>
+                                    <td class="px-3 py-2.5 text-right font-mono text-gray-950">{{ formatoMoneda(lote.total_lote ?? lote.monto_total) }}</td>
                                     <td class="px-3 py-2.5 text-right font-mono text-emerald-800">{{ formatoMoneda(lote.monto_pagado) }}</td>
                                     <td class="px-3 py-2.5 text-right font-mono text-red-700">{{ formatoMoneda(lote.saldo_pendiente) }}</td>
                                     <td />

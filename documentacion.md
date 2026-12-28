@@ -3115,3 +3115,24 @@ egistrarFormaPago acepta, para `credito`, las modalidades `abierto` (cuotas manu
   - `app/Http/Controllers/ValidacionDocumentosController.php`
   - `resources/js/Pages/ValidacionDocumentos/Show.vue`
 - **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-27 — Desglose Fiscal en Órdenes de Pago a Proveedores y Acumulado Mensual SRI
+
+- **Resumen funcional:**
+  - Al subir una factura en **Validación de Documentos** (`ValidacionDocumentosController::subirFacturaEmpresa`), además de persistir el registro en `asientos_contables`, se genera o actualiza de forma idempotente dentro de `DB::transaction`:
+    1. La orden de pago en `ordenes_pago_proveedores` (`categoria_pago = 'proveedor'`) vinculada a `asiento_contable_id` con el desglose real (`subtotal`, `iva`, `retencion`, `monto` neto a pagar).
+    2. Cuando `iva > 0` o `retencion > 0`, una línea independiente (`categoria_pago = 'impuestos_sri'`, beneficiario **`SRI / Impuestos Mensuales`**) para agrupar y liquidar IVA y retenciones a fin de mes como un proveedor aparte.
+  - Si la factura se cargó en modo respaldo manual (cuando falla la IA), utiliza `costo_adquisicion` / totales del asiento sin bloquear la operación.
+  - En **Pago a Proveedores** (`PagoProveedorController::index` y `PagosProveedores/Index.vue`), se muestran 4 tarjetas de resumen (**Subtotal**, **IVA acumulado**, **Retenciones** y **Total a pagar**), columnas desglosadas en la tabla y la pestaña dedicada **`🏛️ Impuestos / SRI (Fin de mes)`**.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_27_210000_add_desglose_fiscal_to_ordenes_pago_proveedores_table.php`: agrega `asiento_contable_id` (FK nullable → `asientos_contables.id`), `subtotal`, `iva`, `retencion` y `categoria_pago` (`proveedor`, `notaria`, `impuestos_sri`) en `ordenes_pago_proveedores`.
+  - Migración `database/migrations/2026_12_27_212000_make_proveedor_id_nullable_on_ordenes_pago_proveedores_table.php`: cambia `ordenes_pago_proveedores.proveedor_id` a `nullable()` (con FK `nullOnDelete`) para permitir órdenes de `impuestos_sri` sin proveedor comercial.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_27_210000_add_desglose_fiscal_to_ordenes_pago_proveedores_table.php` (nuevo)
+  - `database/migrations/2026_12_27_212000_make_proveedor_id_nullable_on_ordenes_pago_proveedores_table.php` (nuevo)
+  - `app/Models/OrdenPagoProveedor.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php` (sin duplicar orden de vehículo en `ordenes_pago_proveedores`; conserva `asientos_contables`, `impuestos_sri` y orden de notaría al aprobar)
+  - `app/Http/Controllers/PagoProveedorController.php` (`showLote()` conectado a `asientos_contables` para desglose fiscal por vehículo y total del lote)
+  - `resources/js/Pages/PagosProveedores/Index.vue`, `resources/js/Pages/PagosProveedores/LoteShow.vue`
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build` (ya ejecutados).

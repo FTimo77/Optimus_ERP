@@ -45,6 +45,16 @@ const puedeSubirFactura = computed(() =>
     ['pendiente_comprobante', 'aprobada'].includes(props.validacion.estado_revision),
 );
 
+const tieneFacturaSubida = computed(() =>
+    Boolean(props.validacion.tiene_factura || props.validacion.factura_url),
+);
+
+const urlPagoProveedores = computed(() =>
+    props.validacion.lote_proveedor?.id
+        ? route('pagos-proveedores.lotes.show', props.validacion.lote_proveedor.id)
+        : route('pagos-proveedores.index', { tab: 'lotes' }),
+);
+
 const subirFactura = () => {
     if (!form.archivo_factura) return;
     form.post(route('validacion-documentos.factura.store', props.validacion.id), {
@@ -89,12 +99,27 @@ const formatoMoneda = (valor) =>
                         </span>
                     </div>
                 </div>
-                <Link
-                    :href="route('pagos-proveedores.index')"
-                    class="shrink-0 rounded-lg bg-gray-900 px-3 py-1.5 text-[11px] font-bold text-yellow-400 hover:bg-gray-800"
-                >
-                    Ir a Pago a Proveedores →
-                </Link>
+                <div class="flex shrink-0 flex-col items-end gap-1">
+                    <Link
+                        v-if="tieneFacturaSubida"
+                        :href="urlPagoProveedores"
+                        class="rounded-lg bg-gray-900 px-3 py-1.5 text-[11px] font-bold text-yellow-400 transition hover:bg-gray-800"
+                    >
+                        Ir a Pago a Proveedores →
+                    </Link>
+                    <button
+                        v-else
+                        type="button"
+                        disabled
+                        title="Sube la factura para habilitar el envío a Pago a Proveedores"
+                        class="cursor-not-allowed rounded-lg bg-gray-300 px-3 py-1.5 text-[11px] font-bold text-gray-600 opacity-80"
+                    >
+                        Ir a Pago a Proveedores →
+                    </button>
+                    <span v-if="!tieneFacturaSubida" class="text-right text-[10px] font-semibold text-amber-800">
+                        Sube la factura para habilitar el envío a Pago a Proveedores
+                    </span>
+                </div>
             </div>
         </div>
 

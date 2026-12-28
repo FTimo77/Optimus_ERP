@@ -2370,6 +2370,7 @@ class ValidacionDocumentosController extends Controller
 
         $yaExiste = OrdenPagoProveedor::query()
             ->where('expediente_id', $validacion->id)
+            ->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_NOTARIA)
             ->where('concepto', $concepto)
             ->where('estado', '!=', OrdenPagoProveedor::ESTADO_ANULADO)
             ->exists();
@@ -2388,6 +2389,10 @@ class ValidacionDocumentosController extends Controller
             'proveedor_origen_id' => $proveedorOrigen->id_proveedor,
             'tipo_contrato' => $nombreTipoContrato,
             'concepto' => $concepto,
+            'subtotal' => $tarifa->monto,
+            'iva' => 0,
+            'retencion' => 0,
+            'categoria_pago' => OrdenPagoProveedor::CATEGORIA_NOTARIA,
             'monto' => $tarifa->monto,
             'estado' => OrdenPagoProveedor::ESTADO_PENDIENTE,
             'fecha_emision' => $ahora,
@@ -2695,7 +2700,7 @@ class ValidacionDocumentosController extends Controller
                         || ($datosOcrFactura['success'] ?? true) === false
                     );
 
-                app(ContabilidadService::class)->registrarDesdeModulo([
+                $asientoCreado = app(ContabilidadService::class)->registrarDesdeModulo([
                     'tipo_movimiento' => 'cxp',
                     'origen_modulo' => 'Validacion Documentos',
                     'referencia_tabla' => 'validacion_documentos',
@@ -2722,6 +2727,75 @@ class ValidacionDocumentosController extends Controller
                         : null,
                     'datos_ocr_json' => $datosOcrFactura,
                 ]);
+
+                // Generar/actualizar únicamente la línea de Impuestos SRI (Fin de mes) si aplica.
+                // El pago al proveedor del vehículo se gestiona exclusivamente por Lotes de Proveedores (sin duplicar en ordenes_pago_proveedores).
+                if (Schema::hasTable('ordenes_pago_proveedores')) {
+                    $subtotalDesglose = round(
+                        (float) ($asientoCreado->subtotal_0 ?? 0) + (float) ($asientoCreado->subtotal_iva ?? 0),
+                        2,
+                    );
+                    $ivaDesglose = round((float) ($asientoCreado->valor_iva ?? 0), 2);
+                    $retencionDesglose = round(
+                        (float) ($asientoCreado->valor_retencion_ir ?? 0) + (float) ($asientoCreado->valor_retencion_iva ?? 0),
+                        2,
+                    );
+                    $totalBaseFactura = round(
+                        (float) ($asientoCreado->total_factura ?? $totalFacturaExp),
+                        2,
+                    );
+
+                    if ($subtotalDesglose <= 0 && $totalBaseFactura > 0) {
+                        $subtotalDesglose = max(0.0, round($totalBaseFactura - $ivaDesglose, 2));
+                    }
+
+                    $numFacturaEtiqueta = trim((string) ($asientoCreado->numero_factura ?? ''));
+                    $sufijoFactura = $numFacturaEtiqueta !== '' ? "Factura {$numFacturaEtiqueta}" : 'Factura de adquisición';
+
+                    $montoImpuestosSri = round($ivaDesglose + $retencionDesglose, 2);
+                    $ordenSriExistente = OrdenPagoProveedor::query()
+                        ->where('expediente_id', $validacionBloqueada->id)
+                        ->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($montoImpuestosSri > 0) {
+                        $datosOrdenSri = [
+                            'vehiculo_id' => $validacionBloqueada->placa,
+                            'asiento_contable_id' => $asientoCreado->id,
+                            'proveedor_id' => null,
+                            'notaria_id' => null,
+                            'proveedor_origen_id' => $idProveedorExp,
+                            'concepto' => "SRI / Impuestos Mensuales (IVA + Retenciones) — {$sufijoFactura} ({$validacionBloqueada->placa})",
+                            'subtotal' => $subtotalDesglose,
+                            'iva' => $ivaDesglose,
+                            'retencion' => $retencionDesglose,
+                            'categoria_pago' => OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI,
+                            'monto' => $montoImpuestosSri,
+                            'observaciones' => sprintf(
+                                'IVA: $%s · Retenciones: $%s (Liquidación mensual SRI)',
+                                number_format($ivaDesglose, 2),
+                                number_format($retencionDesglose, 2),
+                            ),
+                        ];
+
+                        if ($ordenSriExistente !== null) {
+                            if ($ordenSriExistente->estado === OrdenPagoProveedor::ESTADO_PENDIENTE) {
+                                $ordenSriExistente->update($datosOrdenSri);
+                            }
+                        } else {
+                            OrdenPagoProveedor::create(array_merge($datosOrdenSri, [
+                                'numero_orden' => OrdenPagoProveedor::generarNumeroOrden(),
+                                'expediente_id' => $validacionBloqueada->id,
+                                'estado' => OrdenPagoProveedor::ESTADO_PENDIENTE,
+                                'fecha_emision' => now(),
+                                'creado_por' => $request->user()->id,
+                            ]));
+                        }
+                    } elseif ($ordenSriExistente !== null && $ordenSriExistente->estado === OrdenPagoProveedor::ESTADO_PENDIENTE) {
+                        $ordenSriExistente->delete();
+                    }
+                }
 
                 if ($request->boolean('actualizar_retencion_proveedor') && $idProveedorExp !== null) {
                     Proveedor::query()

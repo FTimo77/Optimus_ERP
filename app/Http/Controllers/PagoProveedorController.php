@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AsientoContable;
 use App\Models\LotePagoProveedor;
 use App\Models\LoteProveedor;
 use App\Models\Movimientos_vehiculo;
@@ -55,6 +56,7 @@ class PagoProveedorController extends Controller
                 'notaria:id,nombre,numero_notaria,ciudad',
                 'proveedorOrigen:id_proveedor,nombre',
                 'expediente:id,placa,categoria_ingreso',
+                'asientoContable:id,numero_factura,fecha_emision_factura,subtotal_0,subtotal_iva,valor_iva,valor_retencion_ir,valor_retencion_iva,total_factura,total_neto_a_pagar',
                 'creadoPor:id,name',
                 'pagadoPor:id,name',
             ])
@@ -64,7 +66,10 @@ class PagoProveedorController extends Controller
             )
             ->when(
                 $proveedorId !== null && $proveedorId !== '' && is_numeric($proveedorId),
-                static fn ($q) => $q->where('proveedor_id', (int) $proveedorId),
+                static fn ($q) => $q->where(static function ($sub) use ($proveedorId): void {
+                    $sub->where('proveedor_id', (int) $proveedorId)
+                        ->orWhere('proveedor_origen_id', (int) $proveedorId);
+                }),
             )
             ->when($buscar !== '', static function ($q) use ($buscar): void {
                 $termino = "%{$buscar}%";
@@ -73,45 +78,73 @@ class PagoProveedorController extends Controller
                         ->orWhere('vehiculo_id', 'like', $termino)
                         ->orWhere('concepto', 'like', $termino)
                         ->orWhere('tipo_contrato', 'like', $termino)
-                        ->orWhereHas('expediente', static fn ($eq) => $eq->where('placa', 'like', $termino));
+                        ->orWhereHas('expediente', static fn ($eq) => $eq->where('placa', 'like', $termino))
+                        ->orWhereHas('asientoContable', static fn ($aq) => $aq->where('numero_factura', 'like', $termino));
                 });
             })
             ->orderByRaw("CASE estado WHEN 'pendiente' THEN 1 WHEN 'pagado' THEN 2 WHEN 'anulado' THEN 3 ELSE 4 END")
             ->orderByDesc('fecha_emision')
             ->orderByDesc('id')
             ->get()
-            ->map(static fn (OrdenPagoProveedor $orden): array => [
-                'id' => $orden->id,
-                'numero_orden' => $orden->numero_orden,
-                'vehiculo_id' => $orden->vehiculo_id,
-                'placa' => $orden->vehiculo_id ?? $orden->expediente?->placa,
-                'expediente_id' => $orden->expediente_id,
-                'proveedor_id' => $orden->proveedor_id,
-                'notaria_id' => $orden->notaria_id,
-                'notaria_nombre' => $orden->notaria?->nombre,
-                'proveedor_nombre' => $orden->notaria?->nombre ?? $orden->proveedor?->nombre ?? 'Proveedor',
-                'proveedor_tipo' => $orden->notaria !== null ? 'Notaria' : $orden->proveedor?->tipo,
-                'proveedor_origen_id' => $orden->proveedor_origen_id,
-                'proveedor_origen_nombre' => $orden->proveedorOrigen?->nombre,
-                'tipo_contrato' => $orden->tipo_contrato,
-                'concepto' => $orden->concepto,
-                'monto' => (float) $orden->monto,
-                'estado' => $orden->estado,
-                'fecha_emision' => $orden->fecha_emision?->format('d/m/Y H:i'),
-                'fecha_pago' => $orden->fecha_pago?->format('d/m/Y H:i'),
-                'tiene_comprobante' => is_string($orden->ruta_comprobante_pago) && $orden->ruta_comprobante_pago !== '',
-                'comprobante_url' => (is_string($orden->ruta_comprobante_pago) && $orden->ruta_comprobante_pago !== '')
-                    ? route('pagos-proveedores.comprobante.ver', $orden->id)
-                    : null,
-                'observaciones' => $orden->observaciones ?? '',
-                'creado_por_nombre' => $orden->creadoPor?->name,
-                'pagado_por_nombre' => $orden->pagadoPor?->name,
-                'created_at' => $orden->created_at?->toIso8601String(),
-            ])
+            ->map(static function (OrdenPagoProveedor $orden): array {
+                $categoriaPago = $orden->categoria_pago
+                    ?: ($orden->notaria_id !== null ? OrdenPagoProveedor::CATEGORIA_NOTARIA : OrdenPagoProveedor::CATEGORIA_PROVEEDOR);
+                $esImpuestoSri = $categoriaPago === OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI;
+
+                $subtotal = $orden->subtotal !== null
+                    ? round((float) $orden->subtotal, 2)
+                    : ($esImpuestoSri ? 0.0 : round((float) $orden->monto, 2));
+                $iva = round((float) ($orden->iva ?? 0), 2);
+                $retencion = round((float) ($orden->retencion ?? 0), 2);
+
+                return [
+                    'id' => $orden->id,
+                    'numero_orden' => $orden->numero_orden,
+                    'vehiculo_id' => $orden->vehiculo_id,
+                    'placa' => $orden->vehiculo_id ?? $orden->expediente?->placa,
+                    'expediente_id' => $orden->expediente_id,
+                    'asiento_contable_id' => $orden->asiento_contable_id,
+                    'numero_factura' => $orden->asientoContable?->numero_factura,
+                    'proveedor_id' => $orden->proveedor_id,
+                    'notaria_id' => $orden->notaria_id,
+                    'notaria_nombre' => $orden->notaria?->nombre,
+                    'proveedor_nombre' => $esImpuestoSri
+                        ? 'SRI / Impuestos Mensuales'
+                        : ($orden->notaria?->nombre ?? $orden->proveedor?->nombre ?? 'Proveedor'),
+                    'proveedor_tipo' => $esImpuestoSri
+                        ? 'Impuestos SRI'
+                        : ($orden->notaria !== null ? 'Notaria' : $orden->proveedor?->tipo),
+                    'proveedor_origen_id' => $orden->proveedor_origen_id,
+                    'proveedor_origen_nombre' => $orden->proveedorOrigen?->nombre,
+                    'tipo_contrato' => $orden->tipo_contrato,
+                    'concepto' => $orden->concepto,
+                    'categoria_pago' => $categoriaPago,
+                    'subtotal' => $subtotal,
+                    'iva' => $iva,
+                    'retencion' => $retencion,
+                    'monto' => (float) $orden->monto,
+                    'estado' => $orden->estado,
+                    'fecha_emision' => $orden->fecha_emision?->format('d/m/Y H:i'),
+                    'fecha_pago' => $orden->fecha_pago?->format('d/m/Y H:i'),
+                    'tiene_comprobante' => is_string($orden->ruta_comprobante_pago) && $orden->ruta_comprobante_pago !== '',
+                    'comprobante_url' => (is_string($orden->ruta_comprobante_pago) && $orden->ruta_comprobante_pago !== '')
+                        ? route('pagos-proveedores.comprobante.ver', $orden->id)
+                        : null,
+                    'observaciones' => $orden->observaciones ?? '',
+                    'creado_por_nombre' => $orden->creadoPor?->name,
+                    'pagado_por_nombre' => $orden->pagadoPor?->name,
+                    'created_at' => $orden->created_at?->toIso8601String(),
+                ];
+            })
             ->values();
 
         [$lotes, $alertasLotes] = $this->cargarLotesParaListado();
         [$deudasParticularesPendientes, $totalDeudasParticulares, $montoTotalDeudasParticulares] = $this->cargarDeudasParticularesPendientes();
+
+        $ordenesNoAnuladas = $ordenes->where('estado', '!=', OrdenPagoProveedor::ESTADO_ANULADO);
+        $ordenesOperativas = $ordenesNoAnuladas->where('categoria_pago', '!=', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI);
+        $ordenesImpuestosSri = $ordenes->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI);
+        $ordenesImpuestosSriPendientes = $ordenesImpuestosSri->where('estado', OrdenPagoProveedor::ESTADO_PENDIENTE);
 
         $payload = [
             'ordenes' => $ordenes,
@@ -130,12 +163,21 @@ class PagoProveedorController extends Controller
                 ->orderBy('nombre')
                 ->get(['id_proveedor', 'nombre', 'tipo']),
             'resumen' => [
-                'total' => $ordenes->count(),
-                'pendientes' => $ordenes->where('estado', OrdenPagoProveedor::ESTADO_PENDIENTE)->count(),
-                'pagados' => $ordenes->where('estado', OrdenPagoProveedor::ESTADO_PAGADO)->count(),
+                'total' => $ordenesOperativas->count(),
+                'pendientes' => $ordenes->where('categoria_pago', '!=', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)->where('estado', OrdenPagoProveedor::ESTADO_PENDIENTE)->count(),
+                'pagados' => $ordenes->where('categoria_pago', '!=', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)->where('estado', OrdenPagoProveedor::ESTADO_PAGADO)->count(),
                 'anulados' => $ordenes->where('estado', OrdenPagoProveedor::ESTADO_ANULADO)->count(),
-                'monto_pendiente' => round((float) $ordenes->where('estado', OrdenPagoProveedor::ESTADO_PENDIENTE)->sum('monto'), 2),
-                'monto_pagado' => round((float) $ordenes->where('estado', OrdenPagoProveedor::ESTADO_PAGADO)->sum('monto'), 2),
+                'monto_pendiente' => round((float) $ordenes->where('categoria_pago', '!=', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)->where('estado', OrdenPagoProveedor::ESTADO_PENDIENTE)->sum('monto'), 2),
+                'monto_pagado' => round((float) $ordenes->where('categoria_pago', '!=', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)->where('estado', OrdenPagoProveedor::ESTADO_PAGADO)->sum('monto'), 2),
+                'total_subtotal' => round((float) $ordenesOperativas->sum('subtotal'), 2),
+                'total_iva' => round((float) $ordenesOperativas->sum('iva'), 2),
+                'total_retenciones' => round((float) $ordenesOperativas->sum('retencion'), 2),
+                'total_general_pagar' => round((float) $ordenesOperativas->where('estado', OrdenPagoProveedor::ESTADO_PENDIENTE)->sum('monto'), 2),
+                'impuestos_sri_total' => $ordenesImpuestosSri->count(),
+                'impuestos_sri_pendientes' => $ordenesImpuestosSriPendientes->count(),
+                'impuestos_sri_iva_pendiente' => round((float) $ordenesImpuestosSriPendientes->sum('iva'), 2),
+                'impuestos_sri_retencion_pendiente' => round((float) $ordenesImpuestosSriPendientes->sum('retencion'), 2),
+                'impuestos_sri_monto_pendiente' => round((float) $ordenesImpuestosSriPendientes->sum('monto'), 2),
             ],
             'success' => session('success'),
             'warning' => session('warning'),
@@ -540,8 +582,26 @@ class PagoProveedorController extends Controller
             ->groupBy('id_vehiculo')
             ->map(static fn ($g): float => round((float) $g->sum('monto'), 2));
 
+        $expedientePorPlaca = $lote->expedientes
+            ->keyBy(static fn ($e): string => (string) $e->placa);
+
+        $placasLote = $lote->vehiculos->pluck('id_vehiculo')
+            ->merge($lote->expedientes->pluck('placa'))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        $expedienteIdsLote = $lote->expedientes->pluck('id')->filter()->values()->all();
+
+        [$asientosPorExp, $asientosPorPlaca] = $this->cargarAsientosFacturasParaLote($placasLote, $expedienteIdsLote);
+
         $placasEnVehiculos = [];
         $vehiculosLote = [];
+        $totalSubtotalLote = 0.0;
+        $totalIvaLote = 0.0;
+        $totalRetencionLote = 0.0;
+        $totalFacturaLote = 0.0;
+        $totalNetoLote = 0.0;
 
         foreach ($lote->vehiculos as $veh) {
             $placasEnVehiculos[$veh->id_vehiculo] = true;
@@ -555,6 +615,17 @@ class PagoProveedorController extends Controller
                 ? 0.0
                 : max(0.0, round($costo - $pagadoIndiv, 2));
 
+            $expAsociado = $expedientePorPlaca->get($veh->id_vehiculo);
+            $asiento = ($expAsociado !== null ? ($asientosPorExp[$expAsociado->id] ?? null) : null)
+                ?? ($asientosPorPlaca[$veh->id_vehiculo] ?? null);
+            $desglose = $this->construirDesgloseFiscalVehiculo($asiento, $costo);
+
+            $totalSubtotalLote += $desglose['subtotal'];
+            $totalIvaLote += $desglose['iva'];
+            $totalRetencionLote += $desglose['retencion'];
+            $totalFacturaLote += $desglose['total_factura'];
+            $totalNetoLote += $desglose['total_neto'];
+
             $vehiculosLote[] = [
                 'id_vehiculo' => $veh->id_vehiculo,
                 'placa' => $veh->id_vehiculo,
@@ -564,6 +635,13 @@ class PagoProveedorController extends Controller
                 'categoria_ingreso' => $veh->metodo_ingreso ?: 'empresa',
                 'estado_vehiculo' => $veh->estado?->nombre ?? 'En proceso',
                 'costo_adquisicion' => $costo,
+                'subtotal' => $desglose['subtotal'],
+                'iva' => $desglose['iva'],
+                'retencion' => $desglose['retencion'],
+                'total_factura' => $desglose['total_factura'],
+                'total_neto' => $desglose['total_neto'],
+                'numero_factura' => $desglose['numero_factura'],
+                'tiene_factura_asiento' => $desglose['tiene_factura_asiento'],
                 'monto_pagado' => $estadoPago === LoteProveedor::ESTADO_PAGADO ? $costo : $pagadoIndiv,
                 'saldo_pendiente' => $saldoVeh,
                 'estado_pago_proveedor' => $estadoPago,
@@ -577,6 +655,16 @@ class PagoProveedorController extends Controller
             }
             $datos = is_array($exp->datos_ingreso) ? $exp->datos_ingreso : [];
             $costo = round((float) ($datos['costo_adquisicion'] ?? 0), 2);
+            $asiento = ($asientosPorExp[$exp->id] ?? null)
+                ?? ($asientosPorPlaca[$exp->placa] ?? null);
+            $desglose = $this->construirDesgloseFiscalVehiculo($asiento, $costo);
+
+            $totalSubtotalLote += $desglose['subtotal'];
+            $totalIvaLote += $desglose['iva'];
+            $totalRetencionLote += $desglose['retencion'];
+            $totalFacturaLote += $desglose['total_factura'];
+            $totalNetoLote += $desglose['total_neto'];
+
             $vehiculosLote[] = [
                 'id_vehiculo' => null,
                 'placa' => $exp->placa,
@@ -586,6 +674,13 @@ class PagoProveedorController extends Controller
                 'categoria_ingreso' => $exp->categoria_ingreso ?: 'empresa',
                 'estado_vehiculo' => 'En Validación Documental',
                 'costo_adquisicion' => $costo,
+                'subtotal' => $desglose['subtotal'],
+                'iva' => $desglose['iva'],
+                'retencion' => $desglose['retencion'],
+                'total_factura' => $desglose['total_factura'],
+                'total_neto' => $desglose['total_neto'],
+                'numero_factura' => $desglose['numero_factura'],
+                'tiene_factura_asiento' => $desglose['tiene_factura_asiento'],
                 'monto_pagado' => 0.0,
                 'saldo_pendiente' => $costo,
                 'estado_pago_proveedor' => LoteProveedor::ESTADO_PENDIENTE,
@@ -655,6 +750,11 @@ class PagoProveedorController extends Controller
                 'monto_total' => round((float) $lote->monto_total, 2),
                 'monto_pagado' => round((float) $lote->monto_pagado, 2),
                 'saldo_pendiente' => round((float) $lote->saldo_pendiente, 2),
+                'total_subtotal_lote' => round($totalSubtotalLote, 2),
+                'total_iva_lote' => round($totalIvaLote, 2),
+                'total_retencion_lote' => round($totalRetencionLote, 2),
+                'total_factura_lote' => round($totalFacturaLote, 2),
+                'total_lote' => round($totalNetoLote, 2),
                 'estado' => $lote->estado,
                 'cuotas_pendientes' => $cuotasPendientes,
                 'cuotas_vencidas' => $cuotasVencidas,
@@ -1123,8 +1223,8 @@ class PagoProveedorController extends Controller
         $lotesModel = LoteProveedor::query()
             ->with([
                 'proveedor:id_proveedor,nombre,ruc_cedula',
-                'vehiculos:id_vehiculo,id_lote_proveedor',
-                'expedientes' => static fn ($q) => $q->where('estado_revision', '!=', 'rechazada')->select(['id', 'placa', 'id_lote_proveedor']),
+                'vehiculos:id_vehiculo,id_lote_proveedor,costo_adquisicion',
+                'expedientes' => static fn ($q) => $q->where('estado_revision', '!=', 'rechazada')->select(['id', 'placa', 'id_lote_proveedor', 'datos_ingreso']),
                 'pagos:id,id_lote_proveedor,monto,fecha_vencimiento,estado',
             ])
             ->orderByRaw("CASE estado WHEN 'pendiente' THEN 1 WHEN 'parcialmente_pagado' THEN 2 WHEN 'pagado' THEN 3 ELSE 4 END")
@@ -1132,13 +1232,30 @@ class PagoProveedorController extends Controller
             ->orderByDesc('id')
             ->get();
 
+        $todasLasPlacas = $lotesModel
+            ->flatMap(static fn (LoteProveedor $l) => $l->vehiculos->pluck('id_vehiculo')->merge($l->expedientes->pluck('placa')))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        $todosLosExpIds = $lotesModel
+            ->flatMap(static fn (LoteProveedor $l) => $l->expedientes->pluck('id'))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        [$asientosPorExpGlobal, $asientosPorPlacaGlobal] = $this->cargarAsientosFacturasParaLote($todasLasPlacas, $todosLosExpIds);
+
         $totalCuotasPendientes = 0;
         $totalCuotasVencidas = 0;
         $totalCuotasProximas = 0;
 
-        $lotes = $lotesModel->map(static function (LoteProveedor $lote) use (
+        $lotes = $lotesModel->map(function (LoteProveedor $lote) use (
             $hoy,
             $limiteProximo,
+            $asientosPorExpGlobal,
+            $asientosPorPlacaGlobal,
             &$totalCuotasPendientes,
             &$totalCuotasVencidas,
             &$totalCuotasProximas,
@@ -1148,6 +1265,47 @@ class PagoProveedorController extends Controller
                 ->filter()
                 ->unique()
                 ->count();
+
+            $totalSubtotalLote = 0.0;
+            $totalIvaLote = 0.0;
+            $totalRetencionLote = 0.0;
+            $totalFacturaLote = 0.0;
+            $totalNetoLote = 0.0;
+
+            $expPorPlaca = $lote->expedientes->keyBy(static fn ($e): string => (string) $e->placa);
+            $placasProcesadas = [];
+
+            foreach ($lote->vehiculos as $veh) {
+                $placasProcesadas[$veh->id_vehiculo] = true;
+                $costo = round((float) ($veh->costo_adquisicion ?? 0), 2);
+                $expAsoc = $expPorPlaca->get($veh->id_vehiculo);
+                $asiento = ($expAsoc !== null ? ($asientosPorExpGlobal[$expAsoc->id] ?? null) : null)
+                    ?? ($asientosPorPlacaGlobal[$veh->id_vehiculo] ?? null);
+                $desglose = $this->construirDesgloseFiscalVehiculo($asiento, $costo);
+
+                $totalSubtotalLote += $desglose['subtotal'];
+                $totalIvaLote += $desglose['iva'];
+                $totalRetencionLote += $desglose['retencion'];
+                $totalFacturaLote += $desglose['total_factura'];
+                $totalNetoLote += $desglose['total_neto'];
+            }
+
+            foreach ($lote->expedientes as $exp) {
+                if (isset($placasProcesadas[$exp->placa])) {
+                    continue;
+                }
+                $datos = is_array($exp->datos_ingreso) ? $exp->datos_ingreso : [];
+                $costo = round((float) ($datos['costo_adquisicion'] ?? 0), 2);
+                $asiento = ($asientosPorExpGlobal[$exp->id] ?? null)
+                    ?? ($asientosPorPlacaGlobal[$exp->placa] ?? null);
+                $desglose = $this->construirDesgloseFiscalVehiculo($asiento, $costo);
+
+                $totalSubtotalLote += $desglose['subtotal'];
+                $totalIvaLote += $desglose['iva'];
+                $totalRetencionLote += $desglose['retencion'];
+                $totalFacturaLote += $desglose['total_factura'];
+                $totalNetoLote += $desglose['total_neto'];
+            }
 
             $pagosPendientes = $lote->pagos->where('estado', '!=', LotePagoProveedor::ESTADO_PAGADO);
             $vencidas = $pagosPendientes->filter(
@@ -1178,6 +1336,11 @@ class PagoProveedorController extends Controller
                 'monto_total' => round((float) $lote->monto_total, 2),
                 'monto_pagado' => round((float) $lote->monto_pagado, 2),
                 'saldo_pendiente' => round((float) $lote->saldo_pendiente, 2),
+                'total_subtotal_lote' => round($totalSubtotalLote, 2),
+                'total_iva_lote' => round($totalIvaLote, 2),
+                'total_retencion_lote' => round($totalRetencionLote, 2),
+                'total_factura_lote' => round($totalFacturaLote, 2),
+                'total_lote' => round($totalNetoLote, 2),
                 'estado' => $lote->estado,
                 'cuotas_pendientes' => $pagosPendientes->count(),
                 'cuotas_vencidas' => $vencidas,
@@ -1251,6 +1414,127 @@ class PagoProveedorController extends Controller
             'estado' => $esPagado ? 'pagado' : 'pendiente',
             'datos_ocr_json' => is_array($pago->datos_ocr_json) ? $pago->datos_ocr_json : null,
         ]);
+    }
+
+    /**
+     * Carga en una sola consulta los asientos contables de facturas de Validación de Documentos para los vehículos/expedientes de un lote.
+     *
+     * @param  list<string>  $placas
+     * @param  list<int>  $expedienteIds
+     * @return array{0: array<int, AsientoContable>, 1: array<string, AsientoContable>}
+     */
+    private function cargarAsientosFacturasParaLote(array $placas, array $expedienteIds): array
+    {
+        if (! Schema::hasTable('asientos_contables') || ($placas === [] && $expedienteIds === [])) {
+            return [[], []];
+        }
+
+        $asientos = AsientoContable::query()
+            ->where(static function ($q) use ($placas, $expedienteIds): void {
+                if ($expedienteIds !== []) {
+                    $q->orWhere(static function ($sub) use ($expedienteIds): void {
+                        $sub->where('referencia_tabla', 'validacion_documentos')
+                            ->whereIn('referencia_id', $expedienteIds);
+                    });
+                }
+                if ($placas !== []) {
+                    $q->orWhere(static function ($sub) use ($placas): void {
+                        $sub->whereIn('id_vehiculo', $placas)
+                            ->where('origen_modulo', 'Validacion Documentos')
+                            ->where('tipo_movimiento', AsientoContable::TIPO_CXP);
+                    });
+                }
+            })
+            ->where('estado', '!=', AsientoContable::ESTADO_ANULADO)
+            ->orderByDesc('id')
+            ->get([
+                'id',
+                'referencia_tabla',
+                'referencia_id',
+                'id_vehiculo',
+                'numero_factura',
+                'subtotal_0',
+                'subtotal_iva',
+                'valor_iva',
+                'valor_retencion_ir',
+                'valor_retencion_iva',
+                'total_factura',
+                'total_neto_a_pagar',
+            ]);
+
+        $porExpediente = [];
+        $porPlaca = [];
+
+        foreach ($asientos as $asiento) {
+            if (
+                $asiento->referencia_tabla === 'validacion_documentos'
+                && $asiento->referencia_id !== null
+                && ! isset($porExpediente[(int) $asiento->referencia_id])
+            ) {
+                $porExpediente[(int) $asiento->referencia_id] = $asiento;
+            }
+            if (
+                is_string($asiento->id_vehiculo)
+                && $asiento->id_vehiculo !== ''
+                && ! isset($porPlaca[$asiento->id_vehiculo])
+            ) {
+                $porPlaca[$asiento->id_vehiculo] = $asiento;
+            }
+        }
+
+        return [$porExpediente, $porPlaca];
+    }
+
+    /**
+     * Construye el desglose fiscal (subtotal, IVA, retención, total) desde `asientos_contables`, con respaldo en costo_adquisicion.
+     *
+     * @return array{subtotal: float, iva: float, retencion: float, total_factura: float, total_neto: float, numero_factura: string|null, tiene_factura_asiento: bool}
+     */
+    private function construirDesgloseFiscalVehiculo(?AsientoContable $asiento, float $costoAdquisicion): array
+    {
+        if ($asiento === null) {
+            $base = round($costoAdquisicion, 2);
+
+            return [
+                'subtotal' => $base,
+                'iva' => 0.0,
+                'retencion' => 0.0,
+                'total_factura' => $base,
+                'total_neto' => $base,
+                'numero_factura' => null,
+                'tiene_factura_asiento' => false,
+            ];
+        }
+
+        $iva = round((float) ($asiento->valor_iva ?? 0), 2);
+        $retencion = round(
+            (float) ($asiento->valor_retencion_ir ?? 0) + (float) ($asiento->valor_retencion_iva ?? 0),
+            2,
+        );
+        $subtotal = round((float) ($asiento->subtotal_0 ?? 0) + (float) ($asiento->subtotal_iva ?? 0), 2);
+        $totalFactura = round(
+            (float) ($asiento->total_factura > 0 ? $asiento->total_factura : $costoAdquisicion),
+            2,
+        );
+        if ($subtotal <= 0 && $totalFactura > 0) {
+            $subtotal = max(0.0, round($totalFactura - $iva, 2));
+        }
+        $totalNeto = round(
+            (float) ($asiento->total_neto_a_pagar > 0 ? $asiento->total_neto_a_pagar : max(0.0, $totalFactura - $retencion)),
+            2,
+        );
+
+        return [
+            'subtotal' => $subtotal,
+            'iva' => $iva,
+            'retencion' => $retencion,
+            'total_factura' => $totalFactura,
+            'total_neto' => $totalNeto,
+            'numero_factura' => is_string($asiento->numero_factura) && trim($asiento->numero_factura) !== ''
+                ? trim($asiento->numero_factura)
+                : null,
+            'tiene_factura_asiento' => true,
+        ];
     }
 
     private function asegurarAcceso(?User $user): void

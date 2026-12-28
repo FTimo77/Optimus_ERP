@@ -57,6 +57,15 @@ const props = defineProps({
             anulados: 0,
             monto_pendiente: 0,
             monto_pagado: 0,
+            total_subtotal: 0,
+            total_iva: 0,
+            total_retenciones: 0,
+            total_general_pagar: 0,
+            impuestos_sri_total: 0,
+            impuestos_sri_pendientes: 0,
+            impuestos_sri_iva_pendiente: 0,
+            impuestos_sri_retencion_pendiente: 0,
+            impuestos_sri_monto_pendiente: 0,
         }),
     },
     success: {
@@ -74,12 +83,21 @@ const tabInicial = () => {
         const params = new URLSearchParams(window.location.search);
         if (params.get('tab') === 'lotes') return 'lotes';
         if (params.get('tab') === 'particulares') return 'particulares';
+        if (params.get('tab') === 'impuestos_sri') return 'impuestos_sri';
     }
     if (props.ordenes.length === 0 && props.lotes.length > 0) return 'lotes';
     if (props.ordenes.length === 0 && props.deudas_particulares_pendientes.length > 0) return 'particulares';
     return 'ordenes';
 };
 const pestanaActiva = ref(tabInicial());
+
+const ordenesOperativas = computed(() =>
+    (props.ordenes || []).filter((o) => o.categoria_pago !== 'impuestos_sri'),
+);
+
+const ordenesImpuestosSri = computed(() =>
+    (props.ordenes || []).filter((o) => o.categoria_pago === 'impuestos_sri'),
+);
 const busquedaLote = ref('');
 const filtroEstadoLote = ref('');
 const busquedaParticular = ref('');
@@ -292,6 +310,54 @@ const claseEstado = (estado) => {
                     ⚠ {{ warning }}
                 </div>
 
+                <!-- Tarjetas resumen fiscal: Subtotal, IVA acumulado, Retenciones y Total a pagar -->
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs">
+                        <p class="text-[11px] font-bold uppercase tracking-wide text-gray-500">
+                            Subtotal
+                        </p>
+                        <p class="mt-1 font-mono text-xl font-black text-gray-900">
+                            {{ formatoMoneda(resumen.total_subtotal) }}
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-gray-500">
+                            Base imponible acumulada
+                        </p>
+                    </div>
+                    <div class="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 shadow-2xs">
+                        <p class="text-[11px] font-bold uppercase tracking-wide text-indigo-800">
+                            IVA acumulado
+                        </p>
+                        <p class="mt-1 font-mono text-xl font-black text-indigo-950">
+                            {{ formatoMoneda(resumen.total_iva) }}
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-indigo-700">
+                            Impuesto al valor agregado
+                        </p>
+                    </div>
+                    <div class="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 shadow-2xs">
+                        <p class="text-[11px] font-bold uppercase tracking-wide text-amber-800">
+                            Retenciones
+                        </p>
+                        <p class="mt-1 font-mono text-xl font-black text-amber-950">
+                            {{ formatoMoneda(resumen.total_retenciones) }}
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-amber-800">
+                            IR + IVA retenidos (SRI fin de mes)
+                        </p>
+                    </div>
+                    <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 shadow-2xs">
+                        <p class="text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                            Total a pagar
+                        </p>
+                        <p class="mt-1 font-mono text-xl font-black text-emerald-950">
+                            {{ formatoMoneda(resumen.total_general_pagar) }}
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-emerald-800">
+                            Pendiente neto a proveedores/notarías
+                        </p>
+                    </div>
+                </div>
+
                 <!-- Banner superior de alerta: Saldos Particulares (Crédito / Cuotas) -->
                 <div
                     v-if="deudas_particulares_pendientes.length > 0"
@@ -394,6 +460,141 @@ const claseEstado = (estado) => {
                             {{ deudas_particulares_pendientes.length }}
                         </span>
                     </button>
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition"
+                        :class="pestanaActiva === 'impuestos_sri' ? 'bg-gray-900 text-yellow-400 shadow-xs' : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
+                        @click="pestanaActiva = 'impuestos_sri'"
+                    >
+                        <span>🏛️ Impuestos / SRI (Fin de mes)</span>
+                        <span
+                            v-if="(resumen.impuestos_sri_pendientes || 0) > 0"
+                            class="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white"
+                        >
+                            {{ resumen.impuestos_sri_pendientes }}
+                        </span>
+                    </button>
+                </div>
+
+                <!-- PESTAÑA 4: IMPUESTOS / SRI (FIN DE MES) -->
+                <div v-if="pestanaActiva === 'impuestos_sri'" class="space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-950">
+                        <div>
+                            <p class="font-extrabold">
+                                🏛️ Consolidado SRI / Impuestos Mensuales (Beneficiario independiente)
+                            </p>
+                            <p class="mt-0.5">
+                                Pendiente por liquidar:
+                                <strong>IVA {{ formatoMoneda(resumen.impuestos_sri_iva_pendiente) }}</strong>
+                                ·
+                                <strong>Retenciones {{ formatoMoneda(resumen.impuestos_sri_retencion_pendiente) }}</strong>
+                                ·
+                                <strong>Total SRI: {{ formatoMoneda(resumen.impuestos_sri_monto_pendiente) }}</strong>
+                            </p>
+                        </div>
+                        <span class="rounded-full border border-indigo-300 bg-white px-3 py-1 font-extrabold text-indigo-900">
+                            {{ ordenesImpuestosSri.length }} registro(s)
+                        </span>
+                    </div>
+
+                    <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full divide-y divide-gray-200 text-xs">
+                                <thead class="bg-gray-900 text-[11px] font-bold uppercase tracking-wide text-yellow-400">
+                                    <tr>
+                                        <th class="px-3 py-2.5 text-left">N° Orden</th>
+                                        <th class="px-3 py-2.5 text-left">Vehículo / Placa</th>
+                                        <th class="px-3 py-2.5 text-left">Factura / Concepto</th>
+                                        <th class="px-3 py-2.5 text-right">Subtotal Base</th>
+                                        <th class="px-3 py-2.5 text-right">IVA</th>
+                                        <th class="px-3 py-2.5 text-right">Retención</th>
+                                        <th class="px-3 py-2.5 text-right">Total SRI</th>
+                                        <th class="px-3 py-2.5 text-center">Estado</th>
+                                        <th class="px-3 py-2.5 text-right">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-gray-100">
+                                    <tr v-for="orden in ordenesImpuestosSri" :key="orden.id" class="hover:bg-gray-50/80">
+                                        <td class="whitespace-nowrap px-3 py-2.5 font-mono font-bold text-gray-900">
+                                            {{ orden.numero_orden }}
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5">
+                                            <span
+                                                v-if="orden.placa"
+                                                class="rounded bg-gray-900 px-2 py-0.5 font-mono text-[11px] font-extrabold text-yellow-400"
+                                            >
+                                                {{ orden.placa }}
+                                            </span>
+                                            <span v-else class="text-gray-400">—</span>
+                                        </td>
+                                        <td class="px-3 py-2.5">
+                                            <p class="font-semibold text-gray-900">{{ orden.concepto }}</p>
+                                            <p v-if="orden.proveedor_origen_nombre" class="text-[11px] text-gray-500">
+                                                Proveedor origen: {{ orden.proveedor_origen_nombre }}
+                                            </p>
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-gray-700">
+                                            {{ formatoMoneda(orden.subtotal) }}
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-indigo-800">
+                                            {{ formatoMoneda(orden.iva) }}
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-amber-800">
+                                            {{ formatoMoneda(orden.retencion) }}
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold text-gray-900">
+                                            {{ formatoMoneda(orden.monto) }}
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-center">
+                                            <span
+                                                class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold"
+                                                :class="claseEstado(orden.estado)"
+                                            >
+                                                {{ etiquetaEstado(orden.estado) }}
+                                            </span>
+                                            <p v-if="orden.fecha_pago" class="mt-0.5 text-[10px] text-gray-500">
+                                                {{ orden.fecha_pago }}
+                                            </p>
+                                        </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right">
+                                            <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                                <button
+                                                    v-if="orden.estado === 'pendiente'"
+                                                    type="button"
+                                                    class="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800"
+                                                    @click="abrirModalPago(orden)"
+                                                >
+                                                    Registrar pago
+                                                </button>
+                                                <button
+                                                    v-if="orden.estado === 'pendiente'"
+                                                    type="button"
+                                                    class="rounded border border-red-300 bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100"
+                                                    @click="abrirModalAnular(orden)"
+                                                >
+                                                    Anular
+                                                </button>
+                                                <a
+                                                    v-if="orden.comprobante_url"
+                                                    :href="orden.comprobante_url"
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    class="rounded border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                                                >
+                                                    Ver comprobante
+                                                </a>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                    <tr v-if="!ordenesImpuestosSri.length">
+                                        <td colspan="9" class="px-4 py-10 text-center text-xs text-gray-500">
+                                            No hay registros de impuestos (IVA / Retenciones) acumulados para el SRI todavía.
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- PESTAÑA 3: SALDOS PARTICULARES (CRÉDITO / CUOTAS) -->
@@ -685,16 +886,19 @@ const claseEstado = (estado) => {
                                 <tr>
                                     <th class="px-3 py-2.5 text-left">N° Orden</th>
                                     <th class="px-3 py-2.5 text-left">Vehículo / Placa</th>
-                                    <th class="px-3 py-2.5 text-left">Concepto / Tipo contrato</th>
-                                    <th class="px-3 py-2.5 text-left">Beneficiario (Notaría / Proveedor)</th>
-                                    <th class="px-3 py-2.5 text-right">Monto</th>
+                                    <th class="px-3 py-2.5 text-left">Concepto / Factura</th>
+                                    <th class="px-3 py-2.5 text-left">Beneficiario</th>
+                                    <th class="px-3 py-2.5 text-right">Subtotal</th>
+                                    <th class="px-3 py-2.5 text-right">IVA</th>
+                                    <th class="px-3 py-2.5 text-right">Retención</th>
+                                    <th class="px-3 py-2.5 text-right">Total</th>
                                     <th class="px-3 py-2.5 text-center">Estado</th>
-                                    <th class="px-3 py-2.5 text-left">Fecha emisión</th>
+                                    <th class="px-3 py-2.5 text-left">Emisión</th>
                                     <th class="px-3 py-2.5 text-right">Acciones</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-gray-100">
-                                <tr v-for="orden in ordenes" :key="orden.id" class="hover:bg-gray-50/80">
+                                <tr v-for="orden in ordenesOperativas" :key="orden.id" class="hover:bg-gray-50/80">
                                     <td class="whitespace-nowrap px-3 py-2.5 font-mono font-bold text-gray-900">
                                         {{ orden.numero_orden }}
                                     </td>
@@ -709,15 +913,24 @@ const claseEstado = (estado) => {
                                     </td>
                                     <td class="px-3 py-2.5">
                                         <p class="font-semibold text-gray-900">{{ orden.concepto }}</p>
-                                        <p v-if="orden.tipo_contrato" class="text-[11px] text-gray-500">
-                                            {{ orden.tipo_contrato }}
+                                        <p v-if="orden.tipo_contrato || orden.numero_factura" class="text-[11px] text-gray-500">
+                                            {{ orden.tipo_contrato || '' }}{{ orden.numero_factura ? ` · Fac. ${orden.numero_factura}` : '' }}
                                         </p>
                                     </td>
                                     <td class="px-3 py-2.5">
                                         <p class="font-semibold text-gray-900">{{ orden.proveedor_nombre }}</p>
-                                        <p v-if="orden.proveedor_origen_nombre" class="text-[11px] text-gray-500">
+                                        <p v-if="orden.proveedor_origen_nombre && orden.proveedor_origen_nombre !== orden.proveedor_nombre" class="text-[11px] text-gray-500">
                                             Origen: {{ orden.proveedor_origen_nombre }}
                                         </p>
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-gray-700">
+                                        {{ formatoMoneda(orden.subtotal) }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-indigo-800">
+                                        {{ formatoMoneda(orden.iva) }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-amber-800">
+                                        {{ formatoMoneda(orden.retencion) }}
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold text-gray-900">
                                         {{ formatoMoneda(orden.monto) }}
@@ -773,8 +986,8 @@ const claseEstado = (estado) => {
                                         </div>
                                     </td>
                                 </tr>
-                                <tr v-if="!ordenes.length">
-                                    <td colspan="8" class="px-4 py-10 text-center text-xs text-gray-500">
+                                <tr v-if="!ordenesOperativas.length">
+                                    <td colspan="11" class="px-4 py-10 text-center text-xs text-gray-500">
                                         No hay órdenes de pago que coincidan con los filtros actuales.
                                     </td>
                                 </tr>
