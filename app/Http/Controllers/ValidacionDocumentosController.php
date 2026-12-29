@@ -576,7 +576,9 @@ class ValidacionDocumentosController extends Controller
         $this->asegurarAccesoExpediente($request->user(), $validacion);
         abort_unless($validacion->ruta_documento !== null, 404);
 
-        $disk = Storage::disk(config('filesystems.default', 'r2'));
+        $disk = Storage::disk('local')->exists($validacion->ruta_documento)
+            ? Storage::disk('local')
+            : Storage::disk(config('filesystems.default', 'r2'));
 
         abort_unless($disk->exists($validacion->ruta_documento), 404);
 
@@ -623,16 +625,108 @@ class ValidacionDocumentosController extends Controller
             'documento.max' => 'El archivo de matrícula supera el tamaño máximo permitido de 20 MB.',
         ]);
 
-        return app(AuditoriaVehicularService::class)->escanearYComparar(
-            $request,
-            $request->file('documento'),
-            fn (string $placa, string $archivoTemp, string $cedula): int => $this->ejecutarAuditoriaCompleta(
-                $placa,
-                $archivoTemp,
-                $cedula,
-            ),
-            $validacion,
+        $archivoMatricula = $request->file('documento');
+        $rutaAnterior = $validacion->ruta_documento;
+        $rutaMatricula = $archivoMatricula->store(
+            "validacion-documentos/{$validacion->id}/matricula",
+            'local',
         );
+
+        if (! is_string($rutaMatricula)) {
+            throw ValidationException::withMessages([
+                'documento' => 'No se pudo guardar la matrícula. Inténtalo nuevamente.',
+            ]);
+        }
+
+        try {
+            $validacion->update([
+                'ruta_documento' => $rutaMatricula,
+                'mime_type' => $archivoMatricula->getMimeType() ?? 'application/octet-stream',
+            ]);
+        } catch (Throwable $exception) {
+            if (! Storage::disk('local')->delete($rutaMatricula)) {
+                Log::warning('A newly uploaded registration document could not be removed after persistence failed.', [
+                    'validacion_id' => $validacion->id,
+                    'file_path' => $rutaMatricula,
+                ]);
+            }
+
+            throw $exception;
+        }
+
+        if (
+            is_string($rutaAnterior)
+            && $rutaAnterior !== $rutaMatricula
+            && Storage::disk('local')->exists($rutaAnterior)
+            && ! Storage::disk('local')->delete($rutaAnterior)
+        ) {
+            Log::warning('A replaced registration document could not be removed from private storage.', [
+                'validacion_id' => $validacion->id,
+                'file_path' => $rutaAnterior,
+            ]);
+        }
+
+        try {
+            $response = app(AuditoriaVehicularService::class)->escanearYComparar(
+                $request,
+                $archivoMatricula,
+                fn (string $placa, string $archivoTemp, string $cedula): int => $this->ejecutarAuditoriaCompleta(
+                    $placa,
+                    $archivoTemp,
+                    $cedula,
+                ),
+                $validacion,
+                $rutaMatricula,
+            );
+        } catch (Throwable $exception) {
+            Log::warning('Registration document audit failed after the document was safely stored.', [
+                'validacion_id' => $validacion->id,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return $this->respuestaAuditoriaMatriculaFallida($validacion, $rutaMatricula);
+        }
+
+        $data = $response->getData(true);
+        if (
+            $response->getStatusCode() >= 400
+            || ! is_array($data)
+            || ($data['success'] ?? false) !== true
+        ) {
+            return $this->respuestaAuditoriaMatriculaFallida(
+                $validacion,
+                $rutaMatricula,
+                is_array($data) && is_string($data['message'] ?? null) ? $data['message'] : null,
+            );
+        }
+
+        return response()->json([
+            ...$data,
+            'archivo_guardado' => true,
+            'auditoria_completada' => true,
+            'ruta_matricula' => $rutaMatricula,
+            'documento_url' => route('validacion-documentos.documento', $validacion),
+        ], $response->getStatusCode());
+    }
+
+    private function respuestaAuditoriaMatriculaFallida(
+        ValidacionDocumento $validacion,
+        string $rutaMatricula,
+        ?string $detalle = null,
+    ): JsonResponse {
+        Log::warning('Registration document audit is available for manual review.', [
+            'validacion_id' => $validacion->id,
+            'detalle' => $detalle,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'archivo_guardado' => true,
+            'auditoria_completada' => false,
+            'ruta_matricula' => $rutaMatricula,
+            'documento_url' => route('validacion-documentos.documento', $validacion),
+            'message' => 'AxisCloud no pudo completar la auditoría. Verifica los datos en el formulario manual.',
+        ]);
     }
 
     protected function ejecutarAuditoriaCompleta(string $placa, string $archivoTemp, string $cedula): int
@@ -2201,8 +2295,15 @@ class ValidacionDocumentosController extends Controller
                 }
 
                 $esProveedorBanco = (bool) ($this->resolverProveedorExpediente($validacionBloqueada)?->es_tipo_banco ?? false);
+                $rutaMatricula = $validacionBloqueada->ruta_documento;
+                $tieneMatriculaFisica = is_string($rutaMatricula)
+                    && trim($rutaMatricula) !== ''
+                    && (
+                        Storage::disk('local')->exists($rutaMatricula)
+                        || Storage::disk(config('filesystems.default', 'r2'))->exists($rutaMatricula)
+                    );
 
-                if ($categoriaNormalizada === 'empresa' && ! $esProveedorBanco && empty($validacionBloqueada->ruta_documento)) {
+                if ($categoriaNormalizada === 'empresa' && ! $esProveedorBanco && ! $tieneMatriculaFisica) {
                     throw ValidationException::withMessages([
                         'matricula' => 'Para la categoría Empresa es obligatorio subir la matrícula antes de aprobar o rechazar el expediente.',
                     ]);

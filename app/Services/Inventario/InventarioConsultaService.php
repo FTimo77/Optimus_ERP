@@ -7,6 +7,8 @@ use App\Models\BodegaElemento;
 use App\Models\BodegaSolicitudRecepcion;
 use App\Models\CustodiaDocumentoVehiculo;
 use App\Models\CustodiaHerramientaVehiculo;
+use App\Models\LotePagoProveedor;
+use App\Models\LoteProveedor;
 use App\Models\MultaVehiculo;
 use App\Models\OrdenPagoProveedor;
 use App\Models\PagoVehiculo;
@@ -19,6 +21,7 @@ use App\Models\Vehiculo;
 use App\Models\Venta;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use ZipArchive;
@@ -179,47 +182,52 @@ class InventarioConsultaService
             : collect();
 
         // Selección estricta de columnas livianas: evita cargar/descifrar los JSON pesados de auditoría en cada carga
+        $columnasValidacion = [
+            'id',
+            'placa',
+            'categoria_ingreso',
+            'estado_revision',
+            'checklist_recepcion_completado',
+            'checklist_recepcion_at',
+            'checklist_recepcion_user_id',
+            'checklist_recepcion_datos',
+            'recibio_duplicado',
+            'tiene_segunda_llave',
+            'estado_duplicado_llave',
+            'id_tipo_contrato',
+            'subido_por',
+            'forma_pago',
+            'ruta_documento',
+            'ruta_cuv',
+            'ruta_revision',
+            'ruta_comprobante_pago',
+            'ruta_cedula_cliente',
+            'ruta_contrato_generado',
+            'generacion_actas',
+            'firma_nosotros',
+            'firma_proveedor',
+            'contrato_en_oficina',
+            'contrato_posesion_at',
+            'contrato_posesion_user_id',
+            'observacion_firmas',
+            'firmas_actualizado_en',
+            'requiere_transferencia_dominio',
+            'transferencia_dominio_saldada',
+            'monto_transferencia_dominio',
+            'ruta_comprobante_transferencia_dominio',
+            'requiere_generar_matricula',
+            'generar_matricula_saldada',
+            'monto_generar_matricula',
+            'ruta_comprobante_generar_matricula',
+        ];
+        if (Schema::hasColumn('validacion_documentos', 'id_lote_proveedor')) {
+            $columnasValidacion[] = 'id_lote_proveedor';
+        }
+
         $validacionesPorPlaca = $placas === []
             ? collect()
             : ValidacionDocumento::query()
-                ->select([
-                    'id',
-                    'placa',
-                    'categoria_ingreso',
-                    'estado_revision',
-                    'checklist_recepcion_completado',
-                    'checklist_recepcion_at',
-                    'checklist_recepcion_user_id',
-                    'checklist_recepcion_datos',
-                    'recibio_duplicado',
-                    'tiene_segunda_llave',
-                    'estado_duplicado_llave',
-                    'id_tipo_contrato',
-                    'subido_por',
-                    'forma_pago',
-                    'ruta_documento',
-                    'ruta_cuv',
-                    'ruta_revision',
-                    'ruta_comprobante_pago',
-                    'ruta_cedula_cliente',
-                    'ruta_contrato_generado',
-                    'generacion_actas',
-                    'firma_nosotros',
-                    'firma_proveedor',
-                    'contrato_en_oficina',
-                    'contrato_posesion_at',
-                    'contrato_posesion_user_id',
-                    'observacion_firmas',
-                    'firmas_actualizado_en',
-                    'requiere_transferencia_dominio',
-                    'transferencia_dominio_saldada',
-                    'monto_transferencia_dominio',
-                    'ruta_comprobante_transferencia_dominio',
-                    'requiere_generar_matricula',
-                    'generar_matricula_saldada',
-                    'monto_generar_matricula',
-                    'ruta_comprobante_generar_matricula',
-                ])
+                ->select($columnasValidacion)
                 ->with([
                     'subidor:id,name,id_patio',
                     'subidor.patio:id_patio,nombre',
@@ -367,6 +375,10 @@ class InventarioConsultaService
                 ->keyBy('vehiculo_id')
             : collect();
 
+        $saldosLotePorPlaca = ($puedeVerFinancieros && $placas !== [])
+            ? $this->cargarSaldosLotePorPlaca($vehiculos, $validacionesPorPlaca)
+            : [];
+
         $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use (
             $validacionesPorPlaca,
             $ventasPorPlaca,
@@ -379,6 +391,7 @@ class InventarioConsultaService
             $anulacionesActivasPorPlaca,
             $placasConFacturaVenta,
             $ordenesMatriculaPorPlaca,
+            $saldosLotePorPlaca,
         ): array {
             $this->enriquecerVehiculo(
                 $vehiculo,
@@ -388,6 +401,7 @@ class InventarioConsultaService
                 $ventasPorPlaca->get($vehiculo->id_vehiculo),
                 $esAdministrativo,
                 $ordenesMatriculaPorPlaca->get($vehiculo->id_vehiculo),
+                $saldosLotePorPlaca[$vehiculo->id_vehiculo] ?? null,
             );
 
             $data = $vehiculo->toArray();
@@ -477,6 +491,13 @@ class InventarioConsultaService
                     $data['pagos_detalle'],
                     $data['total_pagado'],
                     $data['saldo_pendiente_pago'],
+                    $data['saldo_pendiente_lote'],
+                    $data['saldo_pendiente_credito'],
+                    $data['total_neto_lote'],
+                    $data['lote_pago_resumen'],
+                    $data['monto_pagado_proveedor'],
+                    $data['saldo_pendiente_proveedor'],
+                    $data['estado_pago_proveedor'],
                     $data['forma_pago'],
                     $data['cliente_vendedor'],
                     $data['clienteVendedor'],
@@ -523,6 +544,174 @@ class InventarioConsultaService
         ];
     }
 
+    /**
+     * Calcula en lote (sin N+1) el saldo pendiente por placa desde Pago a Proveedores (lotes)
+     * exclusivamente para vehículos de categoría `empresa` o `nuevos` vinculados a un lote.
+     *
+     * @param  Collection<int, Vehiculo>  $vehiculos
+     * @param  Collection<string, ValidacionDocumento>  $validacionesPorPlaca
+     * @return array<string, array{id_lote_proveedor: int|null, numero_lote: string|null, total_neto: float, monto_pagado: float, saldo_pendiente: float, estado_pago: string}>
+     */
+    private function cargarSaldosLotePorPlaca(Collection $vehiculos, Collection $validacionesPorPlaca): array
+    {
+        if (! Schema::hasTable('lotes_proveedores') || ! Schema::hasTable('lote_pagos_proveedores')) {
+            return [];
+        }
+
+        $vehiculosEmpresa = $vehiculos->filter(static function (Vehiculo $vehiculo) use ($validacionesPorPlaca): bool {
+            $validacion = $validacionesPorPlaca->get($vehiculo->id_vehiculo);
+            $metodo = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? $validacion?->categoria_ingreso ?? '')));
+
+            return in_array($metodo, ['empresa', 'nuevos'], true);
+        });
+
+        if ($vehiculosEmpresa->isEmpty()) {
+            return [];
+        }
+
+        $placasEmpresa = $vehiculosEmpresa->pluck('id_vehiculo')->map(static fn ($p): string => (string) $p)->values()->all();
+        $loteIds = [];
+        $expIds = [];
+
+        foreach ($vehiculosEmpresa as $veh) {
+            $val = $validacionesPorPlaca->get($veh->id_vehiculo);
+            $idLote = $veh->id_lote_proveedor ?? $val?->id_lote_proveedor;
+            if ($idLote !== null) {
+                $loteIds[] = (int) $idLote;
+            }
+            if ($val !== null) {
+                $expIds[] = (int) $val->id;
+            }
+        }
+        $loteIds = array_values(array_unique($loteIds));
+        $expIds = array_values(array_unique($expIds));
+
+        [$asientosPorExp, $asientosPorPlaca] = LoteProveedor::cargarAsientosFacturasPorPlacasYExpedientes(
+            $placasEmpresa,
+            $expIds,
+        );
+
+        $lotesPorId = $loteIds !== []
+            ? LoteProveedor::query()
+                ->whereIn('id', $loteIds)
+                ->get(['id', 'numero_lote', 'estado'])
+                ->keyBy('id')
+            : collect();
+
+        $pagosLotes = LotePagoProveedor::query()
+            ->where(static function ($q) use ($loteIds, $placasEmpresa): void {
+                if ($loteIds !== []) {
+                    $q->orWhereIn('id_lote_proveedor', $loteIds);
+                }
+                if ($placasEmpresa !== []) {
+                    $q->orWhereIn('id_vehiculo', $placasEmpresa);
+                }
+            })
+            ->get(['id', 'id_lote_proveedor', 'id_vehiculo', 'monto', 'estado']);
+
+        $pagoIds = $pagosLotes->pluck('id')->all();
+        $pagosPorId = $pagosLotes->keyBy('id');
+
+        $asignacionesPorPago = ($pagoIds !== [] && Schema::hasTable('lote_pago_asignaciones'))
+            ? DB::table('lote_pago_asignaciones')
+                ->whereIn('lote_pago_id', $pagoIds)
+                ->get(['lote_pago_id', 'vehiculo_id', 'monto'])
+                ->groupBy('lote_pago_id')
+            : collect();
+
+        $pagadoPorPlaca = [];
+        $tieneAsignacionPorPlaca = [];
+        foreach ($asignacionesPorPago as $pagoId => $filasAsig) {
+            /** @var ?LotePagoProveedor $pago */
+            $pago = $pagosPorId->get($pagoId);
+            if ($pago === null) {
+                continue;
+            }
+            foreach ($filasAsig as $asig) {
+                $placa = (string) $asig->vehiculo_id;
+                $tieneAsignacionPorPlaca[$placa] = true;
+                if ($pago->estado === LotePagoProveedor::ESTADO_PAGADO) {
+                    $pagadoPorPlaca[$placa] = round(($pagadoPorPlaca[$placa] ?? 0.0) + (float) $asig->monto, 2);
+                }
+            }
+        }
+
+        // Compatibilidad con pagos heredados sin filas en lote_pago_asignaciones
+        $loteConPagoCompletoHeredado = [];
+        foreach ($pagosLotes as $pago) {
+            if ($asignacionesPorPago->has($pago->id)) {
+                continue;
+            }
+            if ($pago->id_vehiculo !== null && $pago->id_vehiculo !== '') {
+                $placa = (string) $pago->id_vehiculo;
+                $tieneAsignacionPorPlaca[$placa] = true;
+                if ($pago->estado === LotePagoProveedor::ESTADO_PAGADO) {
+                    $pagadoPorPlaca[$placa] = round(($pagadoPorPlaca[$placa] ?? 0.0) + (float) $pago->monto, 2);
+                }
+            } elseif ($pago->estado === LotePagoProveedor::ESTADO_PAGADO) {
+                $loteRef = $lotesPorId->get((int) $pago->id_lote_proveedor);
+                if ($loteRef !== null && $loteRef->estado === LoteProveedor::ESTADO_PAGADO) {
+                    $loteConPagoCompletoHeredado[(int) $pago->id_lote_proveedor] = true;
+                }
+            }
+        }
+
+        $resultado = [];
+
+        foreach ($vehiculosEmpresa as $veh) {
+            $placa = (string) $veh->id_vehiculo;
+            $val = $validacionesPorPlaca->get($placa);
+            $idLote = $veh->id_lote_proveedor ?? $val?->id_lote_proveedor;
+            $idLoteInt = $idLote !== null ? (int) $idLote : null;
+
+            if ($idLoteInt === null && empty($tieneAsignacionPorPlaca[$placa])) {
+                continue;
+            }
+
+            $asiento = ($val !== null ? ($asientosPorExp[(int) $val->id] ?? null) : null)
+                ?? ($asientosPorPlaca[$placa] ?? null);
+            $desglose = LoteProveedor::calcularDesgloseFiscalVehiculo($asiento, (float) ($veh->costo_adquisicion ?? 0));
+            $totalNeto = round((float) $desglose['total_neto'], 2);
+
+            $pagado = round((float) ($pagadoPorPlaca[$placa] ?? 0.0), 2);
+            if ($pagado <= 0.0 && $idLoteInt !== null && ! empty($loteConPagoCompletoHeredado[$idLoteInt])) {
+                $pagado = $totalNeto;
+            }
+            if ($totalNeto > 0 && $pagado > $totalNeto) {
+                $pagado = $totalNeto;
+            }
+
+            $saldo = max(0.0, round($totalNeto - $pagado, 2));
+            if ($totalNeto > 0 && $saldo <= 0.01) {
+                $saldo = 0.0;
+            }
+
+            if ($totalNeto > 0 && $saldo <= 0.01) {
+                $estadoPago = LoteProveedor::ESTADO_PAGADO;
+            } elseif ($pagado > 0.009) {
+                $estadoPago = LoteProveedor::ESTADO_PARCIAL;
+            } else {
+                $estadoPago = LoteProveedor::ESTADO_PENDIENTE;
+            }
+
+            $loteRef = $idLoteInt !== null ? $lotesPorId->get($idLoteInt) : null;
+
+            $resultado[$placa] = [
+                'id_lote_proveedor' => $idLoteInt,
+                'numero_lote' => $loteRef?->numero_lote,
+                'total_neto' => $totalNeto,
+                'monto_pagado' => $pagado,
+                'saldo_pendiente' => $saldo,
+                'estado_pago' => $estadoPago,
+            ];
+        }
+
+        return $resultado;
+    }
+
+    /**
+     * @param  array{id_lote_proveedor: int|null, numero_lote: string|null, total_neto: float, monto_pagado: float, saldo_pendiente: float, estado_pago: string}|null  $saldoLote
+     */
     private function enriquecerVehiculo(
         Vehiculo $vehiculo,
         ?ValidacionDocumento $validacion,
@@ -531,6 +720,7 @@ class InventarioConsultaService
         ?Venta $venta = null,
         bool $incluirPosesionDocumentos = false,
         ?OrdenPagoProveedor $ordenPagoMatricula = null,
+        ?array $saldoLote = null,
     ): void {
         $pendienteValidacion = $validacion !== null && $validacion->estado_revision !== 'aprobada';
         $vehiculo->setAttribute('validacion_estado_revision', $validacion?->estado_revision);
@@ -578,7 +768,7 @@ class InventarioConsultaService
 
         if ($puedeVerFinancieros) {
             $this->adjuntarIndicadoresMultas($vehiculo);
-            $this->adjuntarIndicadoresPagosYCredito($vehiculo, $validacion);
+            $this->adjuntarIndicadoresPagosYCredito($vehiculo, $validacion, $saldoLote);
         }
 
         $this->adjuntarIndicadoresCustodia($vehiculo, $validacion, $incluirPosesionDocumentos);
@@ -1368,8 +1558,14 @@ class InventarioConsultaService
         ];
     }
 
-    private function adjuntarIndicadoresPagosYCredito(Vehiculo $vehiculo, ?ValidacionDocumento $validacion): void
-    {
+    /**
+     * @param  array{id_lote_proveedor: int|null, numero_lote: string|null, total_neto: float, monto_pagado: float, saldo_pendiente: float, estado_pago: string}|null  $saldoLote
+     */
+    private function adjuntarIndicadoresPagosYCredito(
+        Vehiculo $vehiculo,
+        ?ValidacionDocumento $validacion,
+        ?array $saldoLote = null,
+    ): void {
         $pagosDetalle = $vehiculo->pagos->map(static fn (PagoVehiculo $pago): array => [
             'id_pago' => $pago->id_pago,
             'monto' => (float) $pago->monto,
@@ -1387,6 +1583,31 @@ class InventarioConsultaService
             && $vehiculo->credito->estado === 'pendiente'
             && $vehiculo->credito->fecha_vencimiento !== null
             && $vehiculo->credito->fecha_vencimiento->copy()->endOfDay()->isPast();
+
+        $metodoIngreso = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? $validacion?->categoria_ingreso ?? '')));
+        $esEmpresaONuevos = in_array($metodoIngreso, ['empresa', 'nuevos'], true);
+
+        if ($esEmpresaONuevos) {
+            if ($saldoLote !== null) {
+                $saldoPendienteLote = round((float) $saldoLote['saldo_pendiente'], 2);
+                $totalPagado = round((float) $saldoLote['monto_pagado'], 2);
+                $saldoPendientePago = $saldoPendienteLote;
+
+                $vehiculo->setAttribute('saldo_pendiente_lote', $saldoPendienteLote);
+                $vehiculo->setAttribute('saldo_pendiente_credito', $saldoPendienteLote);
+                $vehiculo->setAttribute('total_neto_lote', round((float) $saldoLote['total_neto'], 2));
+                $vehiculo->setAttribute('lote_pago_resumen', $saldoLote);
+            } else {
+                $vehiculo->setAttribute('saldo_pendiente_lote', $saldoPendientePago);
+                $vehiculo->setAttribute('saldo_pendiente_credito', $saldoPendientePago);
+                $vehiculo->setAttribute('total_neto_lote', null);
+                $vehiculo->setAttribute('lote_pago_resumen', null);
+            }
+        } else {
+            $vehiculo->setAttribute('saldo_pendiente_lote', null);
+            $vehiculo->setAttribute('total_neto_lote', null);
+            $vehiculo->setAttribute('lote_pago_resumen', null);
+        }
 
         $vehiculo->setAttribute(
             'forma_pago',

@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Models\ValidacionDocumento;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 use Spatie\Permission\Models\Role;
@@ -27,19 +28,22 @@ class ValidacionEmpresaFlujoTest extends TestCase
 
     public function test_empresa_plate_mismatch_shows_alert_blocks_approval_and_can_be_corrected(): void
     {
+        Storage::fake('local');
+        Storage::disk('local')->put('validacion-documentos/empresa/matricula.pdf', 'matricula privada');
         $admin = $this->crearAdmin();
         TipoContrato::firstOrCreate(['nombre' => 'Contrato de compra y venta'], ['requiere_documento' => true, 'cantidad_documentos' => 1]);
 
         $validacion = ValidacionDocumento::create([
-            'placa' => 'ABC1234',
+            'placa' => 'PBA1234',
             'categoria_ingreso' => 'empresa',
             'estado_revision' => 'pendiente',
+            'ruta_documento' => 'validacion-documentos/empresa/matricula.pdf',
             'subido_por' => $admin->id,
-            'datos_documento' => ['placa' => 'ABC1235'],
-            'datos_oficiales' => ['placa' => 'ABC1235'],
+            'datos_documento' => ['placa' => 'PBA1235'],
+            'datos_oficiales' => ['placa' => 'PBA1235'],
             'comparacion' => [],
             'resumen_auditoria' => [],
-            'datos_ingreso' => ['id_vehiculo' => 'ABC1234', 'costo_adquisicion' => 15000],
+            'datos_ingreso' => ['id_vehiculo' => 'PBA1234', 'costo_adquisicion' => 15000],
             'alertas_criticas' => 1,
         ]);
 
@@ -50,8 +54,8 @@ class ValidacionEmpresaFlujoTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('ValidacionDocumentos/Show')
                 ->where('validacion.placa_discrepancia.hay_discrepancia', true)
-                ->where('validacion.placa_discrepancia.placa_ingresada', 'ABC1234')
-                ->where('validacion.placa_discrepancia.placa_matricula', 'ABC1235'),
+                ->where('validacion.placa_discrepancia.placa_ingresada', 'PBA1234')
+                ->where('validacion.placa_discrepancia.placa_matricula', 'PBA1235'),
             );
 
         // 2. Aprobar está bloqueado por discrepancia de placa
@@ -64,12 +68,12 @@ class ValidacionEmpresaFlujoTest extends TestCase
         // 3. Corregir placa limpia la discrepancia
         $this->actingAs($admin)
             ->patch(route('validacion-documentos.placa.update', $validacion), [
-                'placa' => 'abc-1235',
+                'placa' => 'pba-1235',
             ])
             ->assertSessionHasNoErrors()
             ->assertRedirect();
 
-        $this->assertSame('ABC1235', $validacion->fresh()->placa);
+        $this->assertSame('PBA1235', $validacion->fresh()->placa);
 
         $this->actingAs($admin)
             ->get(route('validacion-documentos.show', $validacion))
@@ -77,6 +81,109 @@ class ValidacionEmpresaFlujoTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->where('validacion.placa_discrepancia.hay_discrepancia', false),
             );
+    }
+
+    public function test_empresa_matricula_is_saved_and_manual_fallback_is_returned_when_gemini_fails(): void
+    {
+        Storage::fake('local');
+        Http::preventStrayRequests();
+        config([
+            'services.gemini.api_key' => 'test-gemini-api-key',
+            'services.gemini.model' => 'gemini-3.5-flash-lite',
+        ]);
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'error' => ['status' => 'UNAVAILABLE'],
+            ], 503),
+        ]);
+
+        $admin = $this->crearAdmin();
+        $validacion = ValidacionDocumento::create([
+            'placa' => 'PBA9988',
+            'categoria_ingreso' => 'empresa',
+            'estado_revision' => 'pendiente',
+            'subido_por' => $admin->id,
+            'datos_documento' => [],
+            'datos_oficiales' => [],
+            'comparacion' => [],
+            'resumen_auditoria' => [],
+            'datos_ingreso' => ['id_vehiculo' => 'PBA9988'],
+            'alertas_criticas' => 0,
+        ]);
+
+        $response = $this->actingAs($admin)
+            ->postJson(route('validacion-documentos.escanear.matricula', $validacion), [
+                'documento' => UploadedFile::fake()->create('matricula.pdf', 100, 'application/pdf'),
+            ]);
+
+        $response->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('archivo_guardado', true)
+            ->assertJsonPath('auditoria_completada', false)
+            ->assertJsonPath('message', 'AxisCloud no pudo completar la auditoría. Verifica los datos en el formulario manual.')
+            ->assertJsonPath('documento_url', route('validacion-documentos.documento', $validacion));
+
+        $rutaMatricula = $validacion->fresh()->ruta_documento;
+        $this->assertIsString($rutaMatricula);
+        Storage::disk('local')->assertExists($rutaMatricula);
+    }
+
+    public function test_empresa_decision_is_blocked_when_matricula_file_does_not_exist(): void
+    {
+        Storage::fake('local');
+        $admin = $this->crearAdmin();
+        $validacion = ValidacionDocumento::create([
+            'placa' => 'PBA9988',
+            'categoria_ingreso' => 'empresa',
+            'estado_revision' => 'pendiente',
+            'subido_por' => $admin->id,
+            'ruta_documento' => 'validacion-documentos/empresa/matricula.pdf',
+            'datos_documento' => [],
+            'datos_oficiales' => [],
+            'comparacion' => [],
+            'resumen_auditoria' => [],
+            'datos_ingreso' => ['id_vehiculo' => 'PBA9988'],
+            'alertas_criticas' => 0,
+        ]);
+
+        $this->actingAs($admin)
+            ->from(route('validacion-documentos.show', $validacion))
+            ->patch(route('validacion-documentos.decidir', $validacion), [
+                'decision' => 'rechazada',
+            ])
+            ->assertRedirect(route('validacion-documentos.show', $validacion))
+            ->assertSessionHasErrors('matricula');
+    }
+
+    public function test_empresa_decision_can_proceed_with_stored_matricula_without_audit_results(): void
+    {
+        Storage::fake('local');
+        Storage::disk('local')->put('validacion-documentos/empresa/matricula.pdf', 'matricula privada');
+        $admin = $this->crearAdmin();
+        $validacion = ValidacionDocumento::create([
+            'placa' => 'PBA9988',
+            'categoria_ingreso' => 'empresa',
+            'estado_revision' => 'pendiente',
+            'subido_por' => $admin->id,
+            'ruta_documento' => 'validacion-documentos/empresa/matricula.pdf',
+            'datos_documento' => [],
+            'datos_oficiales' => [],
+            'comparacion' => [],
+            'resumen_auditoria' => [],
+            'datos_ingreso' => ['id_vehiculo' => 'PBA9988'],
+            'alertas_criticas' => 0,
+        ]);
+
+        $response = $this->actingAs($admin)
+            ->patch(route('validacion-documentos.decidir', $validacion), [
+                'decision' => 'rechazada',
+            ]);
+
+        $response->assertRedirect(route('validacion-documentos.show', $validacion));
+        $this->assertDatabaseHas('validacion_documentos', [
+            'id' => $validacion->id,
+            'estado_revision' => 'rechazada',
+        ]);
     }
 
     public function test_empresa_can_save_manual_rtv_date_upload_rtv_pdf_and_update_llaves(): void

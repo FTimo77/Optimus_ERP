@@ -559,7 +559,26 @@ const exportarInventarioExcel = () => {
 
                                     <!-- Cuotas / Crédito -->
                                     <td v-if="puedeVerDatosFinancieros" class="whitespace-nowrap px-1.5 py-2">
-                                        <div class="flex flex-wrap items-center gap-1">
+                                        <div
+                                            v-if="auto.saldo_pendiente_lote !== null && auto.saldo_pendiente_lote !== undefined"
+                                            class="flex flex-wrap items-center gap-1"
+                                        >
+                                            <span
+                                                v-if="Number(auto.saldo_pendiente_lote) > 0.009"
+                                                class="inline-flex items-center whitespace-nowrap rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900"
+                                                :title="auto.lote_pago_resumen?.numero_lote ? `Saldo pendiente en lote ${auto.lote_pago_resumen.numero_lote}` : 'Saldo pendiente por placa en Pago a Proveedores'"
+                                            >
+                                                ⏳ {{ formatearMoneda(auto.saldo_pendiente_lote) }}
+                                            </span>
+                                            <span
+                                                v-else
+                                                class="inline-flex items-center whitespace-nowrap rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-green-700"
+                                                :title="auto.lote_pago_resumen?.numero_lote ? `Pagado en lote ${auto.lote_pago_resumen.numero_lote}` : 'Vehículo pagado en Pago a Proveedores'"
+                                            >
+                                                ✓ Pagado
+                                            </span>
+                                        </div>
+                                        <div v-else class="flex flex-wrap items-center gap-1">
                                             <span
                                                 v-if="auto.credito_vencido"
                                                 class="inline-flex items-center whitespace-nowrap rounded border border-red-300 bg-red-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-red-800"

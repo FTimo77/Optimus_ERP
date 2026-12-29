@@ -403,7 +403,11 @@ const seccionesNavegacion = computed(() => {
     }
 
     if (puedeVerDatosFinancieros.value) {
-        const saldoPend = Number(props.vehiculo.saldo_pendiente_pago || 0) > 0.009;
+        const saldoPendVal =
+            props.vehiculo.saldo_pendiente_lote !== null && props.vehiculo.saldo_pendiente_lote !== undefined
+                ? Number(props.vehiculo.saldo_pendiente_lote)
+                : Number(props.vehiculo.saldo_pendiente_pago || 0);
+        const saldoPend = saldoPendVal > 0.009;
         lista.push({
             id: 'sec-pagos',
             titulo: 'Pagos y Cuotas',

@@ -46,13 +46,19 @@ const props = defineProps({
 const cuvUrlActual = ref(props.validacion.cuv_url || null);
 const cedulaUrlActual = ref(props.validacion.cedula_url || null);
 const contratoUrlActual = ref(props.validacion.contrato_url || null);
+const documentoMatriculaUrlActual = ref(props.validacion.documento_url || null);
+const matriculaSubidaConfirmada = ref(Boolean(props.validacion.documento_url));
 const mostrarModalConstancia = ref(false);
 const mensajeConstancia = ref('');
 const mensajeAuditoriaEmpresa = ref('');
+const auditoriaEmpresaFallida = ref(false);
 
 const esEmpresa = computed(() => props.validacion.categoria_ingreso === 'empresa');
 const esNuevo = computed(() => props.validacion.categoria_ingreso === 'nuevos');
 const esEmpresaONuevo = computed(() => esEmpresa.value || esNuevo.value);
+const tieneMatriculaSubida = computed(() =>
+    Boolean(matriculaSubidaConfirmada.value || props.validacion.documento_url),
+);
 const esProveedorBanco = computed(() =>
     Boolean(props.validacion.proveedor?.es_tipo_banco || props.validacion.proveedor_es_tipo_banco),
 );
@@ -113,7 +119,7 @@ const estadoVisual = computed(() => {
 // =========================================================================
 const estadoPaso1 = computed(() => {
     if (placaDiscrepancia.value.hay_discrepancia) return 'alerta';
-    if (props.validacion.documento_url || esNuevo.value || (esEmpresa.value && esProveedorBanco.value)) return 'ok';
+    if (tieneMatriculaSubida.value || esNuevo.value || (esEmpresa.value && esProveedorBanco.value)) return 'ok';
     return 'pendiente';
 });
 
@@ -139,17 +145,19 @@ const resumenPaso1 = computed(() => {
     if (placaDiscrepancia.value.hay_discrepancia) {
         return 'Discrepancia crítica de placa detectada — requiere corrección';
     }
-    if (esNuevo.value && !props.validacion.documento_url) {
+    if (esNuevo.value && !tieneMatriculaSubida.value) {
         return 'Vehículo Nuevo (matrícula definitiva se completará en Inventario)';
     }
-    if (esEmpresa.value && esProveedorBanco.value && !props.validacion.documento_url) {
+    if (esEmpresa.value && esProveedorBanco.value && !tieneMatriculaSubida.value) {
         return 'Matrícula opcional — Proveedor Tipo Banco';
     }
-    if (props.validacion.documento_url) {
+    if (tieneMatriculaSubida.value) {
         const alertas = Number(props.validacion.alertas_criticas || 0);
         return alertas > 0
             ? `Matrícula cargada · ${alertas} alerta(s) en auditoría oficial`
-            : 'Matrícula cargada y validada sin discrepancias críticas';
+            : auditoriaEmpresaFallida.value
+                ? 'Matrícula cargada · auditoría automática fallida, revisión manual disponible'
+                : 'Matrícula cargada y validada sin discrepancias críticas';
     }
     return 'Pendiente subir matrícula y ejecutar auditoría';
 });
@@ -650,8 +658,18 @@ const corregirLecturaIa = (placaForzada = null) => {
     });
 };
 
-const onAuditoriaEmpresaExitosa = () => {
-    mensajeAuditoriaEmpresa.value = 'Matrícula escaneada y comparada correctamente. Los datos del expediente fueron actualizados.';
+const onMatriculaEmpresaGuardada = (respuesta) => {
+    matriculaSubidaConfirmada.value = true;
+    if (typeof respuesta?.documento_url === 'string') {
+        documentoMatriculaUrlActual.value = respuesta.documento_url;
+    }
+};
+
+const onAuditoriaEmpresaExitosa = (respuesta) => {
+    auditoriaEmpresaFallida.value = respuesta?.auditoria_completada === false;
+    mensajeAuditoriaEmpresa.value = auditoriaEmpresaFallida.value
+        ? ''
+        : 'Matrícula escaneada y comparada correctamente. Los datos del expediente fueron actualizados.';
     router.reload({
         only: ['validacion'],
         preserveScroll: true,
@@ -749,7 +767,12 @@ const onConstanciaGenerada = (contratoUrl) => {
                     <div v-if="mensajeConstancia" role="status" class="rounded-md border border-green-200 bg-green-50 p-4 text-sm text-green-800">
                         {{ mensajeConstancia }}
                     </div>
-                    <div v-if="mensajeAuditoriaEmpresa" role="status" class="rounded-md border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+                    <div
+                        v-if="mensajeAuditoriaEmpresa"
+                        role="status"
+                        class="rounded-md border p-4 text-sm"
+                        :class="auditoriaEmpresaFallida ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-green-200 bg-green-50 text-green-800'"
+                    >
                         {{ mensajeAuditoriaEmpresa }}
                     </div>
 
@@ -1285,6 +1308,7 @@ const onConstanciaGenerada = (contratoUrl) => {
                                                     : 'Escáner IA de Matrícula + Auditoría Oficial (Categoría Empresa)'
                                             "
                                             subtitulo="Sube la matrícula de este vehículo de Empresa para extraer sus datos con Gemini y compararlos contra AxisCloud, SRI, Autority, Fiscalía, SUPA y SATJE."
+                                            @file-saved="onMatriculaEmpresaGuardada"
                                             @success="onAuditoriaEmpresaExitosa"
                                         />
 
@@ -1316,7 +1340,7 @@ const onConstanciaGenerada = (contratoUrl) => {
                                                     </div>
                                                     <div class="flex items-center gap-3">
                                                         <span
-                                                            v-if="validacion.documento_url"
+                                                            v-if="tieneMatriculaSubida"
                                                             class="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800"
                                                         >
                                                             Cargada
@@ -1334,8 +1358,8 @@ const onConstanciaGenerada = (contratoUrl) => {
                                                             Pendiente de escaneo
                                                         </span>
                                                         <a
-                                                            v-if="validacion.documento_url"
-                                                            :href="validacion.documento_url"
+                                                            v-if="documentoMatriculaUrlActual"
+                                                            :href="documentoMatriculaUrlActual"
                                                             class="rounded-md bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                                                         >
                                                             Descargar matrícula
@@ -1554,6 +1578,7 @@ const onConstanciaGenerada = (contratoUrl) => {
                                     <DecisionHumanaCard
                                         :validacion="validacion"
                                         :tipos-contrato="tiposContrato"
+                                        :matricula-subida="tieneMatriculaSubida"
                                         @cuv-actualizado="(url) => (cuvUrlActual = url)"
                                     />
                                 </div>

@@ -30,6 +30,7 @@ class AuditoriaVehicularService
         UploadedFile $archivo,
         Closure $ejecutarAuditoriaCompleta,
         ?ValidacionDocumento $validacionExistente = null,
+        ?string $rutaDocumentoPersistido = null,
     ): JsonResponse {
         $resultadoOcr = $this->geminiOcrService->extraerDatosMatricula($archivo);
 
@@ -122,7 +123,9 @@ class AuditoriaVehicularService
         $resumenSupa = $this->procesarSupa($paquete, (string) $cedulaDoc);
         $resumenSatje = $this->procesarSatje($paquete, (string) $cedulaDoc);
 
-        $rutaDocumento = $archivo->store('validacion-documentos', config('filesystems.default', 'r2'));
+        $rutaDocumentoCreada = $rutaDocumentoPersistido === null;
+        $rutaDocumento = $rutaDocumentoPersistido
+            ?? $archivo->store('validacion-documentos', 'local');
         if (! is_string($rutaDocumento)) {
             Log::error('Uploaded vehicle document could not be stored for human review.', [
                 'plate' => $placa,
@@ -172,8 +175,12 @@ class AuditoriaVehicularService
                     'alertas_criticas' => $alertasCriticas,
                 ]);
 
-                if ($rutaAnterior !== null && $rutaAnterior !== $rutaDocumento) {
-                    Storage::disk(config('filesystems.default', 'r2'))->delete($rutaAnterior);
+                if (
+                    $rutaAnterior !== null
+                    && $rutaAnterior !== $rutaDocumento
+                    && Storage::disk('local')->exists($rutaAnterior)
+                ) {
+                    Storage::disk('local')->delete($rutaAnterior);
                 }
 
                 $validacion = $validacionExistente->fresh();
@@ -196,7 +203,7 @@ class AuditoriaVehicularService
                 ]);
             }
         } catch (Throwable $exception) {
-            if (! Storage::disk(config('filesystems.default', 'r2'))->delete($rutaDocumento)) {
+            if ($rutaDocumentoCreada && ! Storage::disk('local')->delete($rutaDocumento)) {
                 Log::warning('Registration document could not be removed after draft creation failed.', [
                     'plate' => $placa,
                     'file_path' => $rutaDocumento,

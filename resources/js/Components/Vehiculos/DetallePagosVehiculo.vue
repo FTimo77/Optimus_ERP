@@ -1,7 +1,7 @@
 <script setup>
 import { formatearMoneda } from '@/Composables/useInventarioVehiculos';
-import { useForm } from '@inertiajs/vue3';
-import { ref } from 'vue';
+import { Link, useForm } from '@inertiajs/vue3';
+import { computed, ref } from 'vue';
 
 const props = defineProps({
     vehiculo: {
@@ -9,6 +9,23 @@ const props = defineProps({
         required: true,
     },
 });
+
+const esPagoPorLote = computed(() => Boolean(props.vehiculo.lote_pago_resumen));
+const saldoMostrar = computed(() =>
+    props.vehiculo.saldo_pendiente_lote !== null && props.vehiculo.saldo_pendiente_lote !== undefined
+        ? Number(props.vehiculo.saldo_pendiente_lote)
+        : Number(props.vehiculo.saldo_pendiente_pago || 0),
+);
+const totalBaseMostrar = computed(() =>
+    esPagoPorLote.value
+        ? Number(props.vehiculo.lote_pago_resumen?.total_neto ?? props.vehiculo.costo_adquisicion ?? 0)
+        : Number(props.vehiculo.costo_adquisicion ?? 0),
+);
+const pagadoMostrar = computed(() =>
+    esPagoPorLote.value
+        ? Number(props.vehiculo.lote_pago_resumen?.monto_pagado ?? 0)
+        : Number(props.vehiculo.total_pagado ?? 0),
+);
 
 const hoyIso = new Date().toISOString().slice(0, 10);
 const abonoPagoForm = useForm({
@@ -46,24 +63,68 @@ const registrarAbonoVehiculo = () => {
             </span>
             <div class="flex flex-wrap items-center gap-2 text-xs font-semibold normal-case">
                 <span class="font-mono text-gray-700">
-                    Pagado: {{ formatearMoneda(vehiculo.total_pagado) }} / {{ formatearMoneda(vehiculo.costo_adquisicion) }}
+                    Pagado: {{ formatearMoneda(pagadoMostrar) }} / {{ formatearMoneda(totalBaseMostrar) }}
                 </span>
                 <span
-                    v-if="Number(vehiculo.saldo_pendiente_pago || 0) <= 0.009"
+                    v-if="saldoMostrar <= 0.009"
                     class="rounded-full bg-green-100 px-2.5 py-0.5 text-green-800"
                 >
-                    ✅ Cubierto 100%
+                    ✅ {{ esPagoPorLote ? 'Pagado' : 'Cubierto 100%' }}
                 </span>
                 <span
                     v-else
                     class="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-900"
                 >
-                    Saldo pendiente: {{ formatearMoneda(vehiculo.saldo_pendiente_pago) }}
+                    Saldo pendiente: {{ formatearMoneda(saldoMostrar) }}
                 </span>
             </div>
         </summary>
 
         <div class="space-y-4 border-t border-gray-200 p-4">
+            <div
+                v-if="esPagoPorLote"
+                class="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-gray-800"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <p class="font-bold uppercase text-amber-950">
+                            Saldo sincronizado desde Pago a Proveedores (Lote)
+                        </p>
+                        <p v-if="vehiculo.lote_pago_resumen?.numero_lote" class="mt-0.5 font-mono text-[11px] text-amber-900">
+                            Lote: {{ vehiculo.lote_pago_resumen.numero_lote }}
+                        </p>
+                    </div>
+                    <Link
+                        v-if="vehiculo.lote_pago_resumen?.id_lote_proveedor"
+                        :href="route('pago-proveedores.lotes.show', vehiculo.lote_pago_resumen.id_lote_proveedor)"
+                        class="rounded-md bg-gray-900 px-2.5 py-1 text-[11px] font-bold text-yellow-400 hover:bg-gray-800"
+                    >
+                        Ver lote →
+                    </Link>
+                </div>
+                <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div class="rounded border border-amber-200/80 bg-white px-2.5 py-1.5">
+                        <span class="block text-[10px] font-semibold uppercase text-gray-500">Total vehículo</span>
+                        <span class="font-mono font-bold text-gray-900">{{ formatearMoneda(totalBaseMostrar) }}</span>
+                    </div>
+                    <div class="rounded border border-amber-200/80 bg-white px-2.5 py-1.5">
+                        <span class="block text-[10px] font-semibold uppercase text-gray-500">Pagado en lote</span>
+                        <span class="font-mono font-bold text-emerald-700">{{ formatearMoneda(pagadoMostrar) }}</span>
+                    </div>
+                    <div class="rounded border border-amber-200/80 bg-white px-2.5 py-1.5">
+                        <span class="block text-[10px] font-semibold uppercase text-gray-500">Saldo pendiente</span>
+                        <span
+                            v-if="saldoMostrar <= 0.009"
+                            class="font-bold text-emerald-700"
+                        >
+                            ✓ Pagado
+                        </span>
+                        <span v-else class="font-mono font-bold text-amber-800">
+                            {{ formatearMoneda(saldoMostrar) }}
+                        </span>
+                    </div>
+                </div>
+            </div>
             <div
                 v-if="vehiculo.credito_detalle"
                 class="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950"
@@ -116,7 +177,7 @@ const registrarAbonoVehiculo = () => {
             </p>
 
             <form
-                v-if="Number(vehiculo.saldo_pendiente_pago || 0) > 0.009"
+                v-if="!esPagoPorLote && Number(vehiculo.saldo_pendiente_pago || 0) > 0.009"
                 class="space-y-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3"
                 @submit.prevent="registrarAbonoVehiculo"
             >

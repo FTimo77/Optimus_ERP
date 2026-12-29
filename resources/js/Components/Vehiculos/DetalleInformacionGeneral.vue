@@ -117,6 +117,18 @@ const subirContratoVehiculo = () => {
                         <td colspan="3" class="px-4 py-2.5 font-bold text-gray-900">
                             <span>{{ formatearMoneda(vehiculo.costo_adquisicion) }}</span>
                             <span
+                                v-if="vehiculo.saldo_pendiente_lote !== null && vehiculo.saldo_pendiente_lote !== undefined && Number(vehiculo.saldo_pendiente_lote) <= 0.009"
+                                class="ml-2 inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800"
+                            >
+                                ✓ Pagado
+                            </span>
+                            <span
+                                v-else-if="vehiculo.saldo_pendiente_lote !== null && vehiculo.saldo_pendiente_lote !== undefined"
+                                class="ml-2 inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900"
+                            >
+                                Saldo pendiente lote: {{ formatearMoneda(vehiculo.saldo_pendiente_lote) }}
+                            </span>
+                            <span
                                 v-if="vehiculo.tiene_descuento_multas || Number(vehiculo.descuento_multas || 0) > 0"
                                 class="ml-2 inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800"
                             >

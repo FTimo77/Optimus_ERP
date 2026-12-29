@@ -3489,3 +3489,39 @@ egistrarFormaPago acepta, para `credito`, las modalidades `abierto` (cuotas manu
   - `app/Http/Controllers/PagoProveedorController.php`
   - `resources/js/Pages/PagosProveedores/LoteShow.vue`
 - **Comandos requeridos en local:** `npm run build` (ejecutado).
+
+## 2026-12-29 — Validación de Documentos `empresa`: Matrícula Persistida y Decisión Manual ante Fallos de Auditoría
+
+- **Resumen funcional:**
+  - `ValidacionDocumentosController::escanearMatricula()` guarda primero la matrícula en disco privado `local` y persiste `ruta_documento` / `mime_type` en el expediente antes de llamar a Gemini o AxisCloud.
+  - Los errores o respuestas fallidas de auditoría devuelven HTTP 200 con `archivo_guardado: true`, `auditoria_completada: false` y la URL protegida de la matrícula; la UI conserva el archivo, muestra aviso ámbar y notifica a `Show.vue`.
+  - `Show.vue` pasa el estado de matrícula cargada a `DecisionHumanaCard.vue`; Aprobar y Rechazar se habilitan para `empresa` sin exigir auditoría exitosa, siempre que el archivo exista físicamente. El backend mantiene la regla para proveedores Tipo Banco.
+  - La descarga protegida busca primero la matrícula en `local` y mantiene lectura de rutas heredadas desde el disco configurado.
+- **Base de datos:** Sin nuevas migraciones ni cambios de esquema.
+- **Archivos modificados:**
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Services/VehiculoIngreso/AuditoriaVehicularService.php`
+  - `resources/js/Components/EscanerAuditoriaMatricula.vue`
+  - `resources/js/Components/ValidacionDocumentos/DecisionHumanaCard.vue`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/ValidacionEmpresaFlujoTest.php`
+- **Rutas, permisos y seguridad:** Se conserva `POST validacion-documentos.escanear.matricula` bajo autenticación/permisos existentes. Matrículas privadas en disco `local`; descargas mediante ruta protegida.
+- **Comandos requeridos en local:** `php artisan test --filter=ValidacionEmpresaFlujoTest`, `php -l` en controladores modificados y `npm run build`.
+
+
+---
+
+## 2026-12-29 — Inventario: Sincronización de Saldo Pendiente por Placa desde Pago a Proveedores (Lotes)
+
+- **Resumen funcional:**
+  - En `InventarioConsultaService` (consumido por `InventarioVehiculoController::index`), para vehículos de categoría **`empresa`** y **`nuevos`** (exclusivamente para roles financieros/admin con `puedeVerDatosFinancieros`; oculto a `Vendedor` sin ocultar otros campos comerciales), se calcula en lote (sin N+1) el saldo pendiente real por placa desde `lote_pago_asignaciones`, `lote_pagos_proveedores` y `asientos_contables` (`LoteProveedor::calcularDesgloseFiscalVehiculo`), exponiendo `saldo_pendiente_lote`, `saldo_pendiente_credito`, `total_neto_lote` y `lote_pago_resumen` (sincronizando también `saldo_pendiente_pago` y `total_pagado` cuando el vehículo pertenece a un lote). La categoría **`particular`** permanece intacta.
+  - En `Vehiculos/Inventario.vue` (columna **Crédito**), `DetalleInformacionGeneral.vue`, `DetalleVehiculoModal.vue` y `DetallePagosVehiculo.vue` se muestra el saldo pendiente por placa desde el lote (o badge verde **`✓ Pagado`** cuando es `0`), junto con acceso directo al lote en Pago a Proveedores.
+- **Base de datos:** Sin migraciones.
+- **Archivos modificados:**
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `resources/js/Pages/Vehiculos/Inventario.vue`
+  - `resources/js/Components/Vehiculos/DetalleVehiculoModal.vue`
+  - `resources/js/Components/Vehiculos/DetalleInformacionGeneral.vue`
+  - `resources/js/Components/Vehiculos/DetallePagosVehiculo.vue`
+- **Rutas, permisos y seguridad:** Sin nuevas rutas ni cambios en almacenamiento privado (`local`). Campos de saldo de lote omitidos del payload para roles sin permiso financiero (`Vendedor`).
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).

@@ -25,13 +25,15 @@ const props = defineProps({
     },
 });
 
-const emit = defineEmits(['file-selected', 'success', 'error']);
+const emit = defineEmits(['file-selected', 'file-saved', 'success', 'error']);
 
 const archivoMatricula = ref(null);
 const matriculaInput = ref(null);
 const escaneandoIA = ref(false);
 const errorAuditoria = ref('');
+const avisoContingencia = ref('');
 const erroresValidacionAuditoria = ref([]);
+const mensajeContingencia = '⚠ AxisCloud no pudo completar la auditoría. El archivo de la matrícula se guardó correctamente; puedes continuar y aprobar o rechazar el expediente revisando los datos manualmente.';
 
 const esArchivoMatriculaValido = (file) => {
     if (!file) return false;
@@ -62,6 +64,7 @@ const seleccionarMatricula = (event) => {
 
     archivoMatricula.value = file;
     errorAuditoria.value = '';
+    avisoContingencia.value = '';
     erroresValidacionAuditoria.value = [];
     emit('file-selected', archivoMatricula.value);
 };
@@ -75,6 +78,7 @@ const escanearYComparar = async () => {
 
     escaneandoIA.value = true;
     errorAuditoria.value = '';
+    avisoContingencia.value = '';
     erroresValidacionAuditoria.value = [];
 
     const formData = new FormData();
@@ -86,12 +90,19 @@ const escanearYComparar = async () => {
             .flat()
             .filter((mensaje) => typeof mensaje === 'string');
 
-        errorAuditoria.value = message;
+        if (respuesta?.archivo_guardado === true) {
+            avisoContingencia.value = mensajeContingencia;
+            errorAuditoria.value = '';
+            emit('file-saved', respuesta);
+        } else {
+            errorAuditoria.value = message;
+        }
         erroresValidacionAuditoria.value = errors;
         emit('error', {
             message,
             errors,
             manualReviewAvailable: respuesta?.manual_review_available === true,
+            fileSaved: respuesta?.archivo_guardado === true,
             file: archivoMatricula.value,
         });
     };
@@ -102,6 +113,13 @@ const escanearYComparar = async () => {
         });
 
         if (res.data && res.data.success) {
+            if (res.data.archivo_guardado === true) {
+                emit('file-saved', res.data);
+            }
+            if (res.data.auditoria_completada === false) {
+                avisoContingencia.value = mensajeContingencia;
+                errorAuditoria.value = '';
+            }
             emit('success', res.data);
         } else {
             manejarError(res.data, 'El servidor no devolvió una respuesta válida.');
@@ -119,6 +137,7 @@ const reset = () => {
     }
     archivoMatricula.value = null;
     errorAuditoria.value = '';
+    avisoContingencia.value = '';
     erroresValidacionAuditoria.value = [];
 };
 
@@ -178,6 +197,15 @@ defineExpose({ reset });
             class="mt-4 h-1.5 overflow-hidden rounded-full bg-gray-700"
         >
             <div class="h-full w-1/3 animate-pulse rounded-full bg-yellow-400" />
+        </div>
+
+        <div
+            v-if="avisoContingencia"
+            role="status"
+            aria-live="polite"
+            class="mt-3 rounded border border-amber-400 bg-amber-900/40 p-3 text-xs text-amber-100"
+        >
+            <p>{{ avisoContingencia }}</p>
         </div>
 
         <div

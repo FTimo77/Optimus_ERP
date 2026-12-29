@@ -17,6 +17,10 @@ const props = defineProps({
         type: [Number, String],
         default: null,
     },
+    matriculaSubida: {
+        type: Boolean,
+        default: false,
+    },
 });
 
 const emit = defineEmits(['cuv-actualizado']);
@@ -88,7 +92,8 @@ const esProveedorBanco = computed(() =>
     Boolean(props.validacion.proveedor?.es_tipo_banco || props.validacion.proveedor_es_tipo_banco),
 );
 const faltaCuvObligatorio = computed(() => esParticular.value && !tieneCuvSubido.value);
-const faltaMatriculaEmpresa = computed(() => esEmpresa.value && !esProveedorBanco.value && !props.validacion.documento_url);
+const tieneMatriculaSubida = computed(() => props.matriculaSubida || Boolean(props.validacion.documento_url));
+const faltaMatriculaEmpresa = computed(() => esEmpresa.value && !esProveedorBanco.value && !tieneMatriculaSubida.value);
 
 const irABloqueCuv = () => {
     const el = document.getElementById('bloque-cuv-ia');
