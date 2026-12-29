@@ -12,30 +12,34 @@ return new class extends Migration
             return;
         }
 
-        Schema::table('ordenes_pago_proveedores', static function (Blueprint $table): void {
+        $esSqlite = Schema::getConnection()->getDriverName() === 'sqlite';
+
+        if (! $esSqlite) {
             try {
-                $table->dropForeign('opp_proveedor_fk');
+                Schema::table('ordenes_pago_proveedores', static function (Blueprint $table): void {
+                    $table->dropForeign('opp_proveedor_fk');
+                });
             } catch (Throwable) {
                 // Ignorar si la FK no existe con ese nombre
             }
-        });
+        }
 
         Schema::table('ordenes_pago_proveedores', static function (Blueprint $table): void {
             $table->unsignedBigInteger('proveedor_id')->nullable()->change();
         });
 
-        Schema::table('ordenes_pago_proveedores', static function (Blueprint $table): void {
-            if (Schema::hasTable('proveedores')) {
-                try {
+        if (! $esSqlite && Schema::hasTable('proveedores')) {
+            try {
+                Schema::table('ordenes_pago_proveedores', static function (Blueprint $table): void {
                     $table->foreign('proveedor_id', 'opp_proveedor_fk')
                         ->references('id_proveedor')
                         ->on('proveedores')
                         ->nullOnDelete();
-                } catch (Throwable) {
-                    // Ignorar si la FK ya existe
-                }
+                });
+            } catch (Throwable) {
+                // Ignorar si la FK ya existe
             }
-        });
+        }
     }
 
     public function down(): void

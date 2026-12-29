@@ -43,7 +43,7 @@ class VehiculoIngresoController extends Controller
             'transmisiones' => Transmision::all(),
             'proveedores' => Proveedor::query()
                 ->orderBy('nombre')
-                ->get(['id_proveedor', 'nombre', 'ruc_cedula', 'cedula', 'tipo', 'ciudad']),
+                ->get(['id_proveedor', 'nombre', 'ruc_cedula', 'cedula', 'tipo', 'ciudad', 'lugares_retiro']),
             'success' => session('success'),
         ]);
     }
@@ -94,8 +94,23 @@ class VehiculoIngresoController extends Controller
     {
         set_time_limit(90);
 
+        $placaNormalizada = preg_replace(
+            '/[\s\-]+/',
+            '',
+            strtoupper(trim((string) $request->input('placa', ''))),
+        ) ?? '';
+
+        $request->merge(['placa' => $placaNormalizada]);
+
+        $validated = $request->validate([
+            'placa' => ['required', 'string', 'regex:/^[A-Z0-9]{5,10}$/'],
+        ], [
+            'placa.required' => 'Ingrese un número de placa.',
+            'placa.regex' => 'Ingrese un número de placa válido (5 a 10 caracteres alfanuméricos).',
+        ]);
+
         return $this->axisCloudService->consultarPorPlaca(
-            (string) $request->input('placa', ''),
+            (string) $validated['placa'],
             fn (string $placa, string $archivoTemp): int => $this->ejecutarConsultaAxis($placa, $archivoTemp),
         );
     }
@@ -250,12 +265,13 @@ class VehiculoIngresoController extends Controller
     {
         set_time_limit(45);
 
-        $validated = $request->validate([
-            'placa' => ['required', 'string', 'max:20'],
-        ]);
+        $placa = preg_replace(
+            '/[\s\-]+/',
+            '',
+            strtoupper(trim((string) $request->input('placa', ''))),
+        ) ?? '';
 
-        $placa = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) $validated['placa']) ?? '');
-        if ($placa === '') {
+        if ($placa === '' || preg_match('/^[A-Z0-9]{5,10}$/', $placa) !== 1) {
             return response()->json([
                 'success' => false,
                 'multas' => [
@@ -303,7 +319,11 @@ class VehiculoIngresoController extends Controller
         $salida = [];
         $codigo = 0;
 
-        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" 2>&1", $salida, $codigo);
+        exec(
+            sprintf('%s %s %s %s 2>&1', $nodeBin, escapeshellarg($scriptPath), escapeshellarg($placa), escapeshellarg($archivoTemp)),
+            $salida,
+            $codigo,
+        );
 
         return $codigo;
     }
@@ -326,11 +346,22 @@ class VehiculoIngresoController extends Controller
             : base_path('consultar_axis.cjs');
 
         $salidaConsola = [];
-        $cedulaArg = escapeshellarg($cedula);
         $flagSinAutority = $usaAuditoriaCompleta ? ' --sin-autority' : '';
         $codigoSalida = 0;
 
-        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" {$cedulaArg}{$flagSinAutority} 2>&1", $salidaConsola, $codigoSalida);
+        exec(
+            sprintf(
+                '%s %s %s %s %s%s 2>&1',
+                $nodeBin,
+                escapeshellarg($scriptPath),
+                escapeshellarg($placa),
+                escapeshellarg($archivoTemp),
+                escapeshellarg($cedula),
+                $flagSinAutority,
+            ),
+            $salidaConsola,
+            $codigoSalida,
+        );
 
         return $codigoSalida;
     }
@@ -349,7 +380,11 @@ class VehiculoIngresoController extends Controller
         $salidaAxis = [];
         $codigoSalidaAxis = 0;
 
-        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" 2>&1", $salidaAxis, $codigoSalidaAxis);
+        exec(
+            sprintf('%s %s %s %s 2>&1', $nodeBin, escapeshellarg($scriptPath), escapeshellarg($placa), escapeshellarg($archivoTemp)),
+            $salidaAxis,
+            $codigoSalidaAxis,
+        );
 
         return $codigoSalidaAxis;
     }

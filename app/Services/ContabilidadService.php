@@ -147,7 +147,8 @@ class ContabilidadService
             : null;
 
         // Regla 3: si el registro tiene proveedor con retenciones predeterminadas y no se especificaron manualmente, aplicarlas
-        if ($idProveedor !== null) {
+        // (salvo cuando el llamador indique explícitamente no aplicarlas, p. ej. pagos de lotes u órdenes de notaría)
+        if ($idProveedor !== null && ($payload['aplicar_retencion_proveedor_default'] ?? true) !== false) {
             $tieneIrExplicito = array_key_exists('retencion_ir_id', $payload) && $payload['retencion_ir_id'] !== null && $payload['retencion_ir_id'] !== '';
             $tieneIvaExplicito = array_key_exists('retencion_iva_id', $payload) && $payload['retencion_iva_id'] !== null && $payload['retencion_iva_id'] !== '';
 

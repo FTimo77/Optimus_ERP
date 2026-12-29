@@ -53,6 +53,9 @@ const mensajeAuditoriaEmpresa = ref('');
 const esEmpresa = computed(() => props.validacion.categoria_ingreso === 'empresa');
 const esNuevo = computed(() => props.validacion.categoria_ingreso === 'nuevos');
 const esEmpresaONuevo = computed(() => esEmpresa.value || esNuevo.value);
+const esProveedorBanco = computed(() =>
+    Boolean(props.validacion.proveedor?.es_tipo_banco || props.validacion.proveedor_es_tipo_banco),
+);
 
 const etiquetaCategoria = computed(() => {
     if (esEmpresa.value) return 'Empresa';
@@ -88,12 +91,15 @@ const firmasCompletas = computed(() => {
     return Boolean(cf.generacion_actas && cf.firma_nosotros && cf.firma_proveedor && cf.contrato_en_oficina);
 });
 
-const puedeEnviarListoParaRetirar = computed(
-    () =>
-        expedienteAprobado.value &&
-        pagoRegistrado.value &&
-        !props.validacion.listo_para_retirar_enviado,
-);
+const puedeEnviarListoParaRetirar = computed(() => {
+    if (props.validacion.listo_para_retirar_enviado) {
+        return false;
+    }
+    if (esEmpresa.value) {
+        return true;
+    }
+    return expedienteAprobado.value && pagoRegistrado.value;
+});
 
 const estadoVisual = computed(() => {
     if (!esEmpresa.value && props.validacion.estado_revision === 'aprobada' && !contratoUrlActual.value) {
@@ -107,7 +113,7 @@ const estadoVisual = computed(() => {
 // =========================================================================
 const estadoPaso1 = computed(() => {
     if (placaDiscrepancia.value.hay_discrepancia) return 'alerta';
-    if (props.validacion.documento_url || esNuevo.value) return 'ok';
+    if (props.validacion.documento_url || esNuevo.value || (esEmpresa.value && esProveedorBanco.value)) return 'ok';
     return 'pendiente';
 });
 
@@ -136,6 +142,9 @@ const resumenPaso1 = computed(() => {
     if (esNuevo.value && !props.validacion.documento_url) {
         return 'Vehículo Nuevo (matrícula definitiva se completará en Inventario)';
     }
+    if (esEmpresa.value && esProveedorBanco.value && !props.validacion.documento_url) {
+        return 'Matrícula opcional — Proveedor Tipo Banco';
+    }
     if (props.validacion.documento_url) {
         const alertas = Number(props.validacion.alertas_criticas || 0);
         return alertas > 0
@@ -159,12 +168,18 @@ const resumenPaso2 = computed(() => {
 
 const resumenPaso3 = computed(() => {
     if (pagoRegistrado.value) {
+        if (esEmpresa.value && props.validacion.es_ingreso_lote === false && props.validacion.comprobante_url && !props.validacion.tiene_factura) {
+            return 'Comprobante de pago registrado · Factura pendiente (puede subirse después)';
+        }
+        if (props.validacion.tiene_factura) return 'Factura registrada';
         if (props.validacion.credito) return 'Acuerdo de crédito registrado';
         const cant = Array.isArray(props.validacion.pagos) ? props.validacion.pagos.length : 0;
         return cant > 0 ? `${cant} comprobante(s) de pago registrado(s)` : 'Comprobante de pago registrado';
     }
     if (!expedienteAprobado.value) return 'Se habilita al aprobar el Paso 2';
-    return 'Pendiente registrar forma de pago y comprobante';
+    return esEmpresa.value && props.validacion.es_ingreso_lote === false
+        ? 'Pendiente subir comprobante de pago o factura'
+        : 'Pendiente registrar forma de pago y comprobante';
 });
 
 const esParticular = computed(() => !esEmpresaONuevo.value);
@@ -1246,11 +1261,29 @@ const onConstanciaGenerada = (contratoUrl) => {
 
                                     <!-- CONTENIDO PASO 1 PARA CATEGORÍA EMPRESA -->
                                     <template v-if="esEmpresa">
+                                        <div
+                                            v-if="esProveedorBanco"
+                                            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-950"
+                                        >
+                                            <div class="flex items-center gap-2">
+                                                <span class="rounded-full border border-sky-300 bg-white px-2.5 py-0.5 text-[11px] font-extrabold text-sky-900">
+                                                    🏦 Opcional — Proveedor Tipo Banco
+                                                </span>
+                                                <span>
+                                                    La subida y comparación de matrícula es opcional; puedes aprobar o rechazar el expediente directamente en el Paso 2.
+                                                </span>
+                                            </div>
+                                        </div>
+
                                         <EscanerAuditoriaMatricula
                                             v-if="validacion.estado_revision === 'pendiente'"
                                             :endpoint-url="route('validacion-documentos.escanear.matricula', validacion.id)"
                                             input-id-prefix="show-empresa-matricula"
-                                            titulo="Escáner IA de Matrícula + Auditoría Oficial (Categoría Empresa)"
+                                            :titulo="
+                                                esProveedorBanco
+                                                    ? 'Escáner IA de Matrícula (Opcional — Proveedor Tipo Banco)'
+                                                    : 'Escáner IA de Matrícula + Auditoría Oficial (Categoría Empresa)'
+                                            "
                                             subtitulo="Sube la matrícula de este vehículo de Empresa para extraer sus datos con Gemini y compararlos contra AxisCloud, SRI, Autority, Fiscalía, SUPA y SATJE."
                                             @success="onAuditoriaEmpresaExitosa"
                                         />
@@ -1268,7 +1301,15 @@ const onConstanciaGenerada = (contratoUrl) => {
                                             <div class="divide-y divide-gray-200">
                                                 <div class="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center">
                                                     <div>
-                                                        <p class="text-sm font-semibold text-gray-900">Matrícula vehicular</p>
+                                                        <div class="flex flex-wrap items-center gap-2">
+                                                            <p class="text-sm font-semibold text-gray-900">Matrícula vehicular</p>
+                                                            <span
+                                                                v-if="esProveedorBanco"
+                                                                class="rounded-full border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800"
+                                                            >
+                                                                Opcional — Proveedor Tipo Banco
+                                                            </span>
+                                                        </div>
                                                         <p class="text-xs text-gray-500">
                                                             Documento base auditado con IA y comparado contra AxisCloud.
                                                         </p>
@@ -1279,6 +1320,12 @@ const onConstanciaGenerada = (contratoUrl) => {
                                                             class="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800"
                                                         >
                                                             Cargada
+                                                        </span>
+                                                        <span
+                                                            v-else-if="esProveedorBanco"
+                                                            class="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800"
+                                                        >
+                                                            Opcional (Tipo Banco)
                                                         </span>
                                                         <span
                                                             v-else
@@ -2211,7 +2258,12 @@ const onConstanciaGenerada = (contratoUrl) => {
 
                                             <template v-else-if="puedeEnviarListoParaRetirar">
                                                 <p class="text-xs text-gray-700">
-                                                    El expediente está aprobado y tiene su comprobante de pago registrado. Usa el botón <strong>✓ Confirmar Listo para Retirar</strong> en la <strong>cabecera superior</strong> cuando desees enviarlo manualmente a <strong>Alistamiento</strong> para asignar Conductor.
+                                                    <template v-if="esEmpresa">
+                                                        Este expediente de categoría <strong>Empresa</strong> puede enviarse a retiro desde el inicio. Usa el botón <strong>✓ Confirmar Listo para Retirar</strong> en la <strong>cabecera superior</strong> cuando desees habilitarlo en <strong>Alistamiento</strong> para asignar Conductor.
+                                                    </template>
+                                                    <template v-else>
+                                                        El expediente está aprobado y tiene su comprobante de pago registrado. Usa el botón <strong>✓ Confirmar Listo para Retirar</strong> en la <strong>cabecera superior</strong> cuando desees enviarlo manualmente a <strong>Alistamiento</strong> para asignar Conductor.
+                                                    </template>
                                                 </p>
                                             </template>
 

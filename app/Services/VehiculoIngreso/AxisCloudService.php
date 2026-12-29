@@ -13,6 +13,7 @@ use App\Models\Transmision;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 
 class AxisCloudService
 {
@@ -23,36 +24,46 @@ class AxisCloudService
      */
     public function consultarPorPlaca(string $placaRaw, Closure $ejecutarScriptAxis): JsonResponse
     {
-        $placa = strtoupper(str_replace(['-', ' '], '', trim($placaRaw)));
+        $placa = preg_replace('/[\s\-]+/', '', strtoupper(trim($placaRaw))) ?? '';
 
-        if (! $placa) {
-            return response()->json(['success' => false, 'message' => 'Ingrese un número de placa.'], 422);
-        }
-
-        $archivoTemp = storage_path("app/axis_{$placa}.json");
-
-        if (file_exists($archivoTemp)) {
-            @unlink($archivoTemp);
-        }
-
-        $ejecutarScriptAxis($placa, $archivoTemp);
-
-        if (! file_exists($archivoTemp)) {
+        if ($placa === '' || preg_match('/^[A-Z0-9]{5,10}$/', $placa) !== 1) {
             return response()->json([
                 'success' => false,
-                'message' => 'Error al ejecutar Node al consultar AxisCloud.',
-            ], 500);
+                'message' => 'Ingrese un número de placa válido (5 a 10 caracteres alfanuméricos).',
+            ], 422);
         }
 
-        $jsonTexto = file_get_contents($archivoTemp);
-        @unlink($archivoTemp);
+        $token = bin2hex(random_bytes(12));
+        $archivoTemp = storage_path("app/axis_{$token}.json");
+
+        try {
+            $ejecutarScriptAxis($placa, $archivoTemp);
+
+            if (! file_exists($archivoTemp)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Error al consultar AxisCloud. Intente nuevamente.',
+                ], 500);
+            }
+
+            $jsonTexto = @file_get_contents($archivoTemp);
+        } finally {
+            if (file_exists($archivoTemp)) {
+                @unlink($archivoTemp);
+            }
+        }
 
         $respuestaExterna = is_string($jsonTexto) ? json_decode($jsonTexto, true) : null;
 
         if (isset($respuestaExterna['error_script'])) {
+            Log::warning('Error reportado por script de AxisCloud', [
+                'placa' => $placa,
+                'error_script' => mb_substr((string) $respuestaExterna['error_script'], 0, 500),
+            ]);
+
             return response()->json([
                 'success' => false,
-                'message' => 'Aviso de AxisCloud: '.$respuestaExterna['error_script'],
+                'message' => 'No se pudo obtener respuesta de AxisCloud en este momento. Puedes ingresar los datos manualmente.',
             ], 422);
         }
 

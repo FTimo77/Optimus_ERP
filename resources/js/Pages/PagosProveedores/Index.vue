@@ -48,6 +48,22 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    notariasAnticipos: {
+        type: Array,
+        default: () => [],
+    },
+    ivaVigente: {
+        type: Number,
+        default: 15,
+    },
+    retencionesIr: {
+        type: Array,
+        default: () => [],
+    },
+    retencionesIva: {
+        type: Array,
+        default: () => [],
+    },
     resumen: {
         type: Object,
         default: () => ({
@@ -183,11 +199,13 @@ const pagoForm = useForm({
     razon_social_emisor: '',
     subtotal_0: 0,
     subtotal_iva: 0,
-    porcentaje_iva: 15,
+    porcentaje_iva: props.ivaVigente,
     valor_iva: 0,
     total_factura: 0,
     retencion_ir_id: null,
     retencion_iva_id: null,
+    actualizar_retencion_proveedor: false,
+    datos_ocr_json: '',
     fecha_comprobante: '',
     nombre_pagador: '',
     beneficiario: '',
@@ -203,6 +221,11 @@ const abrirModalPago = (orden) => {
     ordenPagoActiva.value = orden;
     pagoForm.reset();
     pagoForm.clearErrors();
+    pagoForm.porcentaje_iva = props.ivaVigente;
+    pagoForm.retencion_ir_id = orden.proveedor_retencion_ir_id ? Number(orden.proveedor_retencion_ir_id) : null;
+    pagoForm.retencion_iva_id = orden.proveedor_retencion_iva_id ? Number(orden.proveedor_retencion_iva_id) : null;
+    pagoForm.razon_social_emisor = orden.proveedor_nombre || '';
+    pagoForm.monto_pago = Number(orden.monto || 0) > 0 ? Number(orden.monto).toFixed(2) : '';
     if (inputComprobante.value) inputComprobante.value.value = '';
 };
 
@@ -224,6 +247,43 @@ const confirmarPago = () => {
         },
     });
 };
+
+const ordenEditarMontoActiva = ref(null);
+const editarMontoForm = useForm({
+    monto: '',
+    observaciones: '',
+});
+
+const abrirModalEditarMonto = (orden) => {
+    if (orden.estado !== 'pendiente') return;
+    ordenEditarMontoActiva.value = orden;
+    editarMontoForm.reset();
+    editarMontoForm.clearErrors();
+    editarMontoForm.monto = Number(orden.monto || 0).toFixed(2);
+    editarMontoForm.observaciones = '';
+};
+
+const cerrarModalEditarMonto = () => {
+    if (editarMontoForm.processing) return;
+    ordenEditarMontoActiva.value = null;
+    editarMontoForm.clearErrors();
+};
+
+const confirmarEditarMonto = () => {
+    if (!ordenEditarMontoActiva.value) return;
+    editarMontoForm.patch(route('pagos-proveedores.monto.update', ordenEditarMontoActiva.value.id), {
+        preserveScroll: true,
+        onSuccess: () => {
+            ordenEditarMontoActiva.value = null;
+            editarMontoForm.reset();
+        },
+    });
+};
+
+const tieneReferenciaDistinta = (orden) =>
+    orden.monto_referencia !== null
+    && orden.monto_referencia !== undefined
+    && Math.abs(Number(orden.monto_referencia) - Number(orden.monto || 0)) > 0.009;
 
 const ordenAnularActiva = ref(null);
 const anularForm = useForm({
@@ -267,6 +327,210 @@ const claseEstado = (estado) => {
     if (estado === 'pagado') return 'border-emerald-300 bg-emerald-50 text-emerald-800';
     if (estado === 'anulado') return 'border-gray-300 bg-gray-100 text-gray-600';
     return 'border-amber-300 bg-amber-50 text-amber-900';
+};
+
+// ============================================================
+// Pago por Lote de Notaría (múltiples órdenes de la misma notaría)
+// ============================================================
+const ordenesSeleccionadasIds = ref([]);
+
+const ordenesSeleccionadasObjects = computed(() =>
+    ordenesOperativas.value.filter(
+        (o) => ordenesSeleccionadasIds.value.includes(o.id)
+            && o.estado === 'pendiente'
+            && o.notaria_id !== null,
+    ),
+);
+
+const notariaSeleccionadaId = computed(() =>
+    ordenesSeleccionadasObjects.value.length > 0
+        ? Number(ordenesSeleccionadasObjects.value[0].notaria_id)
+        : null,
+);
+
+const notariaSeleccionadaInfo = computed(() => {
+    if (notariaSeleccionadaId.value === null) return null;
+    return (props.notariasAnticipos || []).find((n) => Number(n.id) === notariaSeleccionadaId.value) || null;
+});
+
+const totalLoteNotariaSeleccionado = computed(() =>
+    Number(
+        ordenesSeleccionadasObjects.value
+            .reduce((acc, o) => acc + Number(o.monto || 0), 0)
+            .toFixed(2),
+    ),
+);
+
+const saldoFavorNotariaSeleccionada = computed(() =>
+    Number(notariaSeleccionadaInfo.value?.saldo_disponible || 0),
+);
+
+const puedeSeleccionarOrdenNotaria = (orden) => {
+    if (orden.estado !== 'pendiente' || !orden.notaria_id) return false;
+    if (notariaSeleccionadaId.value === null) return true;
+    return Number(orden.notaria_id) === notariaSeleccionadaId.value;
+};
+
+const toggleSeleccionOrden = (orden) => {
+    if (!puedeSeleccionarOrdenNotaria(orden)) return;
+    const idx = ordenesSeleccionadasIds.value.indexOf(orden.id);
+    if (idx === -1) {
+        ordenesSeleccionadasIds.value.push(orden.id);
+    } else {
+        ordenesSeleccionadasIds.value.splice(idx, 1);
+    }
+};
+
+const limpiarSeleccionNotaria = () => {
+    ordenesSeleccionadasIds.value = [];
+};
+
+const modalPagoLoteNotariaAbierto = ref(false);
+const loteNotariaForm = useForm({
+    orden_ids: [],
+    aplicar_anticipo: false,
+    comprobante_pago: null,
+    archivo_factura: null,
+    numero_factura: '',
+    clave_acceso_sri: '',
+    fecha_emision_factura: '',
+    ruc_emisor: '',
+    razon_social_emisor: '',
+    subtotal_0: 0,
+    subtotal_iva: 0,
+    porcentaje_iva: props.ivaVigente,
+    valor_iva: 0,
+    total_factura: 0,
+    retencion_ir_id: null,
+    retencion_iva_id: null,
+    actualizar_retencion_proveedor: false,
+    datos_ocr_json: '',
+    fecha_comprobante: '',
+    nombre_pagador: '',
+    beneficiario: '',
+    numero_comprobante: '',
+    monto_pago: '',
+    banco_comprobante: '',
+    lectura_manual_forzada: false,
+    datos_ocr_comprobante: '',
+    observaciones: '',
+});
+
+const porcentajeIrLoteNotaria = computed(() => {
+    const id = Number(loteNotariaForm.retencion_ir_id || 0);
+    if (!id) return 0;
+    const f = (props.retencionesIr || []).find((r) => Number(r.id) === id);
+    return f ? Number(f.porcentaje || 0) : 0;
+});
+
+const porcentajeIvaRetLoteNotaria = computed(() => {
+    const id = Number(loteNotariaForm.retencion_iva_id || 0);
+    if (!id) return 0;
+    const f = (props.retencionesIva || []).find((r) => Number(r.id) === id);
+    return f ? Number(f.porcentaje || 0) : 0;
+});
+
+const baseTotalLoteNotariaConFactura = computed(() => {
+    const totalFac = Number(loteNotariaForm.total_factura || 0);
+    if (totalFac > 0) {
+        const baseIr = Math.max(0, Number(loteNotariaForm.subtotal_0 || 0)) + Math.max(0, Number(loteNotariaForm.subtotal_iva || 0));
+        const valIr = Number(((baseIr * porcentajeIrLoteNotaria.value) / 100).toFixed(2));
+        const valRetIva = Number(((Math.max(0, Number(loteNotariaForm.valor_iva || 0)) * porcentajeIvaRetLoteNotaria.value) / 100).toFixed(2));
+        return Math.max(0, Number((totalFac - valIr - valRetIva).toFixed(2)));
+    }
+    return totalLoteNotariaSeleccionado.value;
+});
+
+const anticipoAAplicarLoteNotaria = computed(() => {
+    if (!loteNotariaForm.aplicar_anticipo) return 0;
+    return Number(
+        Math.min(saldoFavorNotariaSeleccionada.value, baseTotalLoteNotariaConFactura.value).toFixed(2),
+    );
+});
+
+const netoTransferirLoteNotaria = computed(() =>
+    Math.max(0, Number((baseTotalLoteNotariaConFactura.value - anticipoAAplicarLoteNotaria.value).toFixed(2))),
+);
+
+const abrirModalPagoLoteNotaria = () => {
+    if (!ordenesSeleccionadasObjects.value.length) return;
+    loteNotariaForm.reset();
+    loteNotariaForm.clearErrors();
+    loteNotariaForm.porcentaje_iva = props.ivaVigente;
+    loteNotariaForm.retencion_ir_id = notariaSeleccionadaInfo.value?.retencion_ir_id
+        ? Number(notariaSeleccionadaInfo.value.retencion_ir_id)
+        : null;
+    loteNotariaForm.retencion_iva_id = notariaSeleccionadaInfo.value?.retencion_iva_id
+        ? Number(notariaSeleccionadaInfo.value.retencion_iva_id)
+        : null;
+    loteNotariaForm.razon_social_emisor = notariaSeleccionadaInfo.value?.nombre
+        || ordenesSeleccionadasObjects.value[0]?.proveedor_nombre
+        || '';
+    loteNotariaForm.orden_ids = ordenesSeleccionadasObjects.value.map((o) => o.id);
+    loteNotariaForm.aplicar_anticipo = saldoFavorNotariaSeleccionada.value > 0;
+    loteNotariaForm.monto_pago = netoTransferirLoteNotaria.value.toFixed(2);
+    modalPagoLoteNotariaAbierto.value = true;
+};
+
+const cerrarModalPagoLoteNotaria = () => {
+    if (loteNotariaForm.processing) return;
+    modalPagoLoteNotariaAbierto.value = false;
+    loteNotariaForm.clearErrors();
+};
+
+const confirmarPagoLoteNotaria = () => {
+    loteNotariaForm.orden_ids = ordenesSeleccionadasObjects.value.map((o) => o.id);
+    loteNotariaForm.post(route('pagos-proveedores.notarias.pagar-lote'), {
+        forceFormData: true,
+        preserveScroll: true,
+        onSuccess: () => {
+            modalPagoLoteNotariaAbierto.value = false;
+            ordenesSeleccionadasIds.value = [];
+            loteNotariaForm.reset();
+        },
+    });
+};
+
+// ============================================================
+// Valor a favor (Anticipos) para Notarías
+// ============================================================
+const notariasConSaldoFavor = computed(() =>
+    (props.notariasAnticipos || []).filter((n) => Number(n.saldo_disponible || 0) > 0),
+);
+
+const modalAnticipoAbierto = ref(false);
+const inputComprobanteAnticipo = ref(null);
+const anticipoForm = useForm({
+    notaria_id: '',
+    monto: '',
+    descripcion: '',
+    comprobante: null,
+});
+
+const abrirModalAnticipo = (notariaIdPreseleccionada = '') => {
+    anticipoForm.reset();
+    anticipoForm.clearErrors();
+    anticipoForm.notaria_id = notariaIdPreseleccionada ? String(notariaIdPreseleccionada) : (props.notariasAnticipos[0]?.id ? String(props.notariasAnticipos[0].id) : '');
+    if (inputComprobanteAnticipo.value) inputComprobanteAnticipo.value.value = '';
+    modalAnticipoAbierto.value = true;
+};
+
+const cerrarModalAnticipo = () => {
+    if (anticipoForm.processing) return;
+    modalAnticipoAbierto.value = false;
+    anticipoForm.clearErrors();
+};
+
+const guardarAnticipoNotaria = () => {
+    anticipoForm.post(route('pagos-proveedores.notarias.anticipos.store'), {
+        forceFormData: true,
+        preserveScroll: true,
+        onSuccess: () => {
+            modalAnticipoAbierto.value = false;
+            anticipoForm.reset();
+            if (inputComprobanteAnticipo.value) inputComprobanteAnticipo.value.value = '';
+        },
+    });
 };
 </script>
 
@@ -745,6 +1009,7 @@ const claseEstado = (estado) => {
                                         <th class="px-3 py-2.5 text-left">Proveedor</th>
                                         <th class="px-3 py-2.5 text-left">Fecha lote</th>
                                         <th class="px-3 py-2.5 text-center">Vehículos</th>
+                                        <th class="px-3 py-2.5 text-right">IVA</th>
                                         <th class="px-3 py-2.5 text-right">Total lote</th>
                                         <th class="px-3 py-2.5 text-right">Pagado</th>
                                         <th class="px-3 py-2.5 text-right">Saldo pendiente</th>
@@ -766,14 +1031,33 @@ const claseEstado = (estado) => {
                                         <td class="whitespace-nowrap px-3 py-2.5 text-center font-bold text-gray-900">
                                             {{ lote.vehiculos_count }}
                                         </td>
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono">
+                                            <span
+                                                v-if="!lote.tiene_alguna_factura"
+                                                class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-sans text-[10px] font-bold text-amber-900"
+                                            >
+                                                Factura no subida
+                                            </span>
+                                            <div v-else class="inline-flex flex-col items-end">
+                                                <span class="font-semibold text-indigo-800">
+                                                    {{ formatoMoneda(lote.total_iva_lote ?? 0) }}
+                                                </span>
+                                                <span
+                                                    v-if="!lote.tiene_facturas_completas"
+                                                    class="mt-0.5 rounded bg-amber-100 px-1.5 py-0.2 font-sans text-[9px] font-bold text-amber-900"
+                                                >
+                                                    Falta factura
+                                                </span>
+                                            </div>
+                                        </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-bold text-gray-900">
-                                            {{ formatoMoneda(lote.monto_total) }}
+                                            {{ formatoMoneda(lote.total_lote ?? lote.monto_total) }}
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-emerald-700">
                                             {{ formatoMoneda(lote.monto_pagado) }}
                                         </td>
-                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold" :class="lote.saldo_pendiente > 0 ? 'text-red-700' : 'text-emerald-700'">
-                                            {{ formatoMoneda(lote.saldo_pendiente) }}
+                                        <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold" :class="(lote.total_saldo_lote ?? lote.saldo_pendiente) > 0 ? 'text-red-700' : 'text-emerald-700'">
+                                            {{ formatoMoneda(lote.total_saldo_lote ?? lote.saldo_pendiente) }}
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-center">
                                             <span
@@ -799,7 +1083,7 @@ const claseEstado = (estado) => {
                                         </td>
                                     </tr>
                                     <tr v-if="!lotesFiltrados.length">
-                                        <td colspan="9" class="px-4 py-10 text-center text-xs text-gray-500">
+                                        <td colspan="10" class="px-4 py-10 text-center text-xs text-gray-500">
                                             No hay lotes de vehículos registrados con los filtros actuales.
                                         </td>
                                     </tr>
@@ -811,6 +1095,68 @@ const claseEstado = (estado) => {
 
                 <!-- PESTAÑA 1: ÓRDENES DE PAGO -->
                 <template v-if="pestanaActiva === 'ordenes'">
+
+                <!-- Aviso informativo + Saldos a favor de notarías -->
+                <div class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-2xs">
+                    <div class="space-y-1.5">
+                        <p class="font-semibold">
+                            ℹ️ <strong>El valor mostrado de la notaría es una tarifa de referencia.</strong> El monto a pagar es editable antes de registrar el pago. También puedes seleccionar <strong>varias órdenes pendientes de la misma notaría</strong> para saldarlas en un solo pago por lote.
+                        </p>
+                        <div v-if="notariasConSaldoFavor.length" class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-[11px] font-bold text-emerald-900">Saldos a favor disponibles:</span>
+                            <span
+                                v-for="n in notariasConSaldoFavor"
+                                :key="n.id"
+                                class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900"
+                            >
+                                {{ n.nombre }}: <span class="font-mono">{{ formatoMoneda(n.saldo_disponible) }}</span>
+                            </span>
+                        </div>
+                    </div>
+                    <button
+                        v-if="notariasAnticipos.length"
+                        type="button"
+                        class="shrink-0 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-emerald-800"
+                        @click="abrirModalAnticipo()"
+                    >
+                        + Registrar saldo a favor (Notaría)
+                    </button>
+                </div>
+
+                <!-- Barra contextual de Pago por Lote de Notaría -->
+                <div
+                    v-if="ordenesSeleccionadasObjects.length > 0"
+                    class="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-indigo-400 bg-indigo-50 px-4 py-3 text-xs text-indigo-950 shadow-sm"
+                >
+                    <div class="space-y-0.5">
+                        <p class="font-extrabold">
+                            {{ ordenesSeleccionadasObjects.length }} orden(es) seleccionada(s) — {{ notariaSeleccionadaInfo?.nombre || ordenesSeleccionadasObjects[0]?.proveedor_nombre }}
+                        </p>
+                        <p>
+                            Total a pagar en lote:
+                            <strong class="font-mono text-sm text-indigo-900">{{ formatoMoneda(totalLoteNotariaSeleccionado) }}</strong>
+                            <span v-if="saldoFavorNotariaSeleccionada > 0" class="ms-2 font-bold text-emerald-800">
+                                · Saldo a favor disponible: {{ formatoMoneda(saldoFavorNotariaSeleccionada) }}
+                            </span>
+                        </p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button
+                            type="button"
+                            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50"
+                            @click="limpiarSeleccionNotaria"
+                        >
+                            Limpiar selección
+                        </button>
+                        <button
+                            type="button"
+                            class="rounded-lg bg-gray-900 px-3.5 py-1.5 text-[11px] font-extrabold text-yellow-400 shadow-xs hover:bg-gray-800"
+                            @click="abrirModalPagoLoteNotaria"
+                        >
+                            Pagar lote seleccionado ({{ ordenesSeleccionadasObjects.length }}) →
+                        </button>
+                    </div>
+                </div>
 
                 <!-- Filtros -->
                 <form
@@ -884,6 +1230,9 @@ const claseEstado = (estado) => {
                         <table class="min-w-full divide-y divide-gray-200 text-xs">
                             <thead class="bg-gray-900 text-[11px] font-bold uppercase tracking-wide text-yellow-400">
                                 <tr>
+                                    <th class="px-2 py-2.5 text-center" title="Selecciona varias órdenes pendientes de la misma notaría para pagarlas en lote">
+                                        Lote
+                                    </th>
                                     <th class="px-3 py-2.5 text-left">N° Orden</th>
                                     <th class="px-3 py-2.5 text-left">Vehículo / Placa</th>
                                     <th class="px-3 py-2.5 text-left">Concepto / Factura</th>
@@ -898,7 +1247,28 @@ const claseEstado = (estado) => {
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-gray-100">
-                                <tr v-for="orden in ordenesOperativas" :key="orden.id" class="hover:bg-gray-50/80">
+                                <tr
+                                    v-for="orden in ordenesOperativas"
+                                    :key="orden.id"
+                                    class="hover:bg-gray-50/80"
+                                    :class="ordenesSeleccionadasIds.includes(orden.id) ? 'bg-indigo-50/60' : ''"
+                                >
+                                    <td class="whitespace-nowrap px-2 py-2.5 text-center">
+                                        <input
+                                            v-if="orden.estado === 'pendiente' && orden.notaria_id"
+                                            type="checkbox"
+                                            :checked="ordenesSeleccionadasIds.includes(orden.id)"
+                                            :disabled="!puedeSeleccionarOrdenNotaria(orden)"
+                                            :title="
+                                                puedeSeleccionarOrdenNotaria(orden)
+                                                    ? 'Seleccionar para pago en lote de esta notaría'
+                                                    : 'Solo puedes agrupar órdenes pendientes de la misma notaría'
+                                            "
+                                            class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                            @change="toggleSeleccionOrden(orden)"
+                                        />
+                                        <span v-else class="text-gray-300">—</span>
+                                    </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 font-mono font-bold text-gray-900">
                                         {{ orden.numero_orden }}
                                     </td>
@@ -912,7 +1282,15 @@ const claseEstado = (estado) => {
                                         <span v-else class="text-gray-400">—</span>
                                     </td>
                                     <td class="px-3 py-2.5">
-                                        <p class="font-semibold text-gray-900">{{ orden.concepto }}</p>
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <p class="font-semibold text-gray-900">{{ orden.concepto }}</p>
+                                            <span
+                                                v-if="orden.categoria_pago === 'matricula'"
+                                                class="inline-flex items-center rounded-full border border-sky-300 bg-sky-50 px-2 py-0.2 text-[9px] font-extrabold uppercase text-sky-800"
+                                            >
+                                                🪪 Matrícula
+                                            </span>
+                                        </div>
                                         <p v-if="orden.tipo_contrato || orden.numero_factura" class="text-[11px] text-gray-500">
                                             {{ orden.tipo_contrato || '' }}{{ orden.numero_factura ? ` · Fac. ${orden.numero_factura}` : '' }}
                                         </p>
@@ -924,16 +1302,50 @@ const claseEstado = (estado) => {
                                         </p>
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-gray-700">
-                                        {{ formatoMoneda(orden.subtotal) }}
+                                        <div>{{ formatoMoneda(orden.subtotal) }}</div>
+                                        <div
+                                            v-if="orden.tiene_factura_subida && (Number(orden.subtotal_0 || 0) > 0 && Number(orden.subtotal_iva || 0) > 0)"
+                                            class="text-[10px] text-gray-400"
+                                        >
+                                            0%: {{ formatoMoneda(orden.subtotal_0) }} · Grav.: {{ formatoMoneda(orden.subtotal_iva) }}
+                                        </div>
                                     </td>
-                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-indigo-800">
-                                        {{ formatoMoneda(orden.iva) }}
+                                    <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono">
+                                        <span
+                                            v-if="!orden.tiene_factura_subida"
+                                            class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-sans text-[10px] font-bold text-amber-900"
+                                        >
+                                            Factura no subida
+                                        </span>
+                                        <span v-else class="text-indigo-800">
+                                            {{ formatoMoneda(orden.iva) }}
+                                        </span>
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-amber-800">
                                         {{ formatoMoneda(orden.retencion) }}
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold text-gray-900">
-                                        {{ formatoMoneda(orden.monto) }}
+                                        <div class="inline-flex flex-col items-end">
+                                            <div class="inline-flex items-center gap-1.5">
+                                                <span>{{ formatoMoneda(orden.monto) }}</span>
+                                                <button
+                                                    v-if="orden.estado === 'pendiente'"
+                                                    type="button"
+                                                    title="Editar monto a pagar según factura de notaría / cantidad de hojas"
+                                                    class="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-900 transition hover:bg-amber-100"
+                                                    @click="abrirModalEditarMonto(orden)"
+                                                >
+                                                    <span>✏️</span>
+                                                    <span>Editar monto</span>
+                                                </button>
+                                            </div>
+                                            <span
+                                                v-if="tieneReferenciaDistinta(orden)"
+                                                class="mt-0.5 font-mono text-[10px] font-normal text-gray-500"
+                                            >
+                                                Ref.: {{ formatoMoneda(orden.monto_referencia) }}
+                                            </span>
+                                        </div>
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5 text-center">
                                         <span
@@ -968,6 +1380,15 @@ const claseEstado = (estado) => {
                                                 Anular
                                             </button>
                                             <a
+                                                v-if="orden.factura_url"
+                                                :href="orden.factura_url"
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                class="rounded border border-purple-300 bg-purple-50 px-2.5 py-1 text-[11px] font-bold text-purple-800 hover:bg-purple-100"
+                                            >
+                                                Ver factura
+                                            </a>
+                                            <a
                                                 v-if="orden.comprobante_url"
                                                 :href="orden.comprobante_url"
                                                 target="_blank"
@@ -987,7 +1408,7 @@ const claseEstado = (estado) => {
                                     </td>
                                 </tr>
                                 <tr v-if="!ordenesOperativas.length">
-                                    <td colspan="11" class="px-4 py-10 text-center text-xs text-gray-500">
+                                    <td colspan="12" class="px-4 py-10 text-center text-xs text-gray-500">
                                         No hay órdenes de pago que coincidan con los filtros actuales.
                                     </td>
                                 </tr>
@@ -1005,7 +1426,7 @@ const claseEstado = (estado) => {
             class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
             @click.self="cerrarModalPago"
         >
-            <div class="w-full max-w-md overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+            <div class="w-full max-w-2xl overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
                 <div class="flex items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
                     <div>
                         <h3 class="text-sm font-extrabold text-yellow-400">
@@ -1020,7 +1441,19 @@ const claseEstado = (estado) => {
                     </button>
                 </div>
 
-                <form class="max-h-[80vh] space-y-4 overflow-y-auto p-5" @submit.prevent="confirmarPago">
+                <form class="max-h-[82vh] space-y-4 overflow-y-auto p-5" @submit.prevent="confirmarPago">
+                    <LectorFacturaIA
+                        :form="pagoForm"
+                        :iva-vigente="ivaVigente"
+                        :retenciones-ir="retencionesIr"
+                        :retenciones-iva="retencionesIva"
+                        campo-total="monto_pago"
+                        modulo="pagos_proveedores"
+                    />
+                    <p v-if="pagoForm.errors.archivo_factura" class="text-xs font-bold text-red-600">
+                        {{ pagoForm.errors.archivo_factura }}
+                    </p>
+
                     <LectorComprobanteForm
                         :form="pagoForm"
                         modulo="pagos_proveedores"
@@ -1031,11 +1464,6 @@ const claseEstado = (estado) => {
                     <p v-if="pagoForm.errors.comprobante_pago" class="text-xs font-bold text-red-600">
                         {{ pagoForm.errors.comprobante_pago }}
                     </p>
-
-                    <LectorFacturaIA
-                        :form="pagoForm"
-                        modulo="pagos_proveedores"
-                    />
 
                     <div>
                         <label for="pp-obs" class="block text-xs font-bold text-gray-700">
@@ -1069,6 +1497,96 @@ const claseEstado = (estado) => {
                             class="rounded-md bg-emerald-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                         >
                             {{ pagoForm.processing ? 'Guardando...' : 'Confirmar pago' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Modal Editar Monto de Orden -->
+        <div
+            v-if="ordenEditarMontoActiva"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
+            @click.self="cerrarModalEditarMonto"
+        >
+            <div class="w-full max-w-md overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
+                    <div>
+                        <h3 class="text-sm font-extrabold text-yellow-400">
+                            ✏️ Editar monto — {{ ordenEditarMontoActiva.numero_orden }}
+                        </h3>
+                        <p class="text-[11px] text-gray-300">
+                            {{ ordenEditarMontoActiva.proveedor_nombre }}
+                            <span v-if="ordenEditarMontoActiva.placa"> · {{ ordenEditarMontoActiva.placa }}</span>
+                        </p>
+                    </div>
+                    <button type="button" class="text-lg text-gray-300 hover:text-white" @click="cerrarModalEditarMonto">
+                        &times;
+                    </button>
+                </div>
+
+                <form class="space-y-4 p-5" @submit.prevent="confirmarEditarMonto">
+                    <div class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-950">
+                        <p>
+                            Tarifa de referencia:
+                            <strong class="font-mono">
+                                {{ formatoMoneda(ordenEditarMontoActiva.monto_referencia ?? ordenEditarMontoActiva.monto) }}
+                            </strong>
+                        </p>
+                        <p class="mt-0.5 text-[11px] text-blue-800">
+                            Ajusta el valor final según la factura de la notaría y la cantidad de hojas.
+                        </p>
+                    </div>
+
+                    <div>
+                        <label for="pp-edit-monto" class="block text-xs font-bold text-gray-700">
+                            Monto final a pagar ($) *
+                        </label>
+                        <input
+                            id="pp-edit-monto"
+                            v-model="editarMontoForm.monto"
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            required
+                            class="mt-1 block w-full rounded-md border-gray-300 font-mono text-sm font-bold shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="editarMontoForm.errors.monto" class="mt-1 text-xs font-bold text-red-600">
+                            {{ editarMontoForm.errors.monto }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label for="pp-edit-obs" class="block text-xs font-bold text-gray-700">
+                            Detalle / Motivo del ajuste (opcional)
+                        </label>
+                        <input
+                            id="pp-edit-obs"
+                            v-model="editarMontoForm.observaciones"
+                            type="text"
+                            maxlength="1000"
+                            placeholder="Ej. N.º de hojas (6) / Factura notaría #001-002-004521"
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="editarMontoForm.errors.observaciones" class="mt-1 text-xs font-bold text-red-600">
+                            {{ editarMontoForm.errors.observaciones }}
+                        </p>
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+                        <button
+                            type="button"
+                            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                            @click="cerrarModalEditarMonto"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="editarMontoForm.processing || Number(editarMontoForm.monto) <= 0"
+                            class="rounded-md bg-gray-900 px-4 py-1.5 text-xs font-bold text-yellow-400 hover:bg-gray-800 disabled:opacity-50"
+                        >
+                            {{ editarMontoForm.processing ? 'Guardando...' : 'Guardar monto' }}
                         </button>
                     </div>
                 </form>
@@ -1133,6 +1651,240 @@ const claseEstado = (estado) => {
                             class="rounded-md bg-red-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
                         >
                             {{ anularForm.processing ? 'Anulando...' : 'Confirmar anulación' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Modal Pagar Lote de Notaría -->
+        <div
+            v-if="modalPagoLoteNotariaAbierto"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
+            @click.self="cerrarModalPagoLoteNotaria"
+        >
+            <div class="w-full max-w-2xl overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
+                    <div>
+                        <h3 class="text-sm font-extrabold text-yellow-400">
+                            Pagar lote de notaría ({{ ordenesSeleccionadasObjects.length }} órdenes)
+                        </h3>
+                        <p class="text-[11px] text-gray-300">
+                            {{ notariaSeleccionadaInfo?.nombre || ordenesSeleccionadasObjects[0]?.proveedor_nombre }} · Total órdenes: {{ formatoMoneda(totalLoteNotariaSeleccionado) }}
+                        </p>
+                    </div>
+                    <button type="button" class="text-lg text-gray-300 hover:text-white" @click="cerrarModalPagoLoteNotaria">
+                        &times;
+                    </button>
+                </div>
+
+                <form class="max-h-[82vh] space-y-4 overflow-y-auto p-5" @submit.prevent="confirmarPagoLoteNotaria">
+                    <div class="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs">
+                        <div
+                            v-for="ord in ordenesSeleccionadasObjects"
+                            :key="ord.id"
+                            class="flex items-center justify-between gap-2"
+                        >
+                            <span class="font-mono font-bold text-gray-800">
+                                {{ ord.numero_orden }} <span v-if="ord.placa" class="text-gray-500">({{ ord.placa }})</span>
+                            </span>
+                            <span class="font-mono font-semibold text-gray-900">{{ formatoMoneda(ord.monto) }}</span>
+                        </div>
+                    </div>
+
+                    <LectorFacturaIA
+                        :form="loteNotariaForm"
+                        :iva-vigente="ivaVigente"
+                        :retenciones-ir="retencionesIr"
+                        :retenciones-iva="retencionesIva"
+                        campo-total="monto_pago"
+                        modulo="pagos_proveedores"
+                    />
+                    <p v-if="loteNotariaForm.errors.archivo_factura" class="text-xs font-bold text-red-600">
+                        {{ loteNotariaForm.errors.archivo_factura }}
+                    </p>
+
+                    <div
+                        v-if="saldoFavorNotariaSeleccionada > 0"
+                        class="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950"
+                    >
+                        <label class="flex cursor-pointer items-start gap-2.5">
+                            <input
+                                v-model="loteNotariaForm.aplicar_anticipo"
+                                type="checkbox"
+                                class="mt-0.5 h-4 w-4 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600"
+                            />
+                            <div>
+                                <p class="font-extrabold">
+                                    Aplicar saldo a favor disponible ({{ formatoMoneda(saldoFavorNotariaSeleccionada) }})
+                                </p>
+                                <p class="mt-0.5 text-[11px]">
+                                    Se descontará <strong>{{ formatoMoneda(anticipoAAplicarLoteNotaria) }}</strong> · Neto a transferir:
+                                    <strong class="font-mono">{{ formatoMoneda(netoTransferirLoteNotaria) }}</strong>
+                                </p>
+                            </div>
+                        </label>
+                    </div>
+
+                    <div class="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950">
+                        <span class="font-semibold">Neto a cubrir con comprobante:</span>
+                        <strong class="ms-1 font-mono text-sm">{{ formatoMoneda(netoTransferirLoteNotaria) }}</strong>
+                    </div>
+
+                    <LectorComprobanteForm
+                        :form="loteNotariaForm"
+                        modulo="pagos_proveedores"
+                        campo-monto="monto_pago"
+                        campo-archivo="comprobante_pago"
+                        :requerido="netoTransferirLoteNotaria > 0.009"
+                    />
+                    <p v-if="loteNotariaForm.errors.comprobante_pago" class="text-xs font-bold text-red-600">
+                        {{ loteNotariaForm.errors.comprobante_pago }}
+                    </p>
+                    <p v-if="loteNotariaForm.errors.orden_ids" class="text-xs font-bold text-red-600">
+                        {{ loteNotariaForm.errors.orden_ids }}
+                    </p>
+
+                    <div>
+                        <label for="pp-lote-not-obs" class="block text-xs font-bold text-gray-700">
+                            Observaciones (opcional)
+                        </label>
+                        <textarea
+                            id="pp-lote-not-obs"
+                            v-model="loteNotariaForm.observaciones"
+                            rows="2"
+                            maxlength="2000"
+                            placeholder="Ej. Transferencia única consolidada para trámites notariales de la semana"
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+                        <button
+                            type="button"
+                            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                            @click="cerrarModalPagoLoteNotaria"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="loteNotariaForm.processing || (netoTransferirLoteNotaria > 0.009 && !loteNotariaForm.comprobante_pago)"
+                            class="rounded-md bg-emerald-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {{ loteNotariaForm.processing ? 'Procesando lote...' : 'Confirmar pago de lote' }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Modal Registrar Saldo a Favor / Anticipo (Notaría) -->
+        <div
+            v-if="modalAnticipoAbierto"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
+            @click.self="cerrarModalAnticipo"
+        >
+            <div class="w-full max-w-md overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b-4 border-emerald-500 bg-gray-900 px-5 py-3.5 text-white">
+                    <div>
+                        <h3 class="text-sm font-extrabold text-emerald-300">
+                            Registrar saldo a favor (Anticipo a Notaría)
+                        </h3>
+                        <p class="text-[11px] text-gray-300">
+                            Se acredita al proveedor independiente de la notaría para descontar en futuros pagos.
+                        </p>
+                    </div>
+                    <button type="button" class="text-lg text-gray-300 hover:text-white" @click="cerrarModalAnticipo">
+                        &times;
+                    </button>
+                </div>
+
+                <form class="space-y-4 p-5" @submit.prevent="guardarAnticipoNotaria">
+                    <div>
+                        <label for="ant-notaria" class="block text-xs font-bold text-gray-700">
+                            Notaría *
+                        </label>
+                        <select
+                            id="ant-notaria"
+                            v-model="anticipoForm.notaria_id"
+                            required
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        >
+                            <option value="" disabled>Seleccione una notaría...</option>
+                            <option v-for="n in notariasAnticipos" :key="n.id" :value="String(n.id)">
+                                {{ n.nombre }}{{ n.numero_notaria ? ` (${n.numero_notaria})` : '' }} — Saldo actual: {{ formatoMoneda(n.saldo_disponible) }}
+                            </option>
+                        </select>
+                        <p v-if="anticipoForm.errors.notaria_id" class="mt-1 text-xs font-bold text-red-600">
+                            {{ anticipoForm.errors.notaria_id }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label for="ant-monto" class="block text-xs font-bold text-gray-700">
+                            Monto del anticipo ($) *
+                        </label>
+                        <input
+                            id="ant-monto"
+                            v-model="anticipoForm.monto"
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            required
+                            placeholder="0.00"
+                            class="mt-1 block w-full rounded-md border-gray-300 font-mono text-sm font-bold shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="anticipoForm.errors.monto" class="mt-1 text-xs font-bold text-red-600">
+                            {{ anticipoForm.errors.monto }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label for="ant-desc" class="block text-xs font-bold text-gray-700">
+                            Descripción / Referencia (opcional)
+                        </label>
+                        <input
+                            id="ant-desc"
+                            v-model="anticipoForm.descripcion"
+                            type="text"
+                            maxlength="255"
+                            placeholder="Ej. Fondo rotativo para escrituras / Pago adelantado"
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                    </div>
+
+                    <div>
+                        <label for="ant-comprobante" class="block text-xs font-bold text-gray-700">
+                            Comprobante de respaldo (opcional, almacenamiento privado)
+                        </label>
+                        <input
+                            id="ant-comprobante"
+                            ref="inputComprobanteAnticipo"
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,.pdf"
+                            class="mt-1 block w-full text-xs text-gray-600 file:mr-2 file:rounded file:border-0 file:bg-gray-900 file:px-2.5 file:py-1.5 file:text-[11px] file:font-semibold file:text-yellow-400"
+                            @change="anticipoForm.comprobante = $event.target.files?.[0] || null"
+                        />
+                        <p v-if="anticipoForm.errors.comprobante" class="mt-1 text-xs font-bold text-red-600">
+                            {{ anticipoForm.errors.comprobante }}
+                        </p>
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+                        <button
+                            type="button"
+                            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                            @click="cerrarModalAnticipo"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="anticipoForm.processing"
+                            class="rounded-md bg-emerald-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                            {{ anticipoForm.processing ? 'Guardando...' : 'Guardar saldo a favor' }}
                         </button>
                     </div>
                 </form>

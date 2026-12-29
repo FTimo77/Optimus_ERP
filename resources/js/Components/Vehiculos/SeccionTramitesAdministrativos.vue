@@ -1,7 +1,7 @@
 <script setup>
 import LectorComprobanteForm from '@/Components/Comprobantes/LectorComprobanteForm.vue';
 import VerificarTraspasoModal from '@/Components/Vehiculos/VerificarTraspasoModal.vue';
-import { router, useForm } from '@inertiajs/vue3';
+import { Link, router, useForm } from '@inertiajs/vue3';
 import { computed, ref, watch } from 'vue';
 
 const props = defineProps({
@@ -12,6 +12,39 @@ const props = defineProps({
 });
 
 const tramites = computed(() => props.vehiculo.tramites_administrativos || {});
+const esEmpresaNuevos = computed(() =>
+    ['nuevos', 'nuevo', 'empresa_nuevos', 'empresa_nuevo'].includes(
+        String(props.vehiculo.metodo_ingreso || '').trim().toLowerCase(),
+    ),
+);
+const ordenMatricula = computed(() => tramites.value.orden_pago_matricula || null);
+const modalOrdenMatriculaAbierto = ref(false);
+const ordenMatriculaForm = useForm({
+    monto: '',
+    observaciones: '',
+});
+
+const abrirModalOrdenMatricula = () => {
+    if (ordenMatricula.value) return;
+    ordenMatriculaForm.reset();
+    ordenMatriculaForm.clearErrors();
+    modalOrdenMatriculaAbierto.value = true;
+};
+
+const cerrarModalOrdenMatricula = () => {
+    if (ordenMatriculaForm.processing) return;
+    modalOrdenMatriculaAbierto.value = false;
+};
+
+const enviarOrdenPagoMatricula = () => {
+    ordenMatriculaForm.post(route('vehiculos.orden-pago-matricula.store', props.vehiculo.id_vehiculo), {
+        preserveScroll: true,
+        onSuccess: () => {
+            modalOrdenMatriculaAbierto.value = false;
+            ordenMatriculaForm.reset();
+        },
+    });
+};
 const modalVerificarAbierto = ref(false);
 const mensajeConfirmacion = ref('');
 const hoyIso = new Date().toISOString().slice(0, 10);
@@ -146,6 +179,94 @@ const formatearDinero = (valor) =>
                 ✅ {{ mensajeConfirmacion }}
             </div>
 
+            <!-- FLUJO EXCLUSIVO PARA VEHÍCULOS NUEVOS (EMPRESA NUEVOS): Orden de Pago de Matrícula -->
+            <template v-if="esEmpresaNuevos">
+                <div class="rounded-xl border border-sky-200 bg-sky-50/50 p-4">
+                    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                            <h5 class="text-xs font-extrabold uppercase tracking-wide text-sky-950">
+                                🪪 Orden de Pago de Matrícula (Vehículo Nuevo)
+                            </h5>
+                            <p class="mt-0.5 text-[11px] text-sky-900/85">
+                                Genera una orden de pago en <strong>Pago a Proveedores</strong> para gestionar y saldar la matrícula de este vehículo nuevo.
+                            </p>
+                        </div>
+
+                        <button
+                            v-if="!ordenMatricula"
+                            type="button"
+                            class="shrink-0 rounded-lg bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-xs transition hover:bg-gray-800"
+                            @click="abrirModalOrdenMatricula"
+                        >
+                            Generar orden de pago de matrícula
+                        </button>
+                        <button
+                            v-else
+                            type="button"
+                            disabled
+                            class="shrink-0 cursor-not-allowed rounded-lg border border-gray-300 bg-gray-100 px-4 py-2 text-xs font-bold text-gray-500"
+                        >
+                            Orden ya generada
+                        </button>
+                    </div>
+
+                    <!-- Estado de la orden ya generada -->
+                    <div
+                        v-if="ordenMatricula"
+                        class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-3"
+                        :class="ordenMatricula.estado === 'pagado' ? 'border-emerald-300' : 'border-amber-300'"
+                    >
+                        <div class="space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-mono text-xs font-extrabold text-gray-900">
+                                    {{ ordenMatricula.numero_orden }}
+                                </span>
+                                <span
+                                    class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold"
+                                    :class="
+                                        ordenMatricula.estado === 'pagado'
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                            : 'border-amber-300 bg-amber-50 text-amber-900'
+                                    "
+                                >
+                                    {{ ordenMatricula.estado === 'pagado' ? '✓ Pagada' : '⏳ Pendiente de pago' }}
+                                </span>
+                                <span class="font-mono text-xs font-black text-gray-900">
+                                    {{ formatearDinero(ordenMatricula.monto) }}
+                                </span>
+                            </div>
+                            <p v-if="ordenMatricula.observaciones" class="text-[11px] text-gray-600">
+                                {{ ordenMatricula.observaciones }}
+                            </p>
+                            <p class="text-[10px] text-gray-500">
+                                Emitida: {{ ordenMatricula.fecha_emision || '—' }}
+                                <span v-if="ordenMatricula.fecha_pago"> · Pagada: {{ ordenMatricula.fecha_pago }}</span>
+                            </p>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                            <Link
+                                :href="route('pagos-proveedores.index')"
+                                class="rounded-md bg-gray-900 px-3 py-1.5 text-[11px] font-bold text-yellow-400 hover:bg-gray-800"
+                            >
+                                Ver en Pago a Proveedores →
+                            </Link>
+                            <a
+                                v-if="ordenMatricula.comprobante_url"
+                                :href="ordenMatricula.comprobante_url"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                            >
+                                🧾 Ver comprobante
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </template>
+
+            <!-- FLUJO HABITUAL PARA PARTICULAR Y EMPRESA (INTACTO) -->
+            <template v-else>
             <!-- Selectores de solicitud de trámites -->
             <form
                 class="flex flex-col gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3.5 sm:flex-row sm:items-center sm:justify-between"
@@ -363,6 +484,89 @@ const formatearDinero = (valor) =>
                 >
                     🔍 Verificar propietario (Ya somos nosotros)
                 </button>
+            </div>
+            </template>
+        </div>
+
+        <!-- Modal compacto: Generar Orden de Pago de Matrícula (Solo Vehículos Nuevos) -->
+        <div
+            v-if="modalOrdenMatriculaAbierto"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
+            @click.self="cerrarModalOrdenMatricula"
+        >
+            <div class="w-full max-w-md overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-3.5 text-white">
+                    <div>
+                        <h3 class="text-sm font-extrabold text-yellow-400">
+                            🪪 Generar orden de pago de matrícula
+                        </h3>
+                        <p class="text-[11px] text-gray-300">
+                            Vehículo {{ vehiculo.id_vehiculo }} · Se enviará al módulo Pago a Proveedores
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        class="text-lg text-gray-300 hover:text-white"
+                        @click="cerrarModalOrdenMatricula"
+                    >
+                        &times;
+                    </button>
+                </div>
+
+                <form class="space-y-4 p-5" @submit.prevent="enviarOrdenPagoMatricula">
+                    <div>
+                        <label for="orden-mat-monto" class="block text-xs font-bold text-gray-700">
+                            Valor / Monto a pagar ($) *
+                        </label>
+                        <input
+                            id="orden-mat-monto"
+                            v-model="ordenMatriculaForm.monto"
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            required
+                            placeholder="Ej. 350.00"
+                            class="mt-1 block w-full rounded-md border-gray-300 font-mono text-sm font-bold shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="ordenMatriculaForm.errors.monto" class="mt-1 text-xs font-bold text-red-600">
+                            {{ ordenMatriculaForm.errors.monto }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label for="orden-mat-obs" class="block text-xs font-bold text-gray-700">
+                            Observaciones (opcional)
+                        </label>
+                        <textarea
+                            id="orden-mat-obs"
+                            v-model="ordenMatriculaForm.observaciones"
+                            rows="2"
+                            maxlength="500"
+                            placeholder="Ej. Matrícula inicial ANT / GAD / detalle del trámite"
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="ordenMatriculaForm.errors.observaciones" class="mt-1 text-xs font-bold text-red-600">
+                            {{ ordenMatriculaForm.errors.observaciones }}
+                        </p>
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+                        <button
+                            type="button"
+                            class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                            @click="cerrarModalOrdenMatricula"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="ordenMatriculaForm.processing || Number(ordenMatriculaForm.monto) <= 0"
+                            class="rounded-md bg-gray-900 px-4 py-1.5 text-xs font-extrabold text-yellow-400 hover:bg-gray-800 disabled:opacity-50"
+                        >
+                            {{ ordenMatriculaForm.processing ? 'Generando...' : 'Generar orden de pago' }}
+                        </button>
+                    </div>
+                </form>
             </div>
         </div>
 

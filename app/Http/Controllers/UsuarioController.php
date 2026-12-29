@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -76,6 +77,77 @@ class UsuarioController extends Controller
             'patiosDisponibles' => $patiosDisponibles,
             'success' => session('success'),
         ]);
+    }
+
+    public function store(Request $request): RedirectResponse
+    {
+        abort_unless(
+            $request->user()?->hasRole('Administrador'),
+            403,
+            'Solo el Administrador puede crear usuarios.',
+        );
+
+        $request->merge([
+            'name' => trim((string) $request->input('name', '')),
+            'email' => mb_strtolower(trim((string) $request->input('email', '')), 'UTF-8'),
+        ]);
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],
+            'password' => ['required', 'string', 'confirmed', 'min:8'],
+            'role' => ['required', 'string', 'exists:roles,name'],
+            'es_jefe_patio' => ['nullable', 'boolean'],
+            'patio_ids' => ['nullable', 'array'],
+            'patio_ids.*' => ['integer', 'exists:patios,id_patio'],
+        ], [
+            'name.required' => 'El nombre del usuario es obligatorio.',
+            'email.required' => 'El correo electrónico es obligatorio.',
+            'email.email' => 'Ingresa un correo electrónico válido.',
+            'email.unique' => 'Ya existe un usuario registrado con este correo electrónico.',
+            'password.required' => 'La contraseña es obligatoria.',
+            'password.confirmed' => 'La confirmación de contraseña no coincide.',
+            'password.min' => 'La contraseña debe tener al menos 8 caracteres.',
+            'role.required' => 'Debes seleccionar un rol para el usuario.',
+            'role.exists' => 'El rol seleccionado no es válido.',
+        ]);
+
+        $esJefePatio = $validated['role'] === 'Vendedor' && $request->boolean('es_jefe_patio');
+        $patioIds = array_values(array_unique(array_map('intval', $validated['patio_ids'] ?? [])));
+
+        if ($esJefePatio && $patioIds === []) {
+            throw ValidationException::withMessages([
+                'patio_ids' => 'Debes asignar al menos un patio a cargo cuando activas el flag de Jefe de Patio para un Vendedor.',
+            ]);
+        }
+
+        DB::transaction(function () use ($validated, $esJefePatio, $patioIds): void {
+            $rolModelo = Role::query()->where('name', $validated['role'])->firstOrFail();
+
+            $datosUsuario = [
+                'name' => $validated['name'],
+                'email' => $validated['email'],
+                'password' => Hash::make($validated['password']),
+                'role_id' => $rolModelo->id,
+            ];
+
+            if (Schema::hasColumn('users', 'es_jefe_patio')) {
+                $datosUsuario['es_jefe_patio'] = $esJefePatio;
+            }
+
+            if ($esJefePatio && $patioIds !== []) {
+                $datosUsuario['id_patio'] = $patioIds[0];
+            }
+
+            $user = User::create($datosUsuario);
+            $user->syncRoles([$rolModelo->name]);
+
+            if ($esJefePatio && Schema::hasTable('user_patios')) {
+                $user->patiosACargo()->sync($patioIds);
+            }
+        });
+
+        return back()->with('success', 'Usuario creado correctamente.');
     }
 
     public function actualizarRol(Request $request, User $user): RedirectResponse

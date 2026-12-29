@@ -2304,8 +2304,8 @@ class AlistamientoController extends Controller
 
                         CostoVehiculoService::registrarDesdeOrigenExterno(
                             $vehiculoBloqueado,
-                            'Alistamiento - Servicios',
-                            $solBloqueada->id,
+                            $servicioEtapa2 !== null ? 'Alistamiento - Etapa 2' : 'Alistamiento - Servicios',
+                            $servicioEtapa2 !== null ? $servicioEtapa2->id : $solBloqueada->id,
                             [
                                 'user_id' => $usuario->id,
                                 'proveedor_id' => $proveedor->id_proveedor,

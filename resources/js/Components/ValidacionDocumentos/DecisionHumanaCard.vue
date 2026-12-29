@@ -84,8 +84,11 @@ watch(
 );
 
 const tieneCuvSubido = computed(() => Boolean(cuvSubido.value || props.validacion.cuv_url || resultadoCuv.value?.cuv_url));
+const esProveedorBanco = computed(() =>
+    Boolean(props.validacion.proveedor?.es_tipo_banco || props.validacion.proveedor_es_tipo_banco),
+);
 const faltaCuvObligatorio = computed(() => esParticular.value && !tieneCuvSubido.value);
-const faltaMatriculaEmpresa = computed(() => esEmpresa.value && !props.validacion.documento_url);
+const faltaMatriculaEmpresa = computed(() => esEmpresa.value && !esProveedorBanco.value && !props.validacion.documento_url);
 
 const irABloqueCuv = () => {
     const el = document.getElementById('bloque-cuv-ia');

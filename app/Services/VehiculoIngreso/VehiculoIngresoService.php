@@ -76,6 +76,7 @@ class VehiculoIngresoService
         $validated = $request->validate([
             'id_vehiculo' => ['required', 'string', 'max:20', 'unique:vehiculos,id_vehiculo'],
             'categoria_ingreso' => ['nullable', 'string', 'in:particular,empresa'],
+            'es_ingreso_lote' => ['nullable', 'boolean'],
             'validacion_id' => ['nullable', 'integer', 'exists:validacion_documentos,id'],
             'comentario_solicitud' => ['nullable', 'string', 'max:2000'],
             'ultima_fecha_revision' => [
@@ -137,7 +138,7 @@ class VehiculoIngresoService
                     : []),
             ],
             'forma_pago' => [
-                in_array($request->input('categoria_ingreso') ?? 'particular', ['particular', 'empresa'], true) ? 'required' : 'nullable',
+                ($request->input('categoria_ingreso') ?? 'particular') === 'particular' ? 'required' : 'nullable',
                 'string',
                 'in:contado,credito,cuotas_contado,cuotas',
             ],
@@ -152,6 +153,9 @@ class VehiculoIngresoService
         ]);
 
         $categoriaIngreso = $validated['categoria_ingreso'] ?? 'particular';
+        if ($categoriaIngreso === 'empresa') {
+            $validated['forma_pago'] = null;
+        }
         $tieneDescuentoMultas = $categoriaIngreso === 'particular'
             && (bool) ($validated['tiene_descuento_multas'] ?? false);
         $validated['tiene_descuento_multas'] = $tieneDescuentoMultas;
@@ -278,7 +282,10 @@ class VehiculoIngresoService
 
                 $vehiculo = Vehiculo::create($validated);
 
-                if (in_array($categoriaIngreso, ['empresa', 'nuevos'], true) && ! empty($vehiculo->id_proveedor)) {
+                $esIngresoLoteDirecto = $categoriaIngreso !== 'empresa'
+                    || (bool) ($validated['es_ingreso_lote'] ?? true);
+
+                if (in_array($categoriaIngreso, ['empresa', 'nuevos'], true) && $esIngresoLoteDirecto && ! empty($vehiculo->id_proveedor)) {
                     LoteProveedor::registrarVehiculoEnLote(
                         (int) $vehiculo->id_proveedor,
                         $vehiculo->created_at ?? now(),
@@ -504,15 +511,22 @@ class VehiculoIngresoService
                     ]);
                 }
 
+                $esIngresoLoteAuditoria = ($validacionBloqueada->categoria_ingreso ?? '') !== 'empresa'
+                    || (bool) ($datosIngreso['es_ingreso_lote'] ?? true);
+
                 $validacionBloqueada->update([
                     'estado_revision' => 'pendiente',
-                    'forma_pago' => $datosIngreso['forma_pago'] ?? $validacionBloqueada->forma_pago,
+                    'es_ingreso_lote' => $esIngresoLoteAuditoria,
+                    'forma_pago' => $validacionBloqueada->categoria_ingreso === 'empresa'
+                        ? null
+                        : ($datosIngreso['forma_pago'] ?? $validacionBloqueada->forma_pago),
                     'datos_ingreso' => $datosIngreso,
                     'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,
                 ]);
 
                 if (
                     in_array($validacionBloqueada->categoria_ingreso ?? '', ['empresa', 'nuevos'], true)
+                    && $esIngresoLoteAuditoria
                     && ! empty($datosIngreso['id_proveedor'])
                 ) {
                     LoteProveedor::registrarVehiculoEnLote(
@@ -704,9 +718,15 @@ class VehiculoIngresoService
                     ['requiere_documento' => true, 'cantidad_documentos' => 1],
                 );
 
+                $esIngresoLote = array_key_exists('es_ingreso_lote', $validated) && $validated['es_ingreso_lote'] !== null
+                    ? (bool) $validated['es_ingreso_lote']
+                    : true;
+
                 $validacion = ValidacionDocumento::create([
                     'placa' => $placa,
                     'categoria_ingreso' => 'empresa',
+                    'es_ingreso_lote' => $esIngresoLote,
+                    'factura_pendiente' => false,
                     'id_tipo_contrato' => $tipoContratoCompraVenta->id_tipo_contrato,
                     'lugar_retiro' => isset($validated['lugar_retiro']) && trim((string) $validated['lugar_retiro']) !== ''
                         ? trim((string) $validated['lugar_retiro'])
@@ -733,36 +753,96 @@ class VehiculoIngresoService
                     ]],
                     'alertas_criticas' => 0,
                     'estado_revision' => 'pendiente',
-                    'forma_pago' => $validated['forma_pago'] ?? null,
+                    'forma_pago' => null,
                     'subido_por' => $request->user()->id,
                     'datos_ingreso' => [...$validated, 'imagenes' => []],
                     'comentario_solicitud' => $comentarioSolicitud === '' ? null : $comentarioSolicitud,
                 ]);
 
-                $rutasImagenesTemporales = [];
-                foreach ($imagenes as $imagen) {
-                    $rutaImagen = $imagen->store("validacion-documentos/{$validacion->id}/imagenes", config('filesystems.default', 'r2'));
+                $estadoInicial = Estado_vehiculo::firstOrCreate(['nombre' => 'En Alistamiento']);
+                $tipoVehiculoNombre = isset($validated['tipo_vehiculo']) && is_string($validated['tipo_vehiculo']) && trim($validated['tipo_vehiculo']) !== ''
+                    ? trim($validated['tipo_vehiculo'])
+                    : null;
+                $servicioNombre = isset($validated['servicio']) && is_string($validated['servicio']) && trim($validated['servicio']) !== ''
+                    ? trim($validated['servicio'])
+                    : null;
+
+                $idTipoVehiculo = $tipoVehiculoNombre === null
+                    ? null
+                    : TipoVehiculo::firstOrCreate(['nombre' => $tipoVehiculoNombre])->id_tipo_vehiculo;
+                $idServicio = $servicioNombre === null
+                    ? null
+                    : Servicio::firstOrCreate(['nombre' => $servicioNombre])->id_servicio;
+
+                $vehiculo = Vehiculo::create([
+                    'id_vehiculo' => $placa,
+                    'id_marca' => $validated['id_marca'],
+                    'id_clase' => $validated['id_clase'],
+                    'id_pais' => $validated['id_pais'],
+                    'id_color' => $validated['id_color'],
+                    'id_tipo_combustible' => $validated['id_tipo_combustible'],
+                    'id_transmision' => $validated['id_transmision'],
+                    'id_tipo_vehiculo' => $idTipoVehiculo,
+                    'id_servicio' => $idServicio,
+                    'id_tipo_contrato' => $tipoContratoCompraVenta->id_tipo_contrato,
+                    'metodo_ingreso' => 'empresa',
+                    'es_ingreso_lote' => $esIngresoLote,
+                    'id_patio' => $validated['id_patio'] ?? null,
+                    'id_estado' => $estadoInicial->id_estado,
+                    'id_proveedor' => $validated['id_proveedor'] ?? null,
+                    'estado_pago_proveedor' => LoteProveedor::ESTADO_PENDIENTE,
+                    'modelo' => $validated['modelo'],
+                    'anio' => (int) $validated['anio'],
+                    'motor' => $validated['motor'],
+                    'chasis' => $validated['chasis'],
+                    'cilindraje' => $validated['cilindraje'],
+                    'kilometraje' => $validated['kilometraje'] ?? null,
+                    'costo_adquisicion' => $validated['costo_adquisicion'],
+                    'tiene_descuento_multas' => false,
+                    'descuento_multas' => 0.00,
+                    'precio_venta' => $validated['precio_venta'] ?? null,
+                    'fecha_caducidad_revision' => $validated['fecha_caducidad_revision'] ?? null,
+                    'lugar_revision' => $validated['lugar_revision'] ?? null,
+                    'lugar_retiro' => $validacion->lugar_retiro,
+                    'usuario_conductor_id' => $validated['usuario_conductor_id'] ?? null,
+                    'usuario_alistamiento_id' => $validated['usuario_alistamiento_id'] ?? null,
+                    'cantidad_llaves_confirmadas' => (int) ($validated['cantidad_llaves_confirmadas'] ?? 0),
+                    'llaves_en_posesion' => false,
+                    'cantidad_llaves_fisicas' => 0,
+                    'facturado' => false,
+                    'factura_pendiente' => false,
+                    'fecha_facturacion' => null,
+                ]);
+
+                foreach ($imagenes as $index => $imagen) {
+                    $rutaImagen = $imagen->store('vehiculos', config('filesystems.default', 'r2'));
 
                     if (! is_string($rutaImagen)) {
                         throw ValidationException::withMessages([
-                            'imagenes' => 'No se pudo guardar una imagen del vehículo para revisión manual.',
+                            'imagenes' => 'No se pudo guardar una imagen del vehículo.',
                         ]);
                     }
 
-                    $rutasImagenesTemporales[] = $rutaImagen;
                     $rutasArchivosTemporales[] = $rutaImagen;
-                }
 
-                if ($rutasImagenesTemporales !== []) {
-                    $validacion->update([
-                        'datos_ingreso' => [...$validated, 'imagenes' => $rutasImagenesTemporales],
+                    Imagen_vehiculo::create([
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'ruta_imagen' => $rutaImagen,
+                        'es_principal' => $index === 0,
                     ]);
                 }
 
-                // Registro informativo temprano en Alistamiento (bloqueado hasta "Confirmar Listo para Retirar")
+                if ($rutaDocumento !== null) {
+                    Documentos_vehiculo::create([
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'ruta_matricula' => $rutaDocumento,
+                    ]);
+                }
+
+                // Orden inicial en Alistamiento vinculada directamente al id_vehiculo real (bloqueada hasta "Confirmar Listo para Retirar")
                 AlistamientoVehiculo::create([
                     'validacion_documento_id' => $validacion->id,
-                    'id_vehiculo' => null,
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
                     'placa_referencia' => $placa,
                     'conductor_user_id' => null,
                     'user_id' => null,
@@ -771,15 +851,40 @@ class VehiculoIngresoService
                     'fecha_inicio' => now(),
                 ]);
 
-                if (! empty($validated['id_proveedor'])) {
+                if ($esIngresoLote && ! empty($validated['id_proveedor'])) {
                     LoteProveedor::registrarVehiculoEnLote(
                         (int) $validated['id_proveedor'],
                         $validacion->created_at ?? now(),
-                        null,
+                        $vehiculo,
                         $validacion,
                         $request->user(),
                     );
                 }
+
+                $proveedor = $vehiculo->id_proveedor !== null
+                    ? Proveedor::query()->find($vehiculo->id_proveedor)
+                    : null;
+                $detalleProveedor = $proveedor !== null
+                    ? sprintf(' · Proveedor: %s (%s)', $proveedor->nombre, $proveedor->ruc_cedula ?? $proveedor->cedula ?? 'S/N')
+                    : '';
+                $detalleRetiro = is_string($vehiculo->lugar_retiro) && trim($vehiculo->lugar_retiro) !== ''
+                    ? sprintf(' · Lugar de retiro: %s', trim($vehiculo->lugar_retiro))
+                    : '';
+
+                $tipoMovimiento = Tipo_movimiento::firstOrCreate(['nombre' => 'Ingreso de Vehículo (Empresa)']);
+                Movimientos_vehiculo::create([
+                    'id_vehiculo' => $vehiculo->id_vehiculo,
+                    'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
+                    'id_usuario' => $request->user()->id,
+                    'descripcion' => sprintf(
+                        'Ingreso de vehículo categoría Empresa registrado en tabla maestra (pendiente de facturación) (%s %s)%s%s.',
+                        $vehiculo->modelo,
+                        (string) $vehiculo->anio,
+                        $detalleProveedor,
+                        $detalleRetiro,
+                    ),
+                    'fecha_movimiento' => now(),
+                ]);
 
                 return $validacion;
             });

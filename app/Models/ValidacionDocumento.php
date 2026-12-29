@@ -54,6 +54,8 @@ class ValidacionDocumento extends Model
         'lugar_matricula_cuv',
         'lugar_emision_cuv',
         'categoria_ingreso',
+        'es_ingreso_lote',
+        'factura_pendiente',
         'id_lote_proveedor',
         'ruta_documento',
         'ruta_cuv',
@@ -124,6 +126,8 @@ class ValidacionDocumento extends Model
     protected function casts(): array
     {
         return [
+            'es_ingreso_lote' => 'boolean',
+            'factura_pendiente' => 'boolean',
             'datos_documento' => 'encrypted:array',
             'datos_oficiales' => 'encrypted:array',
             'comparacion' => 'encrypted:array',

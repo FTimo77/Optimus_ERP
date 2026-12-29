@@ -60,7 +60,18 @@ class CustodiaDocumentosAutosolicitudTest extends TestCase
     public function test_user_can_register_autosolicitud_and_receive_custody_immediately_with_kardex(): void
     {
         [$vehiculo, , $patioDestino] = $this->crearVehiculoYPatios();
+        $rolAdmin = Role::firstOrCreate(['name' => 'Administracion']);
         $usuario = User::factory()->create(['name' => 'Carlos Custodio']);
+        $usuario->assignRole($rolAdmin);
+
+        $usuarioSinRol = User::factory()->create(['name' => 'Sin Rol']);
+        $this->actingAs($usuarioSinRol)
+            ->post(route('vehiculos.custodia.solicitar', $vehiculo), [
+                'items' => ['matricula', 'llaves'],
+                'patio_destino_id' => $patioDestino->id_patio,
+                'es_autosolicitud' => true,
+            ])
+            ->assertForbidden();
 
         $this->actingAs($usuario)
             ->post(route('vehiculos.custodia.solicitar', $vehiculo), [
@@ -98,8 +109,11 @@ class CustodiaDocumentosAutosolicitudTest extends TestCase
     public function test_normal_request_approval_by_administracion_and_double_click_is_idempotent(): void
     {
         [$vehiculo, , $patioDestino] = $this->crearVehiculoYPatios();
+        $rolVendedor = Role::firstOrCreate(['name' => 'Vendedor']);
         $emisor = User::factory()->create(['name' => 'Emisor']);
+        $emisor->assignRole($rolVendedor);
         $receptor = User::factory()->create(['name' => 'Receptor']);
+        $receptor->assignRole($rolVendedor);
         $rolAdmin = Role::firstOrCreate(['name' => 'Administracion']);
         $administrativo = User::factory()->create(['name' => 'Ana Admin']);
         $administrativo->assignRole($rolAdmin);

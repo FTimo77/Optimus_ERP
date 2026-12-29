@@ -1,6 +1,6 @@
 <script setup>
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, router, usePage } from '@inertiajs/vue3';
+import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import { computed, reactive, ref, watch } from 'vue';
 
 const props = defineProps({
@@ -27,7 +27,64 @@ const usuarioActualId = computed(() => page.props.auth?.user?.id ?? null);
 
 const busqueda = ref('');
 const filtroRol = ref('');
+const modalCrearAbierto = ref(false);
 const guardandoPorUsuario = reactive({});
+
+const crearForm = useForm({
+    name: '',
+    email: '',
+    password: '',
+    password_confirmation: '',
+    role: '',
+    es_jefe_patio: false,
+    patio_ids: [],
+});
+
+const abrirModalCrear = () => {
+    crearForm.reset();
+    crearForm.clearErrors();
+    crearForm.es_jefe_patio = false;
+    crearForm.patio_ids = [];
+    modalCrearAbierto.value = true;
+};
+
+const cerrarModalCrear = () => {
+    if (crearForm.processing) return;
+    modalCrearAbierto.value = false;
+    crearForm.clearErrors();
+};
+
+const togglePatioNuevo = (patioId) => {
+    const idNum = Number(patioId);
+    const idx = crearForm.patio_ids.indexOf(idNum);
+    if (idx === -1) {
+        crearForm.patio_ids.push(idNum);
+    } else {
+        crearForm.patio_ids.splice(idx, 1);
+    }
+};
+
+watch(
+    () => crearForm.role,
+    (nuevoRol) => {
+        if (nuevoRol !== 'Vendedor') {
+            crearForm.es_jefe_patio = false;
+            crearForm.patio_ids = [];
+        }
+    },
+);
+
+const crearUsuario = () => {
+    crearForm.post(route('usuarios.store'), {
+        preserveScroll: true,
+        onSuccess: () => {
+            crearForm.reset();
+            crearForm.es_jefe_patio = false;
+            crearForm.patio_ids = [];
+            modalCrearAbierto.value = false;
+        },
+    });
+};
 const errorPorUsuario = reactive({});
 const seleccionPorUsuario = reactive({});
 const jefePatioPorUsuario = reactive({});
@@ -162,9 +219,18 @@ const guardarRol = (usuario) => {
                         Administra los usuarios registrados en el sistema y asigna sus roles operativos.
                     </p>
                 </div>
-                <span class="w-fit rounded-full bg-gray-900 px-3 py-1 text-xs font-bold text-yellow-400">
-                    Solo Administrador
-                </span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="w-fit rounded-full bg-gray-900 px-3 py-1 text-xs font-bold text-yellow-400">
+                        Solo Administrador
+                    </span>
+                    <button
+                        type="button"
+                        class="rounded-md bg-yellow-500 px-3.5 py-2 text-xs font-extrabold text-black shadow-xs transition hover:bg-yellow-600"
+                        @click="abrirModalCrear"
+                    >
+                        + Nuevo Usuario
+                    </button>
+                </div>
             </div>
         </template>
 
@@ -362,6 +428,183 @@ const guardarRol = (usuario) => {
                         </table>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- MODAL CREAR NUEVO USUARIO -->
+        <div
+            v-if="modalCrearAbierto"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs"
+            @click.self="cerrarModalCrear"
+        >
+            <div class="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+                <div class="flex items-center justify-between border-b-4 border-yellow-500 bg-gray-900 px-5 py-4 text-white">
+                    <div>
+                        <h3 class="text-base font-extrabold text-yellow-400">
+                            + Nuevo Usuario
+                        </h3>
+                        <p class="mt-0.5 text-[11px] text-gray-300">
+                            Crea una cuenta interna y asigna su rol operativo en el ERP.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        class="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-800 text-lg font-bold text-gray-300 hover:bg-gray-700 hover:text-white"
+                        @click="cerrarModalCrear"
+                    >
+                        &times;
+                    </button>
+                </div>
+
+                <form class="flex-1 space-y-4 overflow-y-auto p-5" @submit.prevent="crearUsuario">
+                    <div>
+                        <label for="nuevo-user-name" class="block text-xs font-bold text-gray-700">
+                            Nombre completo *
+                        </label>
+                        <input
+                            id="nuevo-user-name"
+                            v-model="crearForm.name"
+                            type="text"
+                            maxlength="255"
+                            required
+                            placeholder="Ej. Carlos Mendoza"
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="crearForm.errors.name" class="mt-1 text-xs font-semibold text-red-600">
+                            {{ crearForm.errors.name }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label for="nuevo-user-email" class="block text-xs font-bold text-gray-700">
+                            Correo electrónico *
+                        </label>
+                        <input
+                            id="nuevo-user-email"
+                            v-model="crearForm.email"
+                            type="email"
+                            maxlength="255"
+                            required
+                            placeholder="usuario@concesionario.com"
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        />
+                        <p v-if="crearForm.errors.email" class="mt-1 text-xs font-semibold text-red-600">
+                            {{ crearForm.errors.email }}
+                        </p>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                            <label for="nuevo-user-password" class="block text-xs font-bold text-gray-700">
+                                Contraseña (mín. 8 caracteres) *
+                            </label>
+                            <input
+                                id="nuevo-user-password"
+                                v-model="crearForm.password"
+                                type="password"
+                                minlength="8"
+                                required
+                                autocomplete="new-password"
+                                class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                            />
+                            <p v-if="crearForm.errors.password" class="mt-1 text-xs font-semibold text-red-600">
+                                {{ crearForm.errors.password }}
+                            </p>
+                        </div>
+
+                        <div>
+                            <label for="nuevo-user-password-confirm" class="block text-xs font-bold text-gray-700">
+                                Confirmar contraseña *
+                            </label>
+                            <input
+                                id="nuevo-user-password-confirm"
+                                v-model="crearForm.password_confirmation"
+                                type="password"
+                                minlength="8"
+                                required
+                                autocomplete="new-password"
+                                class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="nuevo-user-role" class="block text-xs font-bold text-gray-700">
+                            Rol operativo *
+                        </label>
+                        <select
+                            id="nuevo-user-role"
+                            v-model="crearForm.role"
+                            required
+                            class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                        >
+                            <option value="" disabled>Seleccione un rol...</option>
+                            <option v-for="rol in rolesDisponibles" :key="`crear-rol-${rol}`" :value="rol">
+                                {{ rol }}
+                            </option>
+                        </select>
+                        <p v-if="crearForm.errors.role" class="mt-1 text-xs font-semibold text-red-600">
+                            {{ crearForm.errors.role }}
+                        </p>
+                    </div>
+
+                    <!-- Opciones adicionales para rol Vendedor: Jefe de Patio + Patios asignados -->
+                    <div
+                        v-if="crearForm.role === 'Vendedor'"
+                        class="space-y-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5"
+                    >
+                        <label class="flex cursor-pointer items-center gap-2 text-xs font-bold text-amber-950">
+                            <input
+                                v-model="crearForm.es_jefe_patio"
+                                type="checkbox"
+                                class="h-4 w-4 rounded border-gray-300 text-yellow-600 focus:ring-yellow-500"
+                            />
+                            <span>¿Es Jefe de Patio?</span>
+                        </label>
+
+                        <div v-if="crearForm.es_jefe_patio" class="space-y-2">
+                            <p class="text-[11px] font-bold uppercase tracking-wide text-amber-900">
+                                Selecciona los patios asignados *
+                            </p>
+                            <div class="flex flex-wrap gap-1.5">
+                                <button
+                                    v-for="patio in patiosDisponibles"
+                                    :key="`nuevo-patio-${patio.id_patio}`"
+                                    type="button"
+                                    class="rounded-full border px-3 py-1 text-xs font-bold transition"
+                                    :class="
+                                        crearForm.patio_ids.includes(Number(patio.id_patio))
+                                            ? 'border-gray-900 bg-gray-900 text-yellow-400'
+                                            : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100'
+                                    "
+                                    @click="togglePatioNuevo(patio.id_patio)"
+                                >
+                                    {{ patio.nombre }}
+                                </button>
+                            </div>
+                            <p v-if="crearForm.errors.patio_ids" class="text-xs font-semibold text-red-600">
+                                {{ crearForm.errors.patio_ids }}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+                        <button
+                            type="button"
+                            class="rounded-md border border-gray-300 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                            @click="cerrarModalCrear"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="crearForm.processing"
+                            class="rounded-md bg-gray-900 px-4 py-2 text-xs font-extrabold text-yellow-400 shadow-xs transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {{ crearForm.processing ? 'Creando usuario...' : 'Crear usuario' }}
+                        </button>
+                    </div>
+                </form>
             </div>
         </div>
     </AuthenticatedLayout>

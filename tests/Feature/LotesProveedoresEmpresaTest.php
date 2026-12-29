@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AsientoContable;
 use App\Models\LotePagoProveedor;
 use App\Models\LoteProveedor;
 use App\Models\Movimientos_vehiculo;
@@ -350,5 +351,444 @@ class LotesProveedoresEmpresaTest extends TestCase
             ->assertOk()
             ->assertJsonPath('alertasLotes.lotes_pendientes', 1)
             ->assertJsonPath('alertasLotes.cuotas_vencidas', 1);
+    }
+
+    public function test_saldo_dinamico_con_iva_y_retencion_y_validacion_monto_real_pagado(): void
+    {
+        Storage::fake('local');
+
+        $admin = User::factory()->create(['name' => 'Admin Saldo Dinamico']);
+        $admin->assignRole('Administrador');
+
+        $proveedor = Proveedor::create([
+            'tipo' => 'Vehiculo',
+            'ruc_cedula' => '1790055443001',
+            'cedula' => '1790055443001',
+            'nombre' => 'Proveedor Retencion S.A.',
+            'correo' => 'ret@test.ec',
+            'telefono' => '0995554433',
+            'direccion' => 'Quito',
+            'ruta_cedula' => '',
+        ]);
+
+        $idMarca = DB::table('marca_vehiculos')->insertGetId(['nombre' => 'Nissan', 'created_at' => now(), 'updated_at' => now()]);
+        $idClase = DB::table('clase_vehiculos')->insertGetId(['nombre' => 'Sedan', 'created_at' => now(), 'updated_at' => now()]);
+        $idPais = DB::table('paises')->insertGetId(['nombre' => 'Ecuador', 'created_at' => now(), 'updated_at' => now()]);
+        $idColor = DB::table('color_vehiculos')->insertGetId(['nombre' => 'Negro', 'created_at' => now(), 'updated_at' => now()]);
+        $idComb = DB::table('tipo_combustibles')->insertGetId(['nombre' => 'Gasolina', 'created_at' => now(), 'updated_at' => now()]);
+        $idTrans = DB::table('transmisiones')->insertGetId(['nombre' => 'Manual', 'created_at' => now(), 'updated_at' => now()]);
+        $idEstado = DB::table('estado_vehiculos')->insertGetId(['nombre' => 'Disponible', 'created_at' => now(), 'updated_at' => now()]);
+
+        $lote = LoteProveedor::obtenerOCrear($proveedor->id_proveedor, now());
+
+        $vehiculo = Vehiculo::create([
+            'id_vehiculo' => 'PBA9301',
+            'id_marca' => $idMarca,
+            'id_clase' => $idClase,
+            'id_pais' => $idPais,
+            'id_color' => $idColor,
+            'id_tipo_combustible' => $idComb,
+            'id_transmision' => $idTrans,
+            'id_estado' => $idEstado,
+            'id_proveedor' => $proveedor->id_proveedor,
+            'id_lote_proveedor' => $lote->id,
+            'estado_pago_proveedor' => 'pendiente',
+            'modelo' => 'Versa',
+            'anio' => 2024,
+            'motor' => 'M9301',
+            'chasis' => 'C9301',
+            'cilindraje' => '1600',
+            'costo_adquisicion' => 1000,
+        ]);
+
+        $exp = ValidacionDocumento::create([
+            'placa' => 'PBA9301',
+            'categoria_ingreso' => 'empresa',
+            'estado_revision' => 'aprobada',
+            'id_lote_proveedor' => $lote->id,
+            'datos_documento' => ['placa' => 'PBA9301'],
+            'datos_oficiales' => [],
+            'comparacion' => [],
+            'datos_ingreso' => ['costo_adquisicion' => 1000, 'id_proveedor' => $proveedor->id_proveedor],
+            'subido_por' => $admin->id,
+        ]);
+
+        // Factura con Subtotal = $1000, IVA = $150, Retención = $100 => Total real a pagar = $1050.00
+        AsientoContable::create([
+            'tipo_movimiento' => AsientoContable::TIPO_CXP,
+            'origen_modulo' => 'Validacion Documentos',
+            'referencia_tabla' => 'validacion_documentos',
+            'referencia_id' => $exp->id,
+            'id_vehiculo' => $vehiculo->id_vehiculo,
+            'id_proveedor' => $proveedor->id_proveedor,
+            'user_id' => $admin->id,
+            'numero_factura' => '001-001-000000777',
+            'subtotal_0' => 0,
+            'subtotal_iva' => 1000.00,
+            'porcentaje_iva' => 15.00,
+            'valor_iva' => 150.00,
+            'total_factura' => 1150.00,
+            'valor_retencion_ir' => 70.00,
+            'valor_retencion_iva' => 30.00,
+            'total_neto_a_pagar' => 1050.00,
+            'estado' => AsientoContable::ESTADO_PENDIENTE,
+        ]);
+
+        // 1. Con Pagado = $0, Saldo debe ser $1050.00 (no $1000.00)
+        $this->actingAs($admin)
+            ->getJson(route('pagos-proveedores.lotes.show', $lote->id))
+            ->assertOk()
+            ->assertJsonPath('lote.total_lote', 1050)
+            ->assertJsonPath('lote.total_saldo_lote', 1050)
+            ->assertJsonPath('lote.saldo_pendiente', 1050)
+            ->assertJsonPath('vehiculos.0.total_neto', 1050)
+            ->assertJsonPath('vehiculos.0.saldo_pendiente', 1050)
+            ->assertJsonPath('vehiculos.0.estado_pago_proveedor', 'pendiente');
+
+        // 2. Intentar pagar $1100 (> $1050) debe ser rechazado con 422
+        $this->actingAs($admin)
+            ->postJson(route('pagos-proveedores.lotes.pagos.store', $lote->id), [
+                'modalidad' => 'contado_vehiculo',
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'monto' => 1100,
+                'comprobante' => UploadedFile::fake()->create('comp-exceso.pdf', 50, 'application/pdf'),
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('monto');
+
+        // 3. Registrar abono parcial de $500 => Saldo = $550.00 y Estado = parcialmente_pagado
+        $this->actingAs($admin)
+            ->post(route('pagos-proveedores.lotes.pagos.store', $lote->id), [
+                'modalidad' => 'contado_vehiculo',
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'monto' => 500,
+                'comprobante' => UploadedFile::fake()->create('comp-500.pdf', 50, 'application/pdf'),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->actingAs($admin)
+            ->getJson(route('pagos-proveedores.lotes.show', $lote->id))
+            ->assertOk()
+            ->assertJsonPath('lote.monto_pagado', 500)
+            ->assertJsonPath('lote.total_saldo_lote', 550)
+            ->assertJsonPath('vehiculos.0.monto_pagado', 500)
+            ->assertJsonPath('vehiculos.0.saldo_pendiente', 550)
+            ->assertJsonPath('vehiculos.0.estado_pago_proveedor', 'parcialmente_pagado');
+
+        // 4. Pagar los $550.00 restantes => Saldo = $0.00 y Estado = pagado
+        $this->actingAs($admin)
+            ->post(route('pagos-proveedores.lotes.pagos.store', $lote->id), [
+                'modalidad' => 'contado_vehiculo',
+                'id_vehiculo' => $vehiculo->id_vehiculo,
+                'monto' => 550,
+                'comprobante' => UploadedFile::fake()->create('comp-550.pdf', 50, 'application/pdf'),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->actingAs($admin)
+            ->getJson(route('pagos-proveedores.lotes.show', $lote->id))
+            ->assertOk()
+            ->assertJsonPath('lote.monto_pagado', 1050)
+            ->assertJsonPath('lote.total_saldo_lote', 0)
+            ->assertJsonPath('lote.estado', 'pagado')
+            ->assertJsonPath('vehiculos.0.monto_pagado', 1050)
+            ->assertJsonPath('vehiculos.0.saldo_pendiente', 0)
+            ->assertJsonPath('vehiculos.0.estado_pago_proveedor', 'pagado');
+    }
+
+    public function test_empresa_no_lote_no_agrupa_en_lote_permite_comprobante_y_marca_factura_pendiente(): void
+    {
+        Storage::fake('local');
+
+        $admin = User::factory()->create(['name' => 'Admin No Lote']);
+        $admin->assignRole('Administrador');
+
+        $proveedor = Proveedor::create([
+            'tipo' => 'Vehiculo',
+            'ruc_cedula' => '1790077665001',
+            'cedula' => '1790077665001',
+            'nombre' => 'Automotores Individuales S.A.',
+            'correo' => 'ind@test.ec',
+            'telefono' => '0997776655',
+            'direccion' => 'Quito',
+            'ruta_cedula' => '',
+        ]);
+
+        TipoContrato::firstOrCreate(
+            ['nombre' => 'Contrato de compra y venta'],
+            ['requiere_documento' => true, 'cantidad_documentos' => 1],
+        );
+
+        $idMarca = DB::table('marca_vehiculos')->insertGetId(['nombre' => 'Kia', 'created_at' => now(), 'updated_at' => now()]);
+        $idClase = DB::table('clase_vehiculos')->insertGetId(['nombre' => 'SUV', 'created_at' => now(), 'updated_at' => now()]);
+        $idPais = DB::table('paises')->insertGetId(['nombre' => 'Corea', 'created_at' => now(), 'updated_at' => now()]);
+        $idColor = DB::table('color_vehiculos')->insertGetId(['nombre' => 'Rojo', 'created_at' => now(), 'updated_at' => now()]);
+        $idComb = DB::table('tipo_combustibles')->insertGetId(['nombre' => 'Gasolina', 'created_at' => now(), 'updated_at' => now()]);
+        $idTrans = DB::table('transmisiones')->insertGetId(['nombre' => 'Automática', 'created_at' => now(), 'updated_at' => now()]);
+
+        $basePayload = [
+            'categoria_ingreso' => 'empresa',
+            'id_proveedor' => $proveedor->id_proveedor,
+            'id_marca' => $idMarca,
+            'id_clase' => $idClase,
+            'id_pais' => $idPais,
+            'id_color' => $idColor,
+            'id_tipo_combustible' => $idComb,
+            'id_transmision' => $idTrans,
+            'modelo' => 'Sportage',
+            'anio' => 2024,
+            'cilindraje' => '2000',
+            'lugar_retiro' => 'Patio Sur',
+        ];
+
+        // 1. Vehículo Empresa CON ingreso por lote = true -> crea lote
+        $this->actingAs($admin)
+            ->post(route('vehiculos.store'), [
+                ...$basePayload,
+                'id_vehiculo' => 'PBA9401',
+                'motor' => 'MTR9401',
+                'chasis' => 'CHS9401',
+                'costo_adquisicion' => 25000,
+                'precio_venta' => 29000,
+                'es_ingreso_lote' => true,
+            ])
+            ->assertSessionHasNoErrors();
+
+        // 2. Vehículo Empresa CON ingreso por lote = false (mismo día y mismo proveedor) -> NO debe agruparse en lote
+        $this->actingAs($admin)
+            ->post(route('vehiculos.store'), [
+                ...$basePayload,
+                'id_vehiculo' => 'PBA9402',
+                'motor' => 'MTR9402',
+                'chasis' => 'CHS9402',
+                'costo_adquisicion' => 22000,
+                'precio_venta' => 26000,
+                'es_ingreso_lote' => false,
+            ])
+            ->assertSessionHasNoErrors();
+
+        $expLote = ValidacionDocumento::where('placa', 'PBA9401')->firstOrFail();
+        $expNoLote = ValidacionDocumento::where('placa', 'PBA9402')->firstOrFail();
+        $vehNoLote = Vehiculo::findOrFail('PBA9402');
+
+        $this->assertTrue((bool) $expLote->es_ingreso_lote);
+        $this->assertNotNull($expLote->id_lote_proveedor);
+
+        $this->assertFalse((bool) $expNoLote->es_ingreso_lote);
+        $this->assertNull($expNoLote->id_lote_proveedor);
+        $this->assertFalse((bool) $vehNoLote->es_ingreso_lote);
+        $this->assertNull($vehNoLote->id_lote_proveedor);
+
+        // El lote solo debe contener los $25,000 del primer vehículo (no $47,000)
+        $lote = LoteProveedor::findOrFail($expLote->id_lote_proveedor);
+        $this->assertEquals(25000.00, (float) $lote->monto_total);
+
+        // 3. Aprobar ambos expedientes -> el de lote rechaza comprobante, el NO lote lo acepta y habilita inventario
+        $expLote->update(['estado_revision' => 'pendiente_comprobante']);
+        $expNoLote->update(['estado_revision' => 'pendiente_comprobante']);
+
+        $this->actingAs($admin)
+            ->post(route('validacion-documentos.comprobante.store', $expLote->id), [
+                'documento_comprobante' => UploadedFile::fake()->create('comp-lote.pdf', 50, 'application/pdf'),
+            ])
+            ->assertSessionHasErrors('documento_comprobante');
+
+        $this->actingAs($admin)
+            ->post(route('validacion-documentos.comprobante.store', $expNoLote->id), [
+                'documento_comprobante' => UploadedFile::fake()->create('comp-nolote.pdf', 50, 'application/pdf'),
+                'monto' => 22000.00,
+                'fecha_comprobante' => now()->toDateString(),
+                'nombre_pagador' => 'Tesorería Optimus',
+                'beneficiario' => 'Automotores Individuales S.A.',
+                'numero_comprobante' => 'TRF-9402',
+                'banco_comprobante' => 'Banco Pichincha',
+                'observaciones' => 'Pago directo, factura pendiente',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $expNoLote->refresh();
+        $vehNoLote->refresh();
+        $this->assertSame('aprobada', $expNoLote->estado_revision);
+        $this->assertTrue((bool) $expNoLote->factura_pendiente);
+        $this->assertTrue((bool) $vehNoLote->facturado);
+        $this->assertTrue((bool) $vehNoLote->factura_pendiente);
+        Storage::disk('local')->assertExists($expNoLote->ruta_comprobante_pago);
+
+        // Verificar persistencia en pagos_vehiculos y asiento contable inmediato sin duplicados
+        $pagoGuardado = \App\Models\PagoVehiculo::where('validacion_documento_id', $expNoLote->id)
+            ->where('tipo_pago', 'empresa_individual')
+            ->firstOrFail();
+        $this->assertEquals(22000.00, (float) $pagoGuardado->monto);
+        $this->assertSame('TRF-9402', $pagoGuardado->numero_comprobante);
+        $this->assertSame('Banco Pichincha', $pagoGuardado->banco_comprobante);
+
+        $asientoComprobante = AsientoContable::where('referencia_tabla', 'validacion_documentos')
+            ->where('referencia_id', $expNoLote->id)
+            ->firstOrFail();
+        $this->assertSame('egreso', $asientoComprobante->tipo_movimiento);
+        $this->assertSame('pagado', $asientoComprobante->estado);
+        $this->assertSame('TRF-9402', $asientoComprobante->numero_comprobante);
+        $this->assertEquals(22000.00, (float) $asientoComprobante->total_factura);
+
+        // 4. Subir factura después -> complementa el mismo asiento sin duplicar y limpia factura_pendiente
+        $this->actingAs($admin)
+            ->post(route('validacion-documentos.factura.store', $expNoLote->id), [
+                'archivo_factura' => UploadedFile::fake()->create('fac-nolote.pdf', 80, 'application/pdf'),
+                'numero_factura' => '001-001-000009402',
+                'subtotal_iva' => 20000.00,
+                'valor_iva' => 3000.00,
+                'total_factura' => 23000.00,
+            ])
+            ->assertSessionHasNoErrors();
+
+        $expNoLote->refresh();
+        $vehNoLote->refresh();
+        $this->assertFalse((bool) $expNoLote->factura_pendiente);
+        $this->assertFalse((bool) $vehNoLote->factura_pendiente);
+        $this->assertNull($vehNoLote->id_lote_proveedor);
+
+        $this->assertSame(
+            1,
+            AsientoContable::where('referencia_tabla', 'validacion_documentos')
+                ->where('referencia_id', $expNoLote->id)
+                ->count(),
+        );
+        $asiento = AsientoContable::where('referencia_tabla', 'validacion_documentos')
+            ->where('referencia_id', $expNoLote->id)
+            ->firstOrFail();
+        $this->assertSame($asientoComprobante->id, $asiento->id);
+        $this->assertSame('egreso', $asiento->tipo_movimiento);
+        $this->assertSame('pagado', $asiento->estado);
+        $this->assertSame('001-001-000009402', $asiento->numero_factura);
+        $this->assertSame('TRF-9402', $asiento->numero_comprobante);
+        $this->assertEquals(20000.00, (float) $asiento->subtotal_iva);
+        $this->assertEquals(3000.00, (float) $asiento->valor_iva);
+        $this->assertNotNull($asiento->ruta_factura);
+        $this->assertNotNull($asiento->ruta_comprobante);
+    }
+
+    public function test_proveedor_tipo_banco_permite_aprobar_empresa_sin_matricula_y_proveedor_normal_la_exige(): void
+    {
+        $admin = User::factory()->create(['name' => 'Admin Banco']);
+        $admin->assignRole('Administrador');
+
+        // 1. Crear proveedor Tipo Banco y proveedor normal vía ProveedorController
+        $this->actingAs($admin)
+            ->post(route('proveedores.store'), [
+                'tipo' => 'Vehiculo',
+                'es_tipo_banco' => true,
+                'ruc_cedula' => '1790011223001',
+                'nombre' => 'Banco Pichincha Remates',
+                'telefono' => '0991112222',
+                'direccion' => 'Av. Amazonas',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->actingAs($admin)
+            ->post(route('proveedores.store'), [
+                'tipo' => 'Vehiculo',
+                'es_tipo_banco' => false,
+                'ruc_cedula' => '1790099887001',
+                'nombre' => 'Concesionario Normal S.A.',
+                'telefono' => '0993334444',
+                'direccion' => 'Av. 6 de Diciembre',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $provBanco = Proveedor::where('ruc_cedula', '1790011223001')->firstOrFail();
+        $provNormal = Proveedor::where('ruc_cedula', '1790099887001')->firstOrFail();
+        $this->assertTrue($provBanco->es_tipo_banco);
+        $this->assertFalse($provNormal->es_tipo_banco);
+
+        $tipoContrato = TipoContrato::firstOrCreate(
+            ['nombre' => 'Contrato de compra y venta'],
+            ['requiere_documento' => true, 'cantidad_documentos' => 1],
+        );
+
+        $idMarca = DB::table('marca_vehiculos')->insertGetId(['nombre' => 'Hyundai', 'created_at' => now(), 'updated_at' => now()]);
+        $idClase = DB::table('clase_vehiculos')->insertGetId(['nombre' => 'SUV', 'created_at' => now(), 'updated_at' => now()]);
+        $idPais = DB::table('paises')->insertGetId(['nombre' => 'Corea', 'created_at' => now(), 'updated_at' => now()]);
+        $idColor = DB::table('color_vehiculos')->insertGetId(['nombre' => 'Gris', 'created_at' => now(), 'updated_at' => now()]);
+        $idComb = DB::table('tipo_combustibles')->insertGetId(['nombre' => 'Gasolina', 'created_at' => now(), 'updated_at' => now()]);
+        $idTrans = DB::table('transmisiones')->insertGetId(['nombre' => 'Manual', 'created_at' => now(), 'updated_at' => now()]);
+
+        $datosIngresoBase = [
+            'id_marca' => $idMarca,
+            'id_clase' => $idClase,
+            'id_pais' => $idPais,
+            'id_color' => $idColor,
+            'id_tipo_combustible' => $idComb,
+            'id_transmision' => $idTrans,
+            'modelo' => 'Tucson',
+            'anio' => 2023,
+            'cilindraje' => '2000',
+            'costo_adquisicion' => 19000,
+            'precio_venta' => 23000,
+            'lugar_retiro' => 'Patio Norte',
+        ];
+
+        $expBanco = ValidacionDocumento::create([
+            'placa' => 'BNC1001',
+            'categoria_ingreso' => 'empresa',
+            'estado_revision' => 'pendiente',
+            'ruta_documento' => null,
+            'datos_documento' => ['placa' => 'BNC1001'],
+            'datos_oficiales' => [],
+            'comparacion' => [],
+            'datos_ingreso' => [
+                ...$datosIngresoBase,
+                'id_vehiculo' => 'BNC1001',
+                'motor' => 'MOTBNC1',
+                'chasis' => 'CHSBNC1',
+                'id_proveedor' => $provBanco->id_proveedor,
+            ],
+            'subido_por' => $admin->id,
+        ]);
+
+        $expNormal = ValidacionDocumento::create([
+            'placa' => 'NRM1002',
+            'categoria_ingreso' => 'empresa',
+            'estado_revision' => 'pendiente',
+            'ruta_documento' => null,
+            'datos_documento' => ['placa' => 'NRM1002'],
+            'datos_oficiales' => [],
+            'comparacion' => [],
+            'datos_ingreso' => [
+                ...$datosIngresoBase,
+                'id_vehiculo' => 'NRM1002',
+                'motor' => 'MOTNRM2',
+                'chasis' => 'CHSNRM2',
+                'id_proveedor' => $provNormal->id_proveedor,
+            ],
+            'subido_por' => $admin->id,
+        ]);
+
+        // 2. show() expone proveedor.es_tipo_banco = true para Banco y false para Normal
+        $this->actingAs($admin)
+            ->get(route('validacion-documentos.show', $expBanco->id))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('validacion.proveedor.es_tipo_banco', true)
+                ->where('validacion.proveedor_es_tipo_banco', true));
+
+        // 3. Expediente de proveedor normal SIN matrícula -> bloqueado al aprobar
+        $this->actingAs($admin)
+            ->patch(route('validacion-documentos.decidir', $expNormal->id), [
+                'decision' => 'aprobada',
+                'id_tipo_contrato' => $tipoContrato->id_tipo_contrato,
+            ])
+            ->assertSessionHasErrors('matricula');
+
+        $this->assertSame('pendiente', $expNormal->fresh()->estado_revision);
+
+        // 4. Expediente de proveedor Tipo Banco SIN matrícula -> permite aprobar sin error
+        $this->actingAs($admin)
+            ->patch(route('validacion-documentos.decidir', $expBanco->id), [
+                'decision' => 'aprobada',
+                'id_tipo_contrato' => $tipoContrato->id_tipo_contrato,
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame('pendiente_comprobante', $expBanco->fresh()->estado_revision);
     }
 }

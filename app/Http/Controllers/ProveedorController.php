@@ -92,7 +92,7 @@ class ProveedorController extends Controller
 
         try {
             $carpeta = $this->carpetaProveedor($validated['ruc_cedula']);
-            $atributos = $this->construirAtributosBase($validated);
+            $atributos = $this->construirAtributosBase($validated, $request->boolean('es_tipo_banco'));
 
             foreach (self::MAPA_DOCUMENTOS as $clave => $config) {
                 $archivo = $request->file($config['input']);
@@ -133,7 +133,7 @@ class ProveedorController extends Controller
 
         try {
             $carpeta = $this->carpetaProveedor($validated['ruc_cedula']);
-            $atributos = $this->construirAtributosBase($validated);
+            $atributos = $this->construirAtributosBase($validated, $request->boolean('es_tipo_banco'));
 
             foreach (self::MAPA_DOCUMENTOS as $clave => $config) {
                 $archivo = $request->file($config['input']);
@@ -278,7 +278,7 @@ class ProveedorController extends Controller
             'ruc_cedula' => strtoupper($rucCedulaLimpio),
             'nombre' => trim((string) $request->input('nombre', '')),
             'representante_legal' => trim((string) $request->input('representante_legal', '')) ?: null,
-            'telefono' => trim((string) $request->input('telefono', '')),
+            'telefono' => trim((string) $request->input('telefono', '')) ?: null,
             'email' => trim((string) $request->input('email', '')) ?: null,
             'direccion' => trim((string) $request->input('direccion', '')),
             'ciudad' => trim((string) $request->input('ciudad', '')) ?: null,
@@ -293,16 +293,19 @@ class ProveedorController extends Controller
 
         return $request->validate([
             'tipo' => ['required', 'string', Rule::in(array_keys(Proveedor::TIPOS))],
+            'es_tipo_banco' => ['nullable', 'boolean'],
             'notaria_id' => $reglasNotaria,
             'retencion_ir_id' => ['nullable', 'integer', 'exists:configuracion_retenciones,id'],
             'retencion_iva_id' => ['nullable', 'integer', 'exists:configuracion_retenciones,id'],
             'ruc_cedula' => ['required', 'string', 'min:6', 'max:20', $reglaUnicoRuc],
             'nombre' => ['required', 'string', 'max:150'],
             'representante_legal' => ['nullable', 'string', 'max:150'],
-            'telefono' => ['required', 'string', 'max:30'],
+            'telefono' => ['nullable', 'string', 'max:30'],
             'email' => ['nullable', 'email', 'max:120'],
             'direccion' => ['required', 'string', 'max:255'],
             'ciudad' => ['nullable', 'string', 'max:100'],
+            'lugares_retiro' => ['nullable', 'array', 'max:50'],
+            'lugares_retiro.*' => ['nullable', 'string', 'max:255'],
             'documento_cedula_ruc' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
             'documento_nombramiento_contrato' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
             'documento_certificado_bancario' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
@@ -313,7 +316,7 @@ class ProveedorController extends Controller
      * @param  array<string, mixed>  $validated
      * @return array<string, mixed>
      */
-    private function construirAtributosBase(array $validated): array
+    private function construirAtributosBase(array $validated, bool $esTipoBanco = false): array
     {
         $notariaId = isset($validated['notaria_id']) && $validated['notaria_id'] !== ''
             ? (int) $validated['notaria_id']
@@ -329,18 +332,31 @@ class ProveedorController extends Controller
             ? (int) $validated['retencion_iva_id']
             : null;
 
+        $lugaresRetiro = [];
+        foreach ((array) ($validated['lugares_retiro'] ?? []) as $lugarRaw) {
+            if (! is_scalar($lugarRaw)) {
+                continue;
+            }
+            $lugarLimpio = trim((string) $lugarRaw);
+            if ($lugarLimpio !== '' && ! in_array($lugarLimpio, $lugaresRetiro, true)) {
+                $lugaresRetiro[] = $lugarLimpio;
+            }
+        }
+
         return [
             'tipo' => $validated['tipo'],
+            'es_tipo_banco' => $esTipoBanco,
             'notaria_id' => $notariaId,
             'retencion_ir_id' => $retencionIrId,
             'retencion_iva_id' => $retencionIvaId,
             'ruc_cedula' => $validated['ruc_cedula'],
             'nombre' => $validated['nombre'],
             'representante_legal' => $validated['representante_legal'] ?? null,
-            'telefono' => $validated['telefono'],
+            'telefono' => $validated['telefono'] ?? null,
             'email' => $validated['email'] ?? null,
             'direccion' => $validated['direccion'],
             'ciudad' => $validated['ciudad'] ?? null,
+            'lugares_retiro' => $lugaresRetiro,
             // Compatibilidad con columnas previas
             'cedula' => $validated['ruc_cedula'],
             'correo' => $validated['email'] ?? null,
@@ -428,6 +444,7 @@ class ProveedorController extends Controller
         return [
             'id_proveedor' => $proveedor->id_proveedor,
             'tipo' => $proveedor->tipo ?? 'Vehiculo',
+            'es_tipo_banco' => (bool) ($proveedor->es_tipo_banco ?? false),
             'tipo_etiqueta' => Proveedor::TIPOS[$proveedor->tipo ?? 'Vehiculo'] ?? ($proveedor->tipo ?? 'Vehículo'),
             'notaria_id' => $proveedor->notaria_id !== null ? (int) $proveedor->notaria_id : null,
             'notaria_nombre' => $proveedor->notaria?->nombre,
@@ -446,6 +463,12 @@ class ProveedorController extends Controller
             'email' => $proveedor->email ?? $proveedor->correo ?? '',
             'direccion' => $proveedor->direccion ?? '',
             'ciudad' => $proveedor->ciudad ?? '',
+            'lugares_retiro' => is_array($proveedor->lugares_retiro)
+                ? array_values(array_filter(
+                    array_map(static fn (mixed $v): string => is_scalar($v) ? trim((string) $v) : '', $proveedor->lugares_retiro),
+                    static fn (string $v): bool => $v !== '',
+                ))
+                : [],
             'vehiculos_count' => (int) ($proveedor->vehiculos_count ?? 0),
             'documentos' => $documentos,
             'created_at' => $proveedor->created_at?->toIso8601String(),

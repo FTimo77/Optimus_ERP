@@ -174,6 +174,43 @@ class FormaPagoIngresoParticularTest extends TestCase
         $this->assertNull($validacion->forma_pago);
     }
 
+    public function test_empresa_ingreso_directo_a_revision_sin_forma_de_pago_guarda_null(): void
+    {
+        $disk = config('filesystems.default', 'local');
+        Storage::fake($disk);
+        Storage::fake('local');
+        Storage::fake('public');
+        $this->seed(RolesAndPermissionsSeeder::class);
+
+        $admin = User::factory()->create();
+        $admin->assignRole('Administrador');
+
+        $proveedor = Proveedor::query()->create([
+            'nombre' => 'Flota Corporativa SA',
+            'ruc_cedula' => '1790011224001',
+            'telefono' => '0999999998',
+        ]);
+
+        $payload = array_merge(
+            $this->basePayload('EMP8899', 'empresa'),
+            [
+                'id_proveedor' => $proveedor->id_proveedor,
+                'lugar_retiro' => 'Agencia Sur',
+            ],
+        );
+
+        $this->actingAs($admin)
+            ->post(route('vehiculos.store'), $payload)
+            ->assertSessionHasNoErrors()
+            ->assertRedirect(route('vehiculos.create'));
+
+        $validacion = ValidacionDocumento::query()->where('placa', 'EMP8899')->firstOrFail();
+        $this->assertSame('empresa', $validacion->categoria_ingreso);
+        $this->assertSame('pendiente', $validacion->estado_revision);
+        $this->assertNull($validacion->forma_pago);
+        $this->assertNull($validacion->datos_ingreso['forma_pago'] ?? null);
+    }
+
     public function test_validacion_documentos_precarga_forma_pago_y_acepta_cuotas_contado(): void
     {
         $disk = config('filesystems.default', 'local');

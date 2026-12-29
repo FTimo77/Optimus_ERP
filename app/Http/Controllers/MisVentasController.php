@@ -220,6 +220,12 @@ class MisVentasController extends Controller
 
             $nombreEstadoActual = mb_strtolower(trim((string) ($vehiculoBloqueado->estado?->nombre ?? '')), 'UTF-8');
 
+            if (! (bool) $vehiculoBloqueado->facturado) {
+                throw ValidationException::withMessages([
+                    'vehiculo' => 'No se puede iniciar la venta ni reservar: el vehículo aún no ha sido facturado ni habilitado en Inventario.',
+                ]);
+            }
+
             if (! in_array($nombreEstadoActual, self::ESTADOS_HABILITADOS_VENTA, true)) {
                 throw ValidationException::withMessages([
                     'vehiculo' => 'Este vehículo no se encuentra en estado «Disponible» o «En Inventario» para iniciar la venta.',
@@ -2207,10 +2213,22 @@ class MisVentasController extends Controller
 
         try {
             DB::transaction(function () use ($request, $venta, $credito, $validated, $rutaComprobante): void {
+                $ventaBloqueada = Venta::query()
+                    ->with('cliente:id_cliente,nombre,apellido')
+                    ->whereKey($venta->getKey())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
                 $creditoBloqueado = Credito::query()
                     ->whereKey($credito->getKey())
                     ->lockForUpdate()
                     ->firstOrFail();
+
+                abort_unless(
+                    in_array($creditoBloqueado->estado, ['activo', 'en_mora'], true),
+                    409,
+                    'Solo se pueden registrar abonos sobre créditos activos o en mora.',
+                );
 
                 $montoAbono = round((float) $validated['monto_pagado'], 2);
                 $saldoActual = round((float) $creditoBloqueado->saldo_pendiente, 2);

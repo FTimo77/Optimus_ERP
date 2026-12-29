@@ -3136,3 +3136,356 @@ egistrarFormaPago acepta, para `credito`, las modalidades `abierto` (cuotas manu
   - `app/Http/Controllers/PagoProveedorController.php` (`showLote()` conectado a `asientos_contables` para desglose fiscal por vehículo y total del lote)
   - `resources/js/Pages/PagosProveedores/Index.vue`, `resources/js/Pages/PagosProveedores/LoteShow.vue`
 - **Comandos requeridos en local:** `php artisan migrate` y `npm run build` (ya ejecutados).
+
+
+## 2026-12-28 — Eliminación de Forma / Método de Pago en Ingreso de Vehículos para Categoría Empresa
+
+- **Resumen funcional:**
+  - En el módulo de **Ingreso de Vehículos**, exclusivamente bajo la categoría **`empresa`**, se eliminó el selector de **Método / Forma de pago** (`forma_pago`) de la **Sección 3: Datos de Compra y Recepción**, ya que dicha definición corresponde ahora directamente al módulo de **Lotes**.
+  - En la grilla `md:grid-cols-2` de la Sección 3 para `empresa`, quedaron alineados los dos campos activos (**Costo Adquisición ($)** y **Comentario para revisión (opcional)**), evitando espacios vacíos asimétricos.
+  - En el backend (`VehiculoIngresoService::registrarIngreso`), la validación de `forma_pago` exige `required` únicamente para `particular` y pasa a `nullable` para `empresa`, garantizando que al crear o actualizar el expediente en `validacion_documentos` bajo categoría `empresa` el campo `forma_pago` se guarde como `null` (sin alterar columnas de base de datos ni registros históricos).
+  - Las categorías **`particular`** y **`nuevos`** mantienen intactos sus campos y reglas de validación.
+- **Archivos modificados:**
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `tests/Feature/FormaPagoIngresoParticularTest.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-28 — Registro Directo en Tabla Maestra `vehiculos` con Control `facturado` y Listo para Retirar Inmediato (Categoría Empresa)
+
+- **Resumen funcional:**
+  - Se simplificó el ciclo de ingreso de vehículos bajo categoría **`empresa`**: al registrar el ingreso (`VehiculoIngresoService::enviarEmpresaARevision`), el vehículo se crea inmediatamente dentro de `DB::transaction` en la tabla maestra `vehiculos` con **`facturado = false`** y **`fecha_facturacion = null`** (estado operativo inicial `'En Alistamiento'`), vinculando directamente la orden de `alistamientos_vehiculos` y el lote (`LoteProveedor`) al `id_vehiculo` real y registrando el evento inicial en el Kardex (`movimientos_vehiculos`).
+  - Mientras `facturado === false`, el vehículo queda oculto del inventario comercial (`InventarioConsultaService::obtenerDatosDashboard` aplica el scope `Vehiculo::facturados()`), de la exportación Excel y del inicio de ventas (`MisVentasController::iniciar`), permitiendo que **Documentos**, **Conductor**, **Alistamiento**, **Compras** y **Bodega** operen desde el primer momento sobre el registro maestro real.
+  - En **Validación de Documentos** (`ValidacionDocumentos/Show.vue` y `ValidacionDocumentosController::marcarListoParaRetirar`), el botón **«Confirmar Listo para Retirar»** queda habilitado desde el inicio para expedientes `empresa` (sin exigir documentación ni factura previa), ocultándose/reemplazándose solo cuando la orden ya fue confirmada como `listo_para_retirar`.
+  - Al subir la factura en **Validación de Documentos** (`ValidacionDocumentosController::subirFacturaEmpresa`), se actualiza `vehiculos.facturado = true` y `vehiculos.fecha_facturacion = now()` sin duplicar el vehículo ni sobreescribir el progreso de Alistamiento/Patio, y se registra en el Kardex: *«Factura registrada. Vehículo marcado como facturado y habilitado en Inventario.»*
+  - Las categorías **`particular`** y **`nuevos`** conservan su flujo habitual y el valor por defecto `facturado = true` (igual que todos los registros históricos existentes).
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_28_110000_add_facturado_columns_to_vehiculos_table.php`: agrega `facturado` (`boolean`, `default(true)`, indexado) y `fecha_facturacion` (`timestamp`, nullable) en `vehiculos` con verificación previa `Schema::hasColumn`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_28_110000_add_facturado_columns_to_vehiculos_table.php` (nuevo)
+  - `app/Models/Vehiculo.php` (`$fillable`, `casts()`, `scopeFacturados`)
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `app/Services/Inventario/InventarioConsultaService.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `app/Http/Controllers/MisVentasController.php`
+  - `tests/Feature/EmpresaVehiculoFacturadoFlujoTest.php` (nuevo)
+- **Comandos requeridos en local:** `php artisan migrate` y `npm run build` (ya ejecutados).
+
+
+## 2026-12-28 — Remediación de Auditoría Técnica Integral — Fase 1 (Hallazgos Críticos)
+
+- **Resumen funcional:**
+  - **Seguridad urgente (`SEG-01`, `SEG-02`, `SEG-03`):**
+    - `SEG-01` (Inyección OS / Path Traversal / fuga de errores): se endureció la validación de placas (`^[A-Z0-9]{5,10}$`), se reemplazó el archivo temporal predecible `axis_{$placa}.json` por un token criptográfico aleatorio (`bin2hex(random_bytes(12))`) con limpieza garantizada en `try/finally`, se aplicó `escapeshellarg()` a todos los argumentos en invocaciones `exec()` de Puppeteer/Node (`VehiculoIngresoController`, `ValidacionDocumentosController`) y se reemplazó la exposición directa de errores crudos por registro en `Log::warning` con mensaje seguro al cliente.
+    - `SEG-02` (Registro público abierto y autorización en Inventario/Custodia): se deshabilitaron las rutas públicas `GET/POST /register` en `routes/auth.php` (el alta de cuentas corresponde exclusivamente a Usuarios de Administración), y se incorporaron guardas por roles Spatie en `InventarioVehiculoController` (listado, exportación Excel restringida a Administración/Contabilidad, descargas de documentos confidenciales y vehiculares, custodia, autosolicitud, carga de documentos/matrícula y anulación) y en `CustodiaDocumentosService` (confirmación de recepciones sin destinatario asignado).
+    - `SEG-03` (BFLA e IDOR en Validación de Documentos): se unificó `ROLES_ADMINISTRATIVOS` (incluyendo `Administracion` sin tilde) y se aplicó la guarda central `asegurarAccesoExpediente()` en todos los endpoints de descarga y mutación de `ValidacionDocumentosController`, bloqueando al rol `Vendedor` el acceso o descarga de expedientes de categoría `empresa`, ocultando borradores (`404`) y restringiendo a Administración/Administrador las acciones administrativas críticas (`escanearMatricula`, `subirFacturaEmpresa`, `configurarTramitesOpcionales`, `saldarTramiteOpcional`, `corregirPlaca`, `corregirLecturaMatricula`).
+  - **Crashes fatales y esquema de BD (`CON-01`, `CON-05`, `BD-03`):**
+    - `CON-01`: en `MisVentasController::registrarPagoCredito()` se bloqueó y cargó `$ventaBloqueada` con `lockForUpdate()` y se revalidó el estado del crédito dentro de `DB::transaction`, eliminando el `ErrorException: Undefined variable $ventaBloqueada`.
+    - `CON-05`: en `InventarioVehiculoController::subirFacturaVenta()` se corrigió la carga ansiosa de `cliente` (`id_cliente,nombre,apellido` en lugar de la columna inexistente `nombre_completo`) y se estandarizó `referencia_tabla = 'ventas_facturas'` con `referencia_id = $venta?->id_venta` para idempotencia contable.
+    - `BD-03`: nueva migración que convierte `movimientos_vehiculos.id_usuario` en `nullable` con FK `nullOnDelete()` para evitar fallos SQL en movimientos generados por procesos automáticos/cron (`VerificarMatriculasCaducadas`). También se aseguró compatibilidad SQLite en `2026_12_27_212000_make_proveedor_id_nullable_on_ordenes_pago_proveedores_table.php` para la suite PHPUnit `:memory:`.
+  - **Integridad contable e impuestos SRI (`CON-02`, `CON-03`, `CON-04`):**
+    - `CON-02`: en `ValidacionDocumentosController::subirFacturaEmpresa()` la orden mensual `impuestos_sri` ahora calcula únicamente las retenciones practicadas (`IR + IVA retenido`), sin sumar el IVA en compras (crédito tributario); y en `PagoProveedorController::marcarPagado()` el pago de una orden `impuestos_sri` ya no duplica un nuevo asiento `egreso` en `asientos_contables`.
+    - `CON-03`: se evitó la doble/triple contabilización de servicios de Alistamiento en `costos_vehiculos` excluyendo `categoria_solicitud = 'servicio'` y solicitudes con `desvinculado_logico = true` del bloque `Compras` en `CostoVehiculoService`, y diferenciando referencias entre `Alistamiento - Etapa 2` y `Alistamiento - Servicios` en `AlistamientoController::completarServicio()`.
+    - `CON-04`: se segregaron los KPIs de `ContabilidadController::index()` (egresos/CxP vs. ingresos cobrados/pendientes por cobrar), se evitó la duplicación de egresos y reaplicación de retenciones por defecto al pagar lotes en `PagoProveedorController::sincronizarPagoLoteContable()` (añadiendo soporte `aplicar_retencion_proveedor_default` en `ContabilidadService`, aplicado también en órdenes de notaría), y en `ValidacionDocumentosController::persistirCreditoAdquisicion()` el asiento `cxp` registra `monto_financiado` en lugar del `costo_adquisicion` completo (evitando duplicar el abono inicial).
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_28_123000_make_movimientos_vehiculos_id_usuario_nullable.php`: modifica `movimientos_vehiculos.id_usuario` a `nullable` con `nullOnDelete()`.
+  - Migración `database/migrations/2026_12_27_212000_make_proveedor_id_nullable_on_ordenes_pago_proveedores_table.php`: ajuste de compatibilidad con el driver SQLite en pruebas.
+- **Archivos creados o modificados:**
+  - `app/Services/VehiculoIngreso/AxisCloudService.php`
+  - `app/Http/Controllers/VehiculoIngresoController.php`
+  - `routes/auth.php`
+  - `app/Http/Controllers/InventarioVehiculoController.php`
+  - `app/Services/Inventario/CustodiaDocumentosService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/MisVentasController.php`
+  - `app/Services/Costos/CostoVehiculoService.php`
+  - `app/Http/Controllers/AlistamientoController.php`
+  - `app/Http/Controllers/ContabilidadController.php`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `app/Services/ContabilidadService.php`
+  - `database/migrations/2026_12_28_123000_make_movimientos_vehiculos_id_usuario_nullable.php` (nuevo)
+  - `database/migrations/2026_12_27_212000_make_proveedor_id_nullable_on_ordenes_pago_proveedores_table.php`
+  - `tests/Feature/Auth/RegistrationTest.php`
+  - `tests/Feature/CustodiaDocumentosAutosolicitudTest.php`
+  - `tests/Feature/AuditoriaFase1CriticaTest.php` (nuevo)
+- **Rutas, permisos y seguridad:**
+  - Deshabilitadas `GET /register` y `POST /register`.
+  - Reforzadas validaciones por roles Spatie en Inventario, Custodia y Validación de Documentos.
+  - Todos los documentos confidenciales y facturas continúan almacenándose exclusivamente en disco privado `local` y entregándose mediante controladores autenticados con `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `php artisan migrate --force` (ya ejecutado), `php artisan test` (18/18 pruebas de Fase 1 y regresiones aprobadas), `php vendor/bin/pint --dirty`.
+
+
+## 2026-12-28 — Saldo Dinámico (`Total - Pagado`) y Validación de Monto Real Pagado en Lotes de Proveedores
+
+- **Resumen funcional:**
+  - En el módulo de **Pago a Proveedores y Lotes**, el cálculo de **Total** y **Saldo** dejó de basarse en `costo_adquisicion` y ahora se calcula dinámicamente desde el desglose fiscal de `asientos_contables` (`round(subtotal + iva - retencion, 2)`), usando `costo_adquisicion` únicamente como respaldo cuando aún no existe factura/asiento contable.
+  - Tanto por vehículo como a nivel de lote (`total_saldo_lote`), el **Saldo** se calcula como `max(0, round(total - pagado, 2))` y el **Estado pago** se determina dinámicamente (`Pagado` cuando `saldo <= 0.01`, `Parcialmente pagado` cuando `pagado > 0 && saldo > 0.01`, `Pendiente` cuando `pagado <= 0`).
+  - Se añadió validación estricta en backend (dentro de `DB::transaction` + `lockForUpdate()`) y en tiempo real en frontend para comparar el **monto real pagado** contra el **saldo pendiente real**:
+    - Bloquea con error `422` si `monto > saldo_pendiente + 0.01` (*"El monto pagado ($X.XX) supera el saldo pendiente real a pagar ($Y.YY)."*) y deshabilita el botón de guardado en Vue.
+    - Soporta abonos parciales (`0 < monto < saldo_pendiente`) con aviso informativo ámbar del saldo restante y actualización del estado a `Parcialmente pagado` (tanto en pagos por lote/vehículo como al saldar cuotas).
+- **Archivos modificados:**
+  - `app/Models/LoteProveedor.php` (`cargarAsientosFacturasPorPlacasYExpedientes`, `calcularDesgloseFiscalVehiculo`, `recalcularTotales`)
+  - `app/Http/Controllers/PagoProveedorController.php` (`showLote`, `registrarPagoLote`, `saldarCuotaLote`, `cargarLotesParaListado`, `saldoPendienteVehiculoEnLote`)
+  - `resources/js/Pages/PagosProveedores/LoteShow.vue`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `tests/Feature/LotesProveedoresEmpresaTest.php`
+- **Comandos requeridos en local:** `npm run build` y `php artisan test tests/Feature/LotesProveedoresEmpresaTest.php tests/Feature/PagoProveedoresNotariaTest.php` (ya ejecutados y aprobados).
+
+
+## 2026-12-28 — Edición de Monto en Órdenes de Pago (Notarías) con Conservación de Tarifa de Referencia
+
+- **Resumen funcional:**
+  - En el módulo de **Pago a Proveedores y Lotes** (pestaña **Órdenes de Pago**), se mantuvo la generación automática de la orden con la tarifa configurada en `notaria_tarifas`, permitiendo ahora **editar el monto final a pagar** mientras la orden esté en estado `pendiente` (ya que el valor real depende de la factura de la notaría y la cantidad de hojas).
+  - Se conserva el monto inicial en `monto_referencia` (mostrado en tabla como `Ref.: $X.XX` cuando difiere del monto final), se sincroniza el asiento `cxp` en `asientos_contables` y se registra el ajuste en observaciones y en el Kardex del vehículo.
+  - Una vez pagada (`pagado`) o anulada (`anulado`), el monto queda en solo lectura en el frontend y bloqueado con error `422` en backend.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_28_134000_add_monto_referencia_to_ordenes_pago_proveedores_table.php`: agrega columna `monto_referencia` (`decimal(10,2)`, nullable) a `ordenes_pago_proveedores` verificando `Schema::hasColumn`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_28_134000_add_monto_referencia_to_ordenes_pago_proveedores_table.php` (nuevo)
+  - `app/Models/OrdenPagoProveedor.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/PagoProveedorController.php` (`updateMonto`)
+  - `routes/web.php` (`PATCH /pagos-proveedores/{orden}/monto`)
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `tests/Feature/PagoProveedoresNotariaTest.php`
+- **Rutas, permisos y seguridad:**
+  - `PATCH /pagos-proveedores/{orden}/monto` (`pagos-proveedores.monto.update`) protegido bajo `role:Administrador|Administracion|Administración|Administrativo|Contabilidad` y verificación de estado `pendiente` con `lockForUpdate()`.
+- **Comandos requeridos en local:** `php artisan migrate --force`, `npm run build` y `php artisan test tests/Feature/PagoProveedoresNotariaTest.php` (ya ejecutados).
+
+
+## 2026-12-28 — Opción "Ingreso por lote" en Categoría Empresa (Ingreso y Validación de Documentos)
+
+- **Resumen funcional:**
+  - En **Ingreso de Vehículos** (`Vehiculos/Ingreso.vue`), dentro de la categoría **`empresa`** junto al selector de **Proveedor**, se agregó el checkbox **`Ingreso por lote`** (`es_ingreso_lote`, marcado por defecto en `true` para preservar compatibilidad histórica).
+  - En `VehiculoIngresoService`, la agrupación automática en `lotes_proveedores` (mismo proveedor + mismo día) exige ahora `es_ingreso_lote === true` para categoría `empresa`; los vehículos marcados como **No lote** (`false`) se registran de forma individual sin vincularse a un lote.
+  - En **Validación de Documentos** (`ValidacionDocumentosController` + `FacturaEmpresaCard.vue` + `Show.vue`):
+    - Si `es_ingreso_lote === true`: se mantiene la regla estricta de subir la **Factura** para avanzar e ir a **Pago a Proveedores (Lotes)**.
+    - Si `es_ingreso_lote === false`: se muestra el badge **`Ingreso individual (No lote)`** y se habilita la subida de un **Comprobante de Pago** (almacenado en disco privado `local`) como alternativa a la factura para habilitar el vehículo en Inventario (`facturado = true`), marcando **`factura_pendiente = true`** y permitiendo cargar la **Factura** posteriormente (al cargarla se limpia `factura_pendiente = false` y se registra el asiento contable `egreso`/`pagado` en `asientos_contables`).
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_28_135000_add_es_ingreso_lote_and_factura_pendiente_columns.php`: agrega `es_ingreso_lote` (`boolean`, default `true`) y `factura_pendiente` (`boolean`, default `false`) en `validacion_documentos` y `vehiculos` verificando `Schema::hasColumn`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_28_135000_add_es_ingreso_lote_and_factura_pendiente_columns.php` (nuevo)
+  - `app/Models/ValidacionDocumento.php`
+  - `app/Models/Vehiculo.php`
+  - `app/Services/VehiculoIngreso/VehiculoIngresoService.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `resources/js/Components/ValidacionDocumentos/FacturaEmpresaCard.vue`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/LotesProveedoresEmpresaTest.php`
+- **Almacenamiento y seguridad:** todos los comprobantes de pago y facturas se almacenan exclusivamente en disco privado `local` y se sirven por rutas autenticadas con cabecera `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `php artisan migrate --force`, `npm run build` y `php artisan test tests/Feature/LotesProveedoresEmpresaTest.php` (ya ejecutados).
+
+
+## 2026-12-28 — Componente Estándar de Comprobantes (`LectorComprobanteForm`) y Conexión Contable en Empresa No-Lote
+
+- **Resumen funcional:**
+  - En la subpestaña **`Comprobante de pago`** de **Validación de Documentos** (`FacturaEmpresaCard.vue` dentro de `ValidacionDocumentos/Show.vue`) para categoría **`empresa`** con **`es_ingreso_lote === false`**, se reemplazó el input de archivo simple por el componente reutilizable **`<LectorComprobanteForm />`** (con OCR Gemini Vision, monto real pagado, número de comprobante, fecha, ordenante, beneficiario, banco/método de pago y observaciones) y se muestra el resumen de datos guardados cuando ya existe un comprobante registrado.
+  - En `ValidacionDocumentosController::subirComprobante()` (dentro de `DB::transaction`):
+    - Valida y persiste todos los metadatos del comprobante en `pagos_vehiculos` mediante `PagoVehiculo::updateOrCreate(['validacion_documento_id', 'tipo_pago' => 'empresa_individual'])` con archivo en disco privado `local`.
+    - Registra/actualiza de forma idempotente el asiento `egreso`/`pagado` en `asientos_contables` (`referencia_tabla = 'validacion_documentos'`, `referencia_id = $validacion->id`).
+    - Al cargar posteriormente la **Factura** en `subirFacturaEmpresa()`, se complementa el **mismo asiento contable** con el desglose fiscal (`numero_factura`, `subtotal_0`, `subtotal_iva`, `valor_iva`, `retenciones`) preservando los datos del comprobante de pago sin duplicar el egreso, y se actualiza `factura_pendiente = false`.
+- **Archivos modificados:**
+  - `resources/js/Components/ValidacionDocumentos/FacturaEmpresaCard.vue`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `tests/Feature/LotesProveedoresEmpresaTest.php`
+- **Comandos requeridos en local:** `npm run build` y `php artisan test tests/Feature/LotesProveedoresEmpresaTest.php` (ya ejecutados).
+
+
+## 2026-12-28 — Generación Directa de Orden de Pago de Matrícula para Vehículos Nuevos en Inventario
+
+- **Resumen funcional:**
+  - En el módulo de **Inventario** (`SeccionTramitesAdministrativos.vue` dentro de `DetalleVehiculoModal.vue`), se mantuvo intacto el flujo de **Solicitar Generación de Matrícula** y **Solicitar Transferencia de Dominio** para las categorías **`particular`** y **`empresa`**.
+  - Exclusivamente para vehículos de categoría **`nuevos`** (`metodo_ingreso === 'nuevos'`), se reemplazaron dichos controles por el botón **`Generar orden de pago de matrícula`**, que abre un modal para ingresar el **valor/monto** y observaciones opcionales, generando una orden en `ordenes_pago_proveedores` (`categoria_pago = 'matricula'`, `proveedor_id = null`, `concepto = 'Pago de Matrícula — {placa}'`) y su CxP correspondiente en `asientos_contables`.
+  - Si ya existe una orden activa (`pendiente` o `pagado`) para la placa, el backend bloquea duplicados (`422`) y la interfaz muestra el estado en vivo (`Pendiente de pago` / `Pagada`), monto, enlace a **Pago a Proveedores** y botón deshabilitado (`Orden ya generada`).
+  - En **Pago a Proveedores** (`PagoProveedorController` + `PagosProveedores/Index.vue`), la orden se muestra bajo **Órdenes de Pago** con beneficiario `'Matrícula Vehicular'` y badge **`🪪 Matrícula`**; al marcarla pagada, el estado se refleja automáticamente en **Inventario**.
+- **Archivos modificados:**
+  - `app/Models/OrdenPagoProveedor.php` (`CATEGORIA_MATRICULA`)
+  - `routes/web.php` (`POST /vehiculos/{vehiculo}/orden-pago-matricula`)
+  - `app/Http/Controllers/InventarioVehiculoController.php` (`generarOrdenPagoMatricula`)
+  - `app/Services/Inventario/InventarioConsultaService.php` (precarga sin N+1 de `orden_pago_matricula` en `tramites_administrativos`)
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Components/Vehiculos/SeccionTramitesAdministrativos.vue`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `tests/Feature/PagoProveedoresNotariaTest.php`
+- **Rutas, permisos y seguridad:**
+  - `POST /vehiculos/{vehiculo}/orden-pago-matricula` (`vehiculos.orden-pago-matricula.store`) restringido a Administración / Administrador (`puedeSubirContrato()`), validando categoría `nuevos` y concurrencia con `DB::transaction` + `lockForUpdate()`.
+- **Comandos requeridos en local:** `npm run build` y `php artisan test tests/Feature/PagoProveedoresNotariaTest.php` (ya ejecutados).
+
+
+## 2026-12-28 — Bandera "Tipo Banco" en Proveedores y Matrícula Opcional en Validación de Documentos
+
+- **Resumen funcional:**
+  - Se agregó el indicador booleano **`es_tipo_banco`** (`¿Es proveedor Tipo Banco?`) en la gestión de **Proveedores** (crear/editar y badge **`🏦 Tipo Banco`** en el listado).
+  - En **Validación de Documentos**, para vehículos de categoría **`empresa`** cuyo proveedor tiene `es_tipo_banco = true`, la subida y comparación de matrícula pasa a ser **opcional** (badge **`Opcional — Proveedor Tipo Banco`** en el Paso 1) y los botones **Aprobar** / **Rechazar** quedan habilitados tanto en frontend (`DecisionHumanaCard.vue`, `Show.vue`) como en backend (`ValidacionDocumentosController::decidir()`).
+  - Para proveedores normales (`es_tipo_banco = false`) de categoría `empresa`, se mantiene intacta la obligatoriedad de subir la matrícula antes de aprobar o rechazar.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_28_154500_add_es_tipo_banco_to_proveedores_table.php`: agrega `es_tipo_banco` (`boolean`, `default(false)`) a `proveedores` verificando `Schema::hasColumn`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_28_154500_add_es_tipo_banco_to_proveedores_table.php` (nuevo)
+  - `app/Models/Proveedor.php`
+  - `app/Http/Controllers/ProveedorController.php`
+  - `resources/js/Pages/Proveedores/Index.vue`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `resources/js/Components/ValidacionDocumentos/DecisionHumanaCard.vue`
+  - `resources/js/Pages/ValidacionDocumentos/Show.vue`
+  - `tests/Feature/LotesProveedoresEmpresaTest.php`
+- **Comandos requeridos en local:** `php artisan migrate --force`, `npm run build` y `php artisan test tests/Feature/LotesProveedoresEmpresaTest.php` (ya ejecutados).
+
+
+## 2026-12-28 — Creación de Nuevos Usuarios desde el Módulo de Usuarios y Roles
+
+- **Resumen funcional:**
+  - Se habilitó la creación directa de cuentas internas desde **Usuarios y Roles** (`Usuarios/Index.vue`) mediante el botón **`+ Nuevo Usuario`** y modal con `useForm`.
+  - Permite definir nombre, correo, contraseña con confirmación, rol Spatie (`rolesDisponibles`) y, cuando el rol seleccionado es **`Vendedor`**, activar **`¿Es Jefe de Patio?`** (`es_jefe_patio`) y seleccionar los patios asignados (`patio_ids` → tabla pivote `user_patios`).
+- **Archivos modificados:**
+  - `routes/web.php` (`POST /usuarios` → `usuarios.store`)
+  - `app/Http/Controllers/UsuarioController.php` (`store`)
+  - `resources/js/Pages/Usuarios/Index.vue`
+  - `tests/Feature/RolesPermisosMatrizTest.php`
+- **Rutas, permisos y seguridad:**
+  - `POST /usuarios` (`usuarios.store`) protegido con middleware `role:Administrador` y validación `abort_unless($request->user()?->hasRole('Administrador'), 403)` en controlador; creación atómica dentro de `DB::transaction()` con contraseña hasheada (`Hash::make`).
+- **Comandos requeridos en local:** `npm run build` y `php artisan test tests/Feature/RolesPermisosMatrizTest.php` (ya ejecutados).
+
+
+## 2026-12-29 — Lugares de Retiro por Proveedor, Notarías como Proveedor Independiente y Orden a Notaría en $0.00 sin Tarifa Fija
+
+- **Resumen funcional:**
+  1. **Lugares de retiro configurables por proveedor (`Proveedores` → `Ingreso de Vehículos`):**
+     - En `Proveedores/Index.vue` y `ProveedorController` se añadió una lista dinámica para agregar y quitar múltiples **lugares de retiro** (`lugares_retiro`) por proveedor.
+     - En `Vehiculos/Ingreso.vue` (categorías **`empresa`** y **`nuevos`**) y `VehiculoIngresoController::create()`, se reemplazó el campo de texto libre de **Lugar a retirar el vehículo** por un `<select>` poblado con los lugares de retiro del proveedor seleccionado (con autoselección cuando solo existe uno).
+  2. **Teléfono opcional y acceso rápido a Notarías (`Proveedores`):**
+     - El campo **Teléfono** en `proveedores` pasa a ser opcional (`nullable`) en base de datos, validación backend y formulario Vue.
+     - Junto al selector de **Notaría asignada** en `Proveedores/Index.vue`, se agregó el botón **`+ Crear notaría`** que abre directamente el catálogo de **Notarías** (`?catalogo=notarias`).
+  3. **Notarías como proveedor independiente con retenciones y tabla de anticipos (`AdminCatalogosController`):**
+     - Se creó la tabla `proveedor_anticipos_favor` (`id`, `proveedor_id`, `monto`, `saldo_disponible`, `descripcion`, `ruta_comprobante`, `user_id`, `timestamps`) y la columna `notarias.proveedor_id`.
+     - Al crear o actualizar una notaría en `AdminCatalogosController`, se crea o sincroniza automáticamente su registro independiente en `proveedores` (`tipo = 'Notaria'`), permitiendo configurar sus propias retenciones predeterminadas (`retencion_ir_id`, `retencion_iva_id`) igual que cualquier proveedor.
+  4. **Orden de pago a notaría en `$0.00` cuando no existe tarifa fija (`ValidacionDocumentosController`):**
+     - En `generarOrdenPagoNotariaAlAprobar()` (invocado también de forma idempotente al subir la factura del vehículo en `subirFacturaEmpresa()`), cuando el proveedor tiene notaría asignada pero no existe tarifa fija configurada para el tipo de contrato, se genera igualmente la orden en `ordenes_pago_proveedores` con `monto = 0.00`, `monto_referencia = 0.00` y `estado = 'pendiente'` (vinculada al `proveedor_id` independiente de la notaría cuando existe) para poder editar su valor final al recibir la factura de la notaría.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_29_133000_add_lugares_retiro_anticipos_and_notaria_proveedor.php` (agrega `proveedores.lugares_retiro` JSON nullable, vuelve `proveedores.telefono` nullable, agrega `notarias.proveedor_id` y crea `proveedor_anticipos_favor`).
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_29_133000_add_lugares_retiro_anticipos_and_notaria_proveedor.php` (nuevo)
+  - `app/Models/Proveedor.php`
+  - `app/Models/Notaria.php`
+  - `app/Http/Controllers/ProveedorController.php`
+  - `resources/js/Pages/Proveedores/Index.vue`
+  - `app/Http/Controllers/AdminCatalogosController.php`
+  - `app/Http/Controllers/VehiculoIngresoController.php`
+  - `resources/js/Pages/Vehiculos/Ingreso.vue`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+- **Rutas, permisos y seguridad:**
+  - No se alteraron permisos ni middlewares existentes; cualquier `ruta_comprobante` futura en `proveedor_anticipos_favor` mantiene la regla estricta de almacenamiento privado en disco `local`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build`.
+
+
+## 2026-12-29 — Reordenación de «Subir Factura» / «Ir a Pago a Proveedores» y Sincronización de Órdenes de Pago en Costos por Vehículo
+
+- **Resumen funcional:**
+  1. **Reordenación visual en Validación de Documentos (`FacturaEmpresaCard.vue`):** En la sección de pagos/factura de categorías `empresa` y `nuevos` ingresadas por lote (renderizada en `ValidacionDocumentos/Show.vue`), ahora aparece **primero** el bloque de **Subir Factura** y **justo después** el recuadro informativo con el resumen del lote y el botón **`Ir a Pago a Proveedores →`**.
+  2. **Sincronización de órdenes de pago en Costos por Vehículo (`CostoVehiculoService.php`):** En `sincronizarDesdeModulosExternos()` (invocado desde `CostosVehiculoController::index()` y `show()`), se añadió la sincronización idempotente de `ordenes_pago_proveedores` (excluyendo `impuestos_sri` y órdenes anuladas o en `$0.00`) hacia `costos_vehiculos` con `origen_modulo = 'Pago a Proveedores'` y `referencia_origen_id = orden.id`:
+     - Órdenes de **notaría** y **matrícula** se registran en `Trámites / Matrícula / Multas` y se suman a `gastos_acumulados` / `costo_total_real`.
+     - Órdenes de categoría **`proveedor`** se marcan como `Adquisición de Vehículo` (excluidas de `gastos_acumulados`) para evitar duplicar `vehiculos.costo_adquisicion` ni los lotes de adquisición.
+     - Se limpian automáticamente registros de `costos_vehiculos` si la orden correspondiente es anulada o vuelve a `$0.00`.
+- **Archivos modificados:**
+  - `resources/js/Components/ValidacionDocumentos/FacturaEmpresaCard.vue`
+  - `app/Services/Costos/CostoVehiculoService.php`
+- **Comandos requeridos en local:** `npm run build` (ya ejecutado).
+
+
+## 2026-12-29 — Pago por Lotes y Saldo a Favor para Notarías, Crédito Personalizado en Lotes y Etiqueta «Factura no subida» en IVA
+
+- **Resumen funcional:**
+  1. **Pago por lotes y saldo a favor para Notarías (`PagoProveedorController`, `PagosProveedores/Index.vue`):**
+     - En la pestaña **Órdenes de pago (Notarías / Proveedores)** se añadieron checkboxes para seleccionar múltiples órdenes **pendientes de la misma notaría** (bloqueando mezclar notarías distintas) y saldarlas en un solo pago por lote con **un único comprobante** en almacenamiento privado `local` (`pagos-proveedores/lotes-notaria/{notariaId}/comprobantes`).
+     - Se agregó el botón y modal **`+ Registrar saldo a favor (Notaría)`** que registra anticipos en `proveedor_anticipos_favor` asociados al `proveedor_id` independiente de cada notaría (comprobante opcional en `local`: `pagos-proveedores/anticipos/{proveedorId}`), mostrando chips con los saldos disponibles y permitiendo descontarlos automáticamente (FIFO) al pagar un lote de la notaría.
+  2. **Crédito personalizado calcado en Lotes (`PagosProveedores/LoteShow.vue`, `PagoProveedorController`):**
+     - En la modalidad **`4. Crédito total`**, se replicó la lógica y UX exacta de **Crédito personalizado** de `GestionPagosCard.vue` (`ValidacionDocumentos/Show.vue`): resumen en vivo de `Total cuotas` y `Saldo restante`, botón **`+ Añadir cuota`**, filas dinámicas (`Cuota #N`, `Valor de la cuota ($) *`, `Fecha de vencimiento *`, botón `✕`), alertas de faltante o exceso, y validación estricta de coincidencia (`< $0.01`) en frontend y backend (manteniendo el generador rápido de cuotas mensuales como sección desplegable opcional).
+  3. **Etiqueta «Factura no subida» en columna IVA (`PagoProveedorController`, `LoteProveedor`, `PagosProveedores/Index.vue`, `PagosProveedores/LoteShow.vue`):**
+     - Se calcula `tiene_factura_subida` en órdenes y vehículos de lote (`ruta_factura` o `numero_factura` del asiento contable, o `ruta_factura` del expediente).
+     - Si aún no se ha subido factura, la columna **IVA** muestra el badge **`Factura no subida`** en lugar de `$0.00`.
+     - Si la factura sí está subida y su IVA real es `0`, se muestra `$0.00` normalmente sin alerta.
+- **Archivos modificados:**
+  - `routes/web.php`
+  - `app/Models/LoteProveedor.php`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `resources/js/Pages/PagosProveedores/LoteShow.vue`
+- **Rutas, permisos y seguridad:**
+  - `POST /pagos-proveedores/notarias/pagar-lote` (`pagos-proveedores.notarias.pagar-lote`)
+  - `POST /pagos-proveedores/notarias/anticipos` (`pagos-proveedores.notarias.anticipos.store`)
+  - `GET /pagos-proveedores/notarias/anticipos/{anticipo}/comprobante` (`pagos-proveedores.notarias.anticipos.comprobante`)
+  - Todas protegidas bajo el grupo `role:Administrador|Administracion|Administración|Administrativo|Contabilidad`, usando transacciones con `lockForUpdate()`, almacenamiento privado en disco `local` y cabecera `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `npm run build` (ejecutado).
+
+
+## 2026-12-29 — Separación Contable de Notarías como Proveedores Independientes y Desglose de IVA al Saldar Órdenes de Notaría
+
+- **Resumen funcional:**
+  1. **Separación contable de Notarías en `ordenes_pago_proveedores` y `asientos_contables`:**
+     - Se añadió `Notaria::asegurarProveedorIndependiente()` para garantizar que toda notaría cuente con su registro propio en `proveedores` (`tipo = 'Notaria'`), sin heredar jamás el `id_proveedor` del proveedor del vehículo (conservando la trazabilidad hacia el vehículo únicamente por `id_vehiculo` / `vehiculo_id` y el proveedor de origen en `proveedor_origen_id`).
+     - En `ValidacionDocumentosController`, `PagoProveedorController` y `ContabilidadController` se usa siempre el `proveedor_id` independiente de la notaría y se normalizan idempotentemente órdenes/asientos previos de notaría.
+     - En `Contabilidad/Index.vue` (Libro Central) se identifica el proveedor con el badge **`Notaría`** y se muestra el desglose de bases (`0%` / `Grav.`), IVA, retenciones y total factura / neto a pagar.
+  2. **Subida de factura con desglose de IVA (`<LectorFacturaIA />`) al saldar orden individual o lote de notaría:**
+     - En `PagoProveedorController::index()` se envían `ivaVigente`, `retencionesIr` y `retencionesIva` a `PagosProveedores/Index.vue`, precargando las retenciones predeterminadas del proveedor independiente de la notaría.
+     - Tanto el modal de **Registrar pago (individual)** como el modal de **Pagar lote de notaría** integran `<LectorFacturaIA />` para escanear o capturar manualmente `subtotal_0`, `subtotal_iva`, `valor_iva`, `retenciones` y `total_factura` (guardando la factura en disco privado `local`).
+     - Al pagar individualmente o en lote, `PagoProveedorController` (`marcarPagado` y `pagarLoteNotaria`, distribuyendo proporcionalmente al centavo exacto en lotes) actualiza `asiento_contable_id`, `subtotal`, `iva`, `retencion` y `monto` en `ordenes_pago_proveedores` y sincroniza `asientos_contables`, habilitando el botón **`Ver factura`** en el historial de órdenes y en el Libro Central.
+- **Archivos modificados:**
+  - `app/Models/Notaria.php`
+  - `app/Http/Controllers/ValidacionDocumentosController.php`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/PagosProveedores/Index.vue`
+  - `app/Http/Controllers/ContabilidadController.php`
+  - `resources/js/Pages/Contabilidad/Index.vue`
+- **Rutas, permisos y seguridad:**
+  - Facturas y comprobantes de órdenes individuales y lotes de notaría almacenados exclusivamente en disco privado `local` y servidos mediante `contabilidad.archivo.ver` / `pagos-proveedores.comprobante.ver` con cabecera `X-Content-Type-Options: nosniff`.
+- **Comandos requeridos en local:** `npm run build` (ejecutado).
+
+
+## 2026-12-29 — Asignación Manual por Vehículo y Cuotas/Saldos Abiertos sin Fecha Fija en Lotes de Proveedores
+
+- **Resumen funcional:**
+  1. **Integridad relacional en BD (`lote_pago_asignaciones`, `lote_pagos_proveedores` y `vehiculos`):**
+     - Nueva tabla `lote_pago_asignaciones` (`id`, `lote_pago_id` FK con cascade a `lote_pagos_proveedores`, `vehiculo_id` FK a `vehiculos.id_vehiculo`, `monto`, `timestamps`) para trazar exactamente qué vehículos y por qué monto cubre cada pago del lote.
+     - En `lote_pagos_proveedores` se aseguró `fecha_vencimiento` nullable, `es_cuota_abierta` (`boolean`, default `false`) y soporte de estados `pendiente_solicitud`, `parcial`, `pagado` (además de `pendiente`/`vencido`).
+     - En `vehiculos` se agregaron `monto_pagado_proveedor`, `saldo_pendiente_proveedor` y `estado_pago_proveedor` (`pendiente`, `parcialmente_pagado`, `pagado`, `credito`).
+  2. **UI de asignación manual sin cascada ni auto-asignación (`PagosProveedores/LoteShow.vue`):**
+     - Conserva las 4 modalidades (`contado_lote`, `contado_vehiculo`, `50_50`, `credito_total`).
+     - Cada vehículo inicia desmarcado; al marcarlo se habilita su input de monto con botón auxiliar **`Saldo total`**, barra en vivo (**`Monto pago`**, **`Asignado`**, **`Restante / Sin asignar`**) y validaciones en tiempo real.
+     - Permite registrar el remanente (en `contado_lote` o `50_50`) o cuotas de `credito_total` como **cuota / saldo abierto sin fecha fija** (`fecha_vencimiento` opcional) para subir comprobante después en disco privado `local`.
+     - Añade botón y modal de **Historial de Pagos por vehículo** en la tabla del lote y asignación manual también al saldar cuotas de lote.
+  3. **Backend atómico (`PagoProveedorController`, `LoteProveedor`):**
+     - Dentro de `DB::transaction()` con `lockForUpdate()`, valida `asignaciones[].monto > 0`, `monto <= saldo_pendiente_vehiculo` y `sum(asignaciones) <= monto_pago` (tolerancia `0.01`).
+     - Inserta cabecera en `lote_pagos_proveedores` + filas en `lote_pago_asignaciones` (y cuotas abiertas si aplica), recalcula `LoteProveedor` y únicamente los vehículos explícitamente asignados (dejando intactos los no marcados), registra Kardex en `movimientos_vehiculos` solo para las unidades asignadas y sincroniza `asientos_contables` sin duplicar en `ordenes_pago_proveedores`.
+- **Base de datos:**
+  - Migración `database/migrations/2026_12_29_161500_add_lote_pago_asignaciones_and_cuotas_abiertas.php`.
+- **Archivos creados o modificados:**
+  - `database/migrations/2026_12_29_161500_add_lote_pago_asignaciones_and_cuotas_abiertas.php` (nuevo)
+  - `app/Models/LotePagoProveedor.php`
+  - `app/Models/LoteProveedor.php`
+  - `app/Models/vehiculo.php`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/PagosProveedores/LoteShow.vue`
+- **Rutas, permisos y seguridad:**
+  - Sin nuevas rutas públicas; todos los comprobantes de pagos y cuotas abiertas se guardan exclusivamente en disco privado `local`.
+- **Comandos requeridos en local:** `php artisan migrate --force` y `npm run build`.
+
+
+## 2026-12-29 — Unificación del Módulo de Pago por Lote en un Solo Flujo Único (`modalidad = 'unificado'`)
+
+- **Resumen funcional:**
+  - Se eliminaron por completo los selectores y bifurcaciones de las 4 modalidades antiguas (`contado_lote`, `contado_vehiculo`, `50_50`, `credito_total`) en `PagosProveedores/LoteShow.vue`.
+  - Se dejó una vista directa de **3 bloques**:
+    1. **KPIs del lote** (`Total lote`, `Pagado`, `Saldo pendiente`), desglose fiscal y tabla de vehículos con barra de avance individual e historial por unidad.
+    2. **Aplicar pago / Asignación manual por vehículo:** `<LectorComprobanteForm />` (disco privado `local`), monto pagado, barra en vivo (`Monto pago` | `Asignado` | `Por asignar`), checkboxes por vehículo iniciando desmarcados con barra de progreso por unidad y botón auxiliar **`Saldo total`** (sin reparto automático ni cascada).
+    3. **Cuotas / Créditos pendientes e Historial:** registro directo de cuotas abiertas (`fecha_vencimiento` opcional, `estado = 'pendiente_solicitud'`) o con fecha + historial unificado de comprobantes aplicados y cuotas pendientes con modal de liquidación y asignación manual.
+  - En `PagoProveedorController::registrarPagoLote()` se consolidó el registro bajo `modalidad = 'unificado'` (`LotePagoProveedor::MODALIDAD_UNIFICADO`) preservando total compatibilidad con registros históricos en BD sin migraciones destructivas, manteniendo actualizados `monto_pagado_proveedor`, `saldo_pendiente_proveedor` y `estado_pago_proveedor` en `vehiculos` y el Kardex (`movimientos_vehiculos`).
+- **Archivos modificados:**
+  - `app/Models/LotePagoProveedor.php`
+  - `app/Models/LoteProveedor.php`
+  - `app/Http/Controllers/PagoProveedorController.php`
+  - `resources/js/Pages/PagosProveedores/LoteShow.vue`
+- **Comandos requeridos en local:** `npm run build` (ejecutado).

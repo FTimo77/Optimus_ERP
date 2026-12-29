@@ -286,14 +286,28 @@ const clasesEstado = (estado) => {
                                             </span>
                                             <span v-else class="text-gray-400">—</span>
                                         </td>
-                                        <td class="max-w-[180px] truncate px-3 py-2.5 text-gray-800" :title="a.proveedor_nombre">
-                                            {{ a.proveedor_nombre || '—' }}
+                                        <td class="max-w-[210px] px-3 py-2.5 text-gray-800" :title="a.proveedor_nombre">
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                <span class="truncate font-semibold">{{ a.proveedor_nombre || '—' }}</span>
+                                                <span
+                                                    v-if="a.proveedor_tipo === 'Notaria'"
+                                                    class="inline-flex shrink-0 items-center rounded-full border border-purple-300 bg-purple-50 px-2 py-0.2 text-[9px] font-extrabold uppercase text-purple-800"
+                                                >
+                                                    Notaría
+                                                </span>
+                                            </div>
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 font-mono text-gray-800">
                                             {{ a.numero_factura || '—' }}
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-gray-700">
-                                            ${{ fmt(a.subtotal_0 + a.subtotal_iva) }}
+                                            <div>${{ fmt(a.subtotal_0 + a.subtotal_iva) }}</div>
+                                            <div
+                                                v-if="Number(a.subtotal_0 || 0) > 0 && Number(a.subtotal_iva || 0) > 0"
+                                                class="text-[10px] text-gray-400"
+                                            >
+                                                0%: ${{ fmt(a.subtotal_0) }} · Grav.: ${{ fmt(a.subtotal_iva) }}
+                                            </div>
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-indigo-700">
                                             ${{ fmt(a.valor_iva) }}
@@ -302,7 +316,13 @@ const clasesEstado = (estado) => {
                                             ${{ fmt(a.total_retenciones) }}
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono font-extrabold text-gray-900">
-                                            ${{ fmt(a.total_neto_a_pagar) }}
+                                            <div>${{ fmt(a.total_neto_a_pagar) }}</div>
+                                            <div
+                                                v-if="Number(a.total_retenciones || 0) > 0"
+                                                class="text-[10px] font-normal text-gray-500"
+                                            >
+                                                Fac.: ${{ fmt(a.total_factura) }}
+                                            </div>
                                         </td>
                                         <td class="whitespace-nowrap px-3 py-2.5 text-center">
                                             <span

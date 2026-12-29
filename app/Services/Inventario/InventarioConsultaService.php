@@ -8,6 +8,7 @@ use App\Models\BodegaSolicitudRecepcion;
 use App\Models\CustodiaDocumentoVehiculo;
 use App\Models\CustodiaHerramientaVehiculo;
 use App\Models\MultaVehiculo;
+use App\Models\OrdenPagoProveedor;
 use App\Models\PagoVehiculo;
 use App\Models\Patio;
 use App\Models\SolicitudAnulacionVehiculo;
@@ -146,6 +147,7 @@ class InventarioConsultaService
             'clienteVendedor.tipoCliente:id_tipo_cliente,nombre',
             'imagenPrincipal:id_imagen_vehiculo,id_vehiculo,ruta_imagen,es_principal',
         ])
+            ->facturados()
             ->whereDoesntHave(
                 'estado',
                 static fn ($estadoQuery) => $estadoQuery->whereRaw('LOWER(TRIM(nombre)) = ?', ['inactivo']),
@@ -344,6 +346,27 @@ class InventarioConsultaService
                 ->flip()
             : collect();
 
+        $ordenesMatriculaPorPlaca = ($esAdministrativo && $placas !== [] && Schema::hasTable('ordenes_pago_proveedores'))
+            ? OrdenPagoProveedor::query()
+                ->whereIn('vehiculo_id', $placas)
+                ->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_MATRICULA)
+                ->where('estado', '!=', OrdenPagoProveedor::ESTADO_ANULADO)
+                ->orderByDesc('id')
+                ->get([
+                    'id',
+                    'numero_orden',
+                    'vehiculo_id',
+                    'monto',
+                    'estado',
+                    'observaciones',
+                    'fecha_emision',
+                    'fecha_pago',
+                    'ruta_comprobante_pago',
+                ])
+                ->unique('vehiculo_id')
+                ->keyBy('vehiculo_id')
+            : collect();
+
         $vehiculosPayload = $vehiculos->map(function (Vehiculo $vehiculo) use (
             $validacionesPorPlaca,
             $ventasPorPlaca,
@@ -355,6 +378,7 @@ class InventarioConsultaService
             $custodiasHerramientasPorPlaca,
             $anulacionesActivasPorPlaca,
             $placasConFacturaVenta,
+            $ordenesMatriculaPorPlaca,
         ): array {
             $this->enriquecerVehiculo(
                 $vehiculo,
@@ -363,6 +387,7 @@ class InventarioConsultaService
                 $puedeDescargarContrato,
                 $ventasPorPlaca->get($vehiculo->id_vehiculo),
                 $esAdministrativo,
+                $ordenesMatriculaPorPlaca->get($vehiculo->id_vehiculo),
             );
 
             $data = $vehiculo->toArray();
@@ -505,6 +530,7 @@ class InventarioConsultaService
         bool $puedeDescargarContrato = true,
         ?Venta $venta = null,
         bool $incluirPosesionDocumentos = false,
+        ?OrdenPagoProveedor $ordenPagoMatricula = null,
     ): void {
         $pendienteValidacion = $validacion !== null && $validacion->estado_revision !== 'aprobada';
         $vehiculo->setAttribute('validacion_estado_revision', $validacion?->estado_revision);
@@ -560,7 +586,7 @@ class InventarioConsultaService
         $this->adjuntarExpedienteDocumental($vehiculo, $validacion, $puedeVerFinancieros, $puedeDescargarContrato);
         $this->adjuntarDocumentacionFisicaVenta($vehiculo, $venta);
         $this->adjuntarAlertaTraspasoPostventa($vehiculo, $validacion, $venta, $incluirPosesionDocumentos);
-        $this->adjuntarTramitesAdministrativos($vehiculo, $validacion, $incluirPosesionDocumentos);
+        $this->adjuntarTramitesAdministrativos($vehiculo, $validacion, $incluirPosesionDocumentos, $ordenPagoMatricula);
         $this->evaluarNivelAlerta($vehiculo, $puedeVerFinancieros);
     }
 
@@ -572,6 +598,7 @@ class InventarioConsultaService
         Vehiculo $vehiculo,
         ?ValidacionDocumento $validacion,
         bool $incluirTramites,
+        ?OrdenPagoProveedor $ordenPagoMatricula = null,
     ): void {
         if (! $incluirTramites) {
             $vehiculo->setAttribute('tramites_administrativos', null);
@@ -623,6 +650,18 @@ class InventarioConsultaService
             'transferencia_empresa_verificada_at' => $vehiculo->transferencia_empresa_verificada_at?->toIso8601String(),
             'propietario_empresa_confirmado' => $vehiculo->propietario_empresa_confirmado,
             'alerta_verificar_propietario_empresa' => $alertaVerificarEmpresa,
+            'orden_pago_matricula' => $ordenPagoMatricula === null ? null : [
+                'id' => $ordenPagoMatricula->id,
+                'numero_orden' => $ordenPagoMatricula->numero_orden,
+                'monto' => round((float) $ordenPagoMatricula->monto, 2),
+                'estado' => $ordenPagoMatricula->estado,
+                'observaciones' => $ordenPagoMatricula->observaciones,
+                'fecha_emision' => $ordenPagoMatricula->fecha_emision?->format('d/m/Y H:i'),
+                'fecha_pago' => $ordenPagoMatricula->fecha_pago?->format('d/m/Y H:i'),
+                'comprobante_url' => (is_string($ordenPagoMatricula->ruta_comprobante_pago) && $ordenPagoMatricula->ruta_comprobante_pago !== '')
+                    ? route('pagos-proveedores.comprobante.ver', $ordenPagoMatricula->id)
+                    : null,
+            ],
         ]);
     }
 

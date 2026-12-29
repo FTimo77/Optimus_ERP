@@ -139,6 +139,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('vehiculos.tramites-admin.configurar');
     Route::post('/vehiculos/{vehiculo}/tramites-admin/saldar', [InventarioVehiculoController::class, 'saldarTramiteAdmin'])
         ->name('vehiculos.tramites-admin.saldar');
+    Route::post('/vehiculos/{vehiculo}/orden-pago-matricula', [InventarioVehiculoController::class, 'generarOrdenPagoMatricula'])
+        ->name('vehiculos.orden-pago-matricula.store');
     Route::get('/vehiculos/{vehiculo}/tramites-admin/{tipo}/comprobante', [InventarioVehiculoController::class, 'descargarComprobanteTramiteAdmin'])
         ->whereIn('tipo', ['matricula', 'transferencia'])
         ->name('vehiculos.tramites-admin.comprobante');
@@ -267,6 +269,9 @@ Route::middleware(['auth'])->group(function () {
     // 4. GESTIÓN DE USUARIOS Y ROLES (Solo Administrador)
     Route::get('/usuarios', [UsuarioController::class, 'index'])
         ->name('usuarios.index');
+    Route::post('/usuarios', [UsuarioController::class, 'store'])
+        ->middleware(['role:Administrador'])
+        ->name('usuarios.store');
     Route::patch('/usuarios/{user}/rol', [UsuarioController::class, 'actualizarRol'])
         ->name('usuarios.rol.update');
 
@@ -482,6 +487,10 @@ Route::middleware(['auth'])->group(function () {
     // 3.11 MÓDULO DE PAGO A PROVEEDORES (Órdenes de pago, notarías, lotes empresa y comprobantes privados)
     Route::middleware(['role:Administrador|Administracion|Administración|Administrativo|Contabilidad'])->prefix('pagos-proveedores')->name('pagos-proveedores.')->group(function () {
         Route::get('/', [PagoProveedorController::class, 'index'])->name('index');
+        Route::post('/notarias/pagar-lote', [PagoProveedorController::class, 'pagarLoteNotaria'])->name('notarias.pagar-lote');
+        Route::post('/notarias/anticipos', [PagoProveedorController::class, 'registrarAnticipoNotaria'])->name('notarias.anticipos.store');
+        Route::get('/notarias/anticipos/{anticipo}/comprobante', [PagoProveedorController::class, 'descargarComprobanteAnticipo'])->name('notarias.anticipos.comprobante');
+        Route::patch('/{orden}/monto', [PagoProveedorController::class, 'updateMonto'])->name('monto.update');
         Route::post('/{orden}/marcar-pagado', [PagoProveedorController::class, 'marcarPagado'])->name('marcar-pagado');
         Route::post('/{orden}/anular', [PagoProveedorController::class, 'anular'])->name('anular');
         Route::get('/{orden}/comprobante', [PagoProveedorController::class, 'descargarComprobante'])->name('comprobante.ver');

@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\AsientoContable;
 use App\Models\ConfiguracionFiscal;
 use App\Models\ConfiguracionRetencion;
+use App\Models\Notaria;
+use App\Models\OrdenPagoProveedor;
 use App\Models\Proveedor;
 use App\Models\Vehiculo;
 use App\Services\ContabilidadService;
@@ -13,6 +15,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -27,13 +30,15 @@ class ContabilidadController extends Controller
 
     public function index(Request $request): Response
     {
+        $this->sincronizarProveedoresNotariasEnLibroCentral();
+
         $origen = trim((string) $request->query('origen_modulo', ''));
         $estado = trim((string) $request->query('estado', ''));
         $buscar = trim((string) $request->query('buscar', ''));
 
         $baseQuery = AsientoContable::query()
             ->with([
-                'proveedor:id_proveedor,nombre,ruc_cedula',
+                'proveedor:id_proveedor,nombre,ruc_cedula,tipo',
                 'vehiculo:id_vehiculo,modelo,anio',
                 'retencionIr:id,codigo_sri,nombre,porcentaje',
                 'retencionIva:id,codigo_sri,nombre,porcentaje',
@@ -55,20 +60,36 @@ class ContabilidadController extends Controller
             });
 
         $kpisQuery = (clone $baseQuery)->where('estado', '!=', AsientoContable::ESTADO_ANULADO);
+        $egresosQuery = (clone $kpisQuery)->whereIn('tipo_movimiento', [
+            AsientoContable::TIPO_EGRESO,
+            AsientoContable::TIPO_CXP,
+        ]);
+        $ingresosQuery = (clone $kpisQuery)->where('tipo_movimiento', AsientoContable::TIPO_INGRESO);
+
         $kpis = [
-            'total_facturado' => round((float) (clone $kpisQuery)->sum('total_factura'), 2),
-            'total_iva' => round((float) (clone $kpisQuery)->sum('valor_iva'), 2),
+            'total_facturado' => round((float) (clone $egresosQuery)->sum('total_factura'), 2),
+            'total_iva' => round((float) (clone $egresosQuery)->sum('valor_iva'), 2),
             'total_retenciones' => round(
-                (float) (clone $kpisQuery)->sum('valor_retencion_ir')
-                + (float) (clone $kpisQuery)->sum('valor_retencion_iva'),
+                (float) (clone $egresosQuery)->sum('valor_retencion_ir')
+                + (float) (clone $egresosQuery)->sum('valor_retencion_iva'),
                 2,
             ),
             'total_neto_pagado' => round(
-                (float) (clone $kpisQuery)->where('estado', AsientoContable::ESTADO_PAGADO)->sum('total_neto_a_pagar'),
+                (float) (clone $egresosQuery)->where('estado', AsientoContable::ESTADO_PAGADO)->sum('total_neto_a_pagar'),
                 2,
             ),
             'pendiente_por_pagar' => round(
-                (float) (clone $kpisQuery)
+                (float) (clone $egresosQuery)
+                    ->whereIn('estado', [AsientoContable::ESTADO_PENDIENTE, AsientoContable::ESTADO_PARCIAL])
+                    ->sum('total_neto_a_pagar'),
+                2,
+            ),
+            'total_ingresos_cobrados' => round(
+                (float) (clone $ingresosQuery)->where('estado', AsientoContable::ESTADO_PAGADO)->sum('total_neto_a_pagar'),
+                2,
+            ),
+            'pendiente_por_cobrar' => round(
+                (float) (clone $ingresosQuery)
                     ->whereIn('estado', [AsientoContable::ESTADO_PENDIENTE, AsientoContable::ESTADO_PARCIAL])
                     ->sum('total_neto_a_pagar'),
                 2,
@@ -91,6 +112,7 @@ class ContabilidadController extends Controller
                         : null,
                     'id_proveedor' => $a->id_proveedor,
                     'proveedor_nombre' => $a->proveedor?->nombre ?? $a->razon_social_emisor,
+                    'proveedor_tipo' => $a->proveedor?->tipo,
                     'numero_factura' => $a->numero_factura,
                     'clave_acceso_sri' => $a->clave_acceso_sri,
                     'fecha_emision_factura' => $a->fecha_emision_factura?->format('Y-m-d'),
@@ -134,7 +156,7 @@ class ContabilidadController extends Controller
 
         $proveedores = Proveedor::query()
             ->orderBy('nombre')
-            ->get(['id_proveedor', 'nombre', 'ruc_cedula']);
+            ->get(['id_proveedor', 'nombre', 'ruc_cedula', 'tipo']);
 
         $vehiculos = Vehiculo::query()
             ->orderBy('id_vehiculo')
@@ -163,6 +185,51 @@ class ContabilidadController extends Controller
                 'Manual',
             ],
         ]);
+    }
+
+    private function sincronizarProveedoresNotariasEnLibroCentral(): void
+    {
+        if (
+            ! Schema::hasTable('asientos_contables')
+            || ! Schema::hasTable('ordenes_pago_proveedores')
+            || ! Schema::hasTable('notarias')
+            || ! Schema::hasTable('proveedores')
+        ) {
+            return;
+        }
+
+        foreach (Notaria::query()->get() as $notaria) {
+            $provNotariaId = $notaria->asegurarProveedorIndependiente();
+            if ($provNotariaId === null) {
+                continue;
+            }
+
+            $ordenIds = OrdenPagoProveedor::query()
+                ->where('notaria_id', $notaria->id)
+                ->pluck('id')
+                ->all();
+
+            if ($ordenIds === []) {
+                continue;
+            }
+
+            OrdenPagoProveedor::query()
+                ->whereIn('id', $ordenIds)
+                ->where(static function ($q) use ($provNotariaId): void {
+                    $q->whereNull('proveedor_id')
+                        ->orWhere('proveedor_id', '!=', $provNotariaId);
+                })
+                ->update(['proveedor_id' => $provNotariaId]);
+
+            AsientoContable::query()
+                ->where('referencia_tabla', 'ordenes_pago_proveedores')
+                ->whereIn('referencia_id', $ordenIds)
+                ->where(static function ($q) use ($provNotariaId): void {
+                    $q->whereNull('id_proveedor')
+                        ->orWhere('id_proveedor', '!=', $provNotariaId);
+                })
+                ->update(['id_proveedor' => $provNotariaId]);
+        }
     }
 
     public function store(Request $request): RedirectResponse

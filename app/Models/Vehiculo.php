@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -27,12 +28,15 @@ class Vehiculo extends Model
         'id_servicio',
         'id_tipo_contrato',
         'metodo_ingreso',
+        'es_ingreso_lote',
         'id_patio',
         'ubicacion_actual_tipo',
         'ubicacion_actual_nombre',
         'id_estado',
         'id_proveedor',
         'id_lote_proveedor',
+        'monto_pagado_proveedor',
+        'saldo_pendiente_proveedor',
         'estado_pago_proveedor',
         'id_cliente_vendedor',
         'modelo',
@@ -96,6 +100,9 @@ class Vehiculo extends Model
         'orden_entrega_docs_generada',
         'orden_entrega_docs_at',
         'orden_entrega_docs_recibido_por',
+        'facturado',
+        'factura_pendiente',
+        'fecha_facturacion',
     ];
 
     /**
@@ -105,6 +112,8 @@ class Vehiculo extends Model
     {
         return [
             'costo_adquisicion' => 'decimal:2',
+            'monto_pagado_proveedor' => 'decimal:2',
+            'saldo_pendiente_proveedor' => 'decimal:2',
             'tiene_descuento_multas' => 'boolean',
             'descuento_multas' => 'decimal:2',
             'gastos_acumulados' => 'decimal:2',
@@ -140,7 +149,20 @@ class Vehiculo extends Model
             'checklist_recepcion_asesor_at' => 'datetime',
             'orden_entrega_docs_generada' => 'boolean',
             'orden_entrega_docs_at' => 'datetime',
+            'es_ingreso_lote' => 'boolean',
+            'facturado' => 'boolean',
+            'factura_pendiente' => 'boolean',
+            'fecha_facturacion' => 'datetime',
         ];
+    }
+
+    /**
+     * @param  Builder<Vehiculo>  $query
+     * @return Builder<Vehiculo>
+     */
+    public function scopeFacturados(Builder $query): Builder
+    {
+        return $query->where('facturado', true);
     }
 
     public function marca()

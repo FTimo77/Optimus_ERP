@@ -35,9 +35,11 @@ const filtroTipo = ref('');
 const modalAbierto = ref(false);
 const proveedorEditando = ref(null);
 const errorEliminacion = ref('');
+const nuevoLugarRetiro = ref('');
 
 const form = useForm({
     tipo: 'Vehiculo',
+    es_tipo_banco: false,
     notaria_id: '',
     retencion_ir_id: '',
     retencion_iva_id: '',
@@ -48,10 +50,24 @@ const form = useForm({
     email: '',
     direccion: '',
     ciudad: '',
+    lugares_retiro: [],
     documento_cedula_ruc: null,
     documento_nombramiento_contrato: null,
     documento_certificado_bancario: null,
 });
+
+const agregarLugarRetiro = () => {
+    const valor = nuevoLugarRetiro.value.trim();
+    if (!valor) return;
+    if (!form.lugares_retiro.includes(valor)) {
+        form.lugares_retiro.push(valor);
+    }
+    nuevoLugarRetiro.value = '';
+};
+
+const quitarLugarRetiro = (index) => {
+    form.lugares_retiro.splice(index, 1);
+};
 
 const notariasDisponibles = computed(() => props.notarias || []);
 
@@ -92,9 +108,12 @@ const abrirCrear = () => {
     form.reset();
     form.clearErrors();
     form.tipo = 'Vehiculo';
+    form.es_tipo_banco = false;
     form.notaria_id = '';
     form.retencion_ir_id = '';
     form.retencion_iva_id = '';
+    form.lugares_retiro = [];
+    nuevoLugarRetiro.value = '';
     limpiarInputsArchivo();
     modalAbierto.value = true;
 };
@@ -104,6 +123,7 @@ const abrirEditar = (proveedor) => {
     errorEliminacion.value = '';
     form.clearErrors();
     form.tipo = proveedor.tipo || 'Vehiculo';
+    form.es_tipo_banco = Boolean(proveedor.es_tipo_banco);
     form.notaria_id = proveedor.notaria_id ? Number(proveedor.notaria_id) : '';
     form.retencion_ir_id = proveedor.retencion_ir_id ? Number(proveedor.retencion_ir_id) : '';
     form.retencion_iva_id = proveedor.retencion_iva_id ? Number(proveedor.retencion_iva_id) : '';
@@ -114,6 +134,8 @@ const abrirEditar = (proveedor) => {
     form.email = proveedor.email || '';
     form.direccion = proveedor.direccion || '';
     form.ciudad = proveedor.ciudad || '';
+    form.lugares_retiro = Array.isArray(proveedor.lugares_retiro) ? [...proveedor.lugares_retiro] : [];
+    nuevoLugarRetiro.value = '';
     form.documento_cedula_ruc = null;
     form.documento_nombramiento_contrato = null;
     form.documento_certificado_bancario = null;
@@ -129,9 +151,14 @@ const cerrarModal = () => {
 };
 
 const guardarProveedor = () => {
+    if (nuevoLugarRetiro.value.trim()) {
+        agregarLugarRetiro();
+    }
+
     if (proveedorEditando.value) {
         form.transform((data) => ({
             ...data,
+            lugares_retiro: data.lugares_retiro.length ? data.lugares_retiro : [''],
             _method: 'PUT',
         })).post(route('proveedores.update', proveedorEditando.value.id_proveedor), {
             forceFormData: true,
@@ -144,7 +171,10 @@ const guardarProveedor = () => {
         return;
     }
 
-    form.transform((data) => data).post(route('proveedores.store'), {
+    form.transform((data) => ({
+        ...data,
+        lugares_retiro: data.lugares_retiro.length ? data.lugares_retiro : [''],
+    })).post(route('proveedores.store'), {
         forceFormData: true,
         preserveScroll: true,
         onSuccess: () => {
@@ -293,9 +323,17 @@ const documentosCargadosCount = (proveedor) => {
                                         </div>
                                     </td>
                                     <td class="whitespace-nowrap px-3 py-2.5">
-                                        <span class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
-                                            {{ p.tipo_etiqueta }}
-                                        </span>
+                                        <div class="flex flex-wrap items-center gap-1">
+                                            <span class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                                                {{ p.tipo_etiqueta }}
+                                            </span>
+                                            <span
+                                                v-if="p.es_tipo_banco"
+                                                class="rounded-full border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-extrabold text-sky-900"
+                                            >
+                                                🏦 Tipo Banco
+                                            </span>
+                                        </div>
                                     </td>
                                     <td class="px-3 py-2.5 text-[11px] text-gray-700">
                                         <div class="font-semibold text-gray-900">{{ p.telefono || 'Sin teléfono' }}</div>
@@ -427,6 +465,33 @@ const documentosCargadosCount = (proveedor) => {
                         </div>
 
                         <div class="sm:col-span-2">
+                            <label
+                                for="prov-es-tipo-banco"
+                                class="flex cursor-pointer items-start gap-2.5 rounded-lg border px-3.5 py-2.5 transition"
+                                :class="
+                                    form.es_tipo_banco
+                                        ? 'border-sky-300 bg-sky-50/80'
+                                        : 'border-gray-200 bg-gray-50/60 hover:bg-gray-50'
+                                "
+                            >
+                                <input
+                                    id="prov-es-tipo-banco"
+                                    v-model="form.es_tipo_banco"
+                                    type="checkbox"
+                                    class="mt-0.5 h-4 w-4 rounded border-gray-300 text-sky-600 focus:ring-sky-500"
+                                />
+                                <span class="text-xs leading-snug">
+                                    <span class="block font-bold text-gray-900">
+                                        ¿Es proveedor Tipo Banco?
+                                    </span>
+                                    <span class="mt-0.5 block text-[11px] text-gray-600">
+                                        Si se marca, en Validación de Documentos la subida y comparación de matrícula será opcional.
+                                    </span>
+                                </span>
+                            </label>
+                        </div>
+
+                        <div class="sm:col-span-2">
                             <label for="prov-nombre" class="block text-xs font-semibold text-gray-700">Nombre / Razón Social *</label>
                             <input
                                 id="prov-nombre"
@@ -452,13 +517,12 @@ const documentosCargadosCount = (proveedor) => {
                         </div>
 
                         <div>
-                            <label for="prov-tel" class="block text-xs font-semibold text-gray-700">Teléfono *</label>
+                            <label for="prov-tel" class="block text-xs font-semibold text-gray-700">Teléfono (opcional)</label>
                             <input
                                 id="prov-tel"
                                 v-model="form.telefono"
                                 type="text"
                                 maxlength="30"
-                                required
                                 placeholder="Ej. 0991234567"
                                 class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
                             />
@@ -501,9 +565,17 @@ const documentosCargadosCount = (proveedor) => {
                             />
                         </div>
                         <div v-if="form.tipo !== 'Notaria'" class="sm:col-span-2">
-                            <label for="prov-notaria" class="block text-xs font-semibold text-gray-700">
-                                Notaría asignada (opcional)
-                            </label>
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <label for="prov-notaria" class="block text-xs font-semibold text-gray-700">
+                                    Notaría asignada (opcional)
+                                </label>
+                                <a
+                                    :href="route('admin.catalogos.index', { catalogo: 'notarias' })"
+                                    class="inline-flex items-center gap-1 rounded-md bg-gray-900 px-2.5 py-1 text-[11px] font-bold text-yellow-400 shadow-xs transition hover:bg-gray-800"
+                                >
+                                    + Crear notaría
+                                </a>
+                            </div>
                             <select
                                 id="prov-notaria"
                                 v-model="form.notaria_id"
@@ -515,10 +587,60 @@ const documentosCargadosCount = (proveedor) => {
                                 </option>
                             </select>
                             <p v-if="!notariasDisponibles.length" class="mt-1 text-[11px] text-amber-700">
-                                Aún no hay notarías activas en el catálogo. Regístralas en <strong>Catálogos → Notarías</strong>.
+                                Aún no hay notarías activas en el catálogo. Usa el botón <strong>+ Crear notaría</strong> para registrarlas.
                             </p>
                             <p v-else class="mt-1 text-[11px] text-gray-500">
                                 Las tarifas se administran en <strong>Catálogos → Notarías</strong>.
+                            </p>
+                        </div>
+
+                        <!-- Lugares de retiro del proveedor -->
+                        <div class="sm:col-span-2 rounded-lg border border-gray-200 bg-gray-50/70 p-3.5">
+                            <div class="mb-2">
+                                <label for="prov-nuevo-lugar-retiro" class="block text-xs font-bold text-gray-800">
+                                    Lugares de retiro (opcional)
+                                </label>
+                                <p class="text-[11px] text-gray-500">
+                                    Agrega las sucursales, bodegas o patios de retiro de este proveedor para seleccionarlos al ingresar vehículos.
+                                </p>
+                            </div>
+                            <div class="flex flex-col gap-2 sm:flex-row">
+                                <input
+                                    id="prov-nuevo-lugar-retiro"
+                                    v-model="nuevoLugarRetiro"
+                                    type="text"
+                                    maxlength="255"
+                                    placeholder="Ej. Patio Guayaquil Norte / Bodega Matriz Quito"
+                                    class="block w-full rounded-md border-gray-300 bg-white text-xs shadow-xs focus:border-yellow-500 focus:ring-yellow-500"
+                                    @keydown.enter.prevent="agregarLugarRetiro"
+                                />
+                                <button
+                                    type="button"
+                                    class="shrink-0 rounded-md bg-gray-900 px-3 py-1.5 text-xs font-bold text-yellow-400 shadow-xs transition hover:bg-gray-800"
+                                    @click="agregarLugarRetiro"
+                                >
+                                    + Añadir lugar
+                                </button>
+                            </div>
+                            <div v-if="form.lugares_retiro.length" class="mt-2.5 flex flex-wrap gap-1.5">
+                                <span
+                                    v-for="(lugar, idx) in form.lugares_retiro"
+                                    :key="`${lugar}-${idx}`"
+                                    class="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-800 shadow-2xs"
+                                >
+                                    <span>{{ lugar }}</span>
+                                    <button
+                                        type="button"
+                                        class="ml-0.5 rounded text-gray-400 transition hover:text-red-600"
+                                        :aria-label="`Quitar ${lugar}`"
+                                        @click="quitarLugarRetiro(idx)"
+                                    >
+                                        ✕
+                                    </button>
+                                </span>
+                            </div>
+                            <p v-else class="mt-2 text-[11px] italic text-gray-400">
+                                Sin lugares de retiro registrados todavía.
                             </p>
                         </div>
                     </div>

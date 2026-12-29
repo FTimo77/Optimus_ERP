@@ -254,4 +254,194 @@ class PagoProveedoresNotariaTest extends TestCase
         $this->assertSame('anulado', $ordenManual->estado);
         $this->assertStringContainsString('Duplicada', (string) $ordenManual->observaciones);
     }
+
+    public function test_monto_de_orden_pendiente_es_editable_conservando_referencia_y_se_bloquea_al_pagar(): void
+    {
+        Storage::fake('local');
+
+        $admin = User::factory()->create(['name' => 'Admin Notaria']);
+        $admin->assignRole('Administrador');
+
+        $proveedor = Proveedor::create([
+            'tipo' => 'Vehiculo',
+            'ruc_cedula' => '1790099112001',
+            'cedula' => '1790099112001',
+            'nombre' => 'Proveedor Editorial',
+            'correo' => 'ed@test.ec',
+            'telefono' => '0991112233',
+            'direccion' => 'Quito',
+            'ruta_cedula' => '',
+        ]);
+
+        $orden = OrdenPagoProveedor::create([
+            'numero_orden' => OrdenPagoProveedor::generarNumeroOrden(),
+            'vehiculo_id' => 'PBA8300',
+            'proveedor_id' => $proveedor->id_proveedor,
+            'concepto' => 'Notaría — Contrato de compra y venta',
+            'categoria_pago' => OrdenPagoProveedor::CATEGORIA_NOTARIA,
+            'subtotal' => 45.00,
+            'iva' => 0.00,
+            'retencion' => 0.00,
+            'monto' => 45.00,
+            'monto_referencia' => 45.00,
+            'estado' => OrdenPagoProveedor::ESTADO_PENDIENTE,
+            'fecha_emision' => now(),
+            'creado_por' => $admin->id,
+        ]);
+
+        // 1. Editar monto mientras está pendiente -> actualiza monto y conserva monto_referencia ($45.00)
+        $this->actingAs($admin)
+            ->patch(route('pagos-proveedores.monto.update', $orden->id), [
+                'monto' => 62.50,
+                'observaciones' => 'Factura notaría #001-002-004521 · 6 hojas',
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $orden->refresh();
+        $this->assertEquals(62.50, (float) $orden->monto);
+        $this->assertEquals(45.00, (float) $orden->monto_referencia);
+        $this->assertEquals(62.50, (float) $orden->subtotal);
+        $this->assertStringContainsString('6 hojas', (string) $orden->observaciones);
+
+        // 2. Verificar que el listado JSON devuelve monto y monto_referencia
+        $this->actingAs($admin)
+            ->getJson(route('pagos-proveedores.index'))
+            ->assertOk()
+            ->assertJsonPath('ordenes.0.monto', 62.5)
+            ->assertJsonPath('ordenes.0.monto_referencia', 45);
+
+        // 3. Marcar como pagada
+        $this->actingAs($admin)
+            ->post(route('pagos-proveedores.marcar-pagado', $orden->id), [
+                'comprobante_pago' => UploadedFile::fake()->create('comp-notaria.pdf', 40, 'application/pdf'),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame(OrdenPagoProveedor::ESTADO_PAGADO, $orden->fresh()->estado);
+
+        // 4. Intentar editar monto ya pagada -> rechazado con 422
+        $this->actingAs($admin)
+            ->patchJson(route('pagos-proveedores.monto.update', $orden->id), [
+                'monto' => 99.00,
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('monto');
+
+        $this->assertEquals(62.50, (float) $orden->fresh()->monto);
+    }
+
+    public function test_vehiculo_nuevos_genera_orden_pago_matricula_en_inventario_y_refleja_pago(): void
+    {
+        Storage::fake('local');
+
+        $admin = User::factory()->create(['name' => 'Admin Inventario']);
+        $admin->assignRole('Administrador');
+
+        $idMarca = DB::table('marca_vehiculos')->insertGetId(['nombre' => 'Toyota', 'created_at' => now(), 'updated_at' => now()]);
+        $idClase = DB::table('clase_vehiculos')->insertGetId(['nombre' => 'SUV', 'created_at' => now(), 'updated_at' => now()]);
+        $idPais = DB::table('paises')->insertGetId(['nombre' => 'Japón', 'created_at' => now(), 'updated_at' => now()]);
+        $idColor = DB::table('color_vehiculos')->insertGetId(['nombre' => 'Blanco', 'created_at' => now(), 'updated_at' => now()]);
+        $idComb = DB::table('tipo_combustibles')->insertGetId(['nombre' => 'Gasolina', 'created_at' => now(), 'updated_at' => now()]);
+        $idTrans = DB::table('transmisiones')->insertGetId(['nombre' => 'Automática', 'created_at' => now(), 'updated_at' => now()]);
+        $idEstado = DB::table('estado_vehiculos')->insertGetId(['nombre' => 'Disponible', 'created_at' => now(), 'updated_at' => now()]);
+
+        $vehNuevo = \App\Models\Vehiculo::create([
+            'id_vehiculo' => 'NVO1001',
+            'id_marca' => $idMarca,
+            'id_clase' => $idClase,
+            'id_pais' => $idPais,
+            'id_color' => $idColor,
+            'id_tipo_combustible' => $idComb,
+            'id_transmision' => $idTrans,
+            'id_estado' => $idEstado,
+            'metodo_ingreso' => 'nuevos',
+            'modelo' => 'Corolla Cross',
+            'anio' => 2025,
+            'motor' => 'MTR1001',
+            'chasis' => 'CHS1001',
+            'cilindraje' => '1800',
+            'costo_adquisicion' => 28000,
+            'facturado' => true,
+        ]);
+
+        $vehParticular = \App\Models\Vehiculo::create([
+            'id_vehiculo' => 'PBA1002',
+            'id_marca' => $idMarca,
+            'id_clase' => $idClase,
+            'id_pais' => $idPais,
+            'id_color' => $idColor,
+            'id_tipo_combustible' => $idComb,
+            'id_transmision' => $idTrans,
+            'id_estado' => $idEstado,
+            'metodo_ingreso' => 'particular',
+            'modelo' => 'Yaris',
+            'anio' => 2022,
+            'motor' => 'MTR1002',
+            'chasis' => 'CHS1002',
+            'cilindraje' => '1500',
+            'costo_adquisicion' => 15000,
+            'facturado' => true,
+        ]);
+
+        // 1. Particular queda rechazado en este endpoint exclusivo de Nuevos
+        $this->actingAs($admin)
+            ->postJson(route('vehiculos.orden-pago-matricula.store', $vehParticular->id_vehiculo), [
+                'monto' => 300,
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('monto');
+
+        // 2. Vehículo Nuevos genera la orden en ordenes_pago_proveedores
+        $this->actingAs($admin)
+            ->post(route('vehiculos.orden-pago-matricula.store', $vehNuevo->id_vehiculo), [
+                'monto' => 420.50,
+                'observaciones' => 'Matrícula inicial ANT Quito',
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $orden = OrdenPagoProveedor::query()
+            ->where('vehiculo_id', 'NVO1001')
+            ->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_MATRICULA)
+            ->firstOrFail();
+
+        $this->assertNull($orden->proveedor_id);
+        $this->assertEquals(420.50, (float) $orden->monto);
+        $this->assertSame('Pago de Matrícula — NVO1001', $orden->concepto);
+        $this->assertSame(OrdenPagoProveedor::ESTADO_PENDIENTE, $orden->estado);
+
+        // 3. Evita duplicar orden activa
+        $this->actingAs($admin)
+            ->postJson(route('vehiculos.orden-pago-matricula.store', $vehNuevo->id_vehiculo), [
+                'monto' => 420.50,
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('monto');
+
+        // 4. Visible en Pago a Proveedores con etiqueta 'Matrícula Vehicular'
+        $this->actingAs($admin)
+            ->getJson(route('pagos-proveedores.index'))
+            ->assertOk()
+            ->assertJsonPath('ordenes.0.numero_orden', $orden->numero_orden)
+            ->assertJsonPath('ordenes.0.proveedor_nombre', 'Matrícula Vehicular')
+            ->assertJsonPath('ordenes.0.categoria_pago', 'matricula');
+
+        // 5. Al saldarla en Pago a Proveedores, el estado 'pagado' se refleja en Inventario
+        $this->actingAs($admin)
+            ->post(route('pagos-proveedores.marcar-pagado', $orden->id), [
+                'comprobante_pago' => UploadedFile::fake()->create('comp-mat.pdf', 50, 'application/pdf'),
+            ])
+            ->assertSessionHasNoErrors();
+
+        $this->actingAs($admin)
+            ->get(route('vehiculos.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('vehiculos.0.id_vehiculo', 'NVO1001')
+                ->where('vehiculos.0.tramites_administrativos.orden_pago_matricula.estado', 'pagado')
+                ->where('vehiculos.0.tramites_administrativos.orden_pago_matricula.monto', 420.5));
+    }
 }

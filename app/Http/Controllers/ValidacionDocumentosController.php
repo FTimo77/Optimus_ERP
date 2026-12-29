@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\AlistamientoVehiculo;
+use App\Models\AsientoContable;
 use App\Models\Cliente;
 use App\Models\ConfiguracionRetencion;
 use App\Models\Credito;
@@ -66,6 +67,14 @@ use ZipArchive;
 
 class ValidacionDocumentosController extends Controller
 {
+    /** @var list<string> */
+    private const ROLES_ADMINISTRATIVOS = [
+        'Administrador',
+        'Administracion',
+        'Administración',
+        'Administrativo',
+    ];
+
     public function index(Request $request): Response
     {
         $tabActiva = $request->query('tab') === 'historial' ? 'historial' : 'activas';
@@ -328,12 +337,9 @@ class ValidacionDocumentosController extends Controller
         $idTipoContratoEfectivo = $validacion->id_tipo_contrato ?? $tipoContratoCompraVenta?->id_tipo_contrato;
         $nombreTipoContratoEfectivo = $validacion->tipoContrato?->nombre ?? $tipoContratoCompraVenta?->nombre;
 
-        $proveedorNombre = null;
-        if (is_array($datosIngresoOriginal) && ! empty($datosIngresoOriginal['id_proveedor'])) {
-            $proveedorNombre = DB::table('proveedores')
-                ->where('id_proveedor', $datosIngresoOriginal['id_proveedor'])
-                ->value('nombre');
-        }
+        $proveedorExpediente = $this->resolverProveedorExpediente($validacion);
+        $proveedorNombre = $proveedorExpediente?->nombre;
+        $proveedorEsTipoBanco = (bool) ($proveedorExpediente?->es_tipo_banco ?? false);
 
         $placaDiscrepancia = $this->evaluarDiscrepanciaPlaca($validacion);
         $llavesConfirmadas = $validacion->cantidad_llaves_confirmadas !== null
@@ -440,6 +446,17 @@ class ValidacionDocumentosController extends Controller
                     ? null
                     : route('validacion-documentos.documento', $validacion),
                 'categoria_ingreso' => $validacion->categoria_ingreso ?? 'particular',
+                'proveedor_es_tipo_banco' => $proveedorEsTipoBanco,
+                'proveedor' => $proveedorExpediente === null ? null : [
+                    'id_proveedor' => (int) $proveedorExpediente->id_proveedor,
+                    'nombre' => $proveedorExpediente->nombre,
+                    'es_tipo_banco' => $proveedorEsTipoBanco,
+                ],
+                'es_ingreso_lote' => $validacion->es_ingreso_lote !== null
+                    ? (bool) $validacion->es_ingreso_lote
+                    : true,
+                'factura_pendiente' => (bool) ($validacion->factura_pendiente ?? false)
+                    && ! (is_string($validacion->ruta_factura) && $validacion->ruta_factura !== ''),
                 'checklist_recepcion_completado' => $checklistRecepcionCompletado,
                 'checklist_recepcion_at' => $validacion->checklist_recepcion_at?->toIso8601String(),
                 'checklist_recepcion_fecha' => $validacion->checklist_recepcion_at?->format('d/m/Y H:i'),
@@ -554,9 +571,9 @@ class ValidacionDocumentosController extends Controller
         ]);
     }
 
-    public function documento(ValidacionDocumento $validacion): StreamedResponse
+    public function documento(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
         abort_unless($validacion->ruta_documento !== null, 404);
 
         $disk = Storage::disk(config('filesystems.default', 'r2'));
@@ -578,6 +595,7 @@ class ValidacionDocumentosController extends Controller
     public function escanearMatricula(Request $request, ValidacionDocumento $validacion): JsonResponse
     {
         set_time_limit(180);
+        $this->asegurarAccesoExpediente($request->user(), $validacion, true);
 
         abort_unless(
             ($validacion->categoria_ingreso ?? 'particular') === 'empresa',
@@ -633,17 +651,20 @@ class ValidacionDocumentosController extends Controller
             : base_path('consultar_axis.cjs');
 
         $salidaConsola = [];
+        $scriptArg = escapeshellarg($scriptPath);
+        $placaArg = escapeshellarg($placa);
+        $archivoArg = escapeshellarg($archivoTemp);
         $cedulaArg = escapeshellarg($cedula);
         $codigoSalida = 0;
 
-        exec("{$nodeBin} \"{$scriptPath}\" {$placa} \"{$archivoTemp}\" {$cedulaArg} 2>&1", $salidaConsola, $codigoSalida);
+        exec("{$nodeBin} {$scriptArg} {$placaArg} {$archivoArg} {$cedulaArg} 2>&1", $salidaConsola, $codigoSalida);
 
         return $codigoSalida;
     }
 
-    public function descargarRevision(ValidacionDocumento $validacion): StreamedResponse
+    public function descargarRevision(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
         $rutaRevision = $validacion->ruta_revision
             ?? Documentos_vehiculo::query()->where('id_vehiculo', $validacion->placa)->value('ruta_revision');
@@ -664,7 +685,7 @@ class ValidacionDocumentosController extends Controller
 
     public function guardarRevision(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
         if (! $request->hasFile('documento_revision') && $request->hasFile('archivo_rtv')) {
             $request->files->set('documento_revision', $request->file('archivo_rtv'));
@@ -776,7 +797,7 @@ class ValidacionDocumentosController extends Controller
 
     public function actualizarLlaves(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
         $validated = $request->validate([
             'cantidad_llaves_confirmadas' => ['nullable', 'integer', 'min:0', 'max:10'],
@@ -872,7 +893,7 @@ class ValidacionDocumentosController extends Controller
 
     public function guardarControlFirmas(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
         $validated = $request->validate([
             'generacion_actas' => ['nullable', 'boolean'],
@@ -986,7 +1007,7 @@ class ValidacionDocumentosController extends Controller
 
     public function configurarTramitesOpcionales(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion, true);
 
         $validated = $request->validate([
             'requiere_transferencia_dominio' => ['required', 'boolean'],
@@ -1022,7 +1043,7 @@ class ValidacionDocumentosController extends Controller
 
     public function saldarTramiteOpcional(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion, true);
 
         $validated = $request->validate([
             'tipo' => ['required', 'string', Rule::in(['transferencia_dominio', 'generar_matricula'])],
@@ -1173,8 +1194,9 @@ class ValidacionDocumentosController extends Controller
         );
     }
 
-    public function descargarComprobanteTramiteOpcional(ValidacionDocumento $validacion, string $tipo): StreamedResponse
+    public function descargarComprobanteTramiteOpcional(Request $request, ValidacionDocumento $validacion, string $tipo): StreamedResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
         abort_unless(in_array($tipo, ['transferencia_dominio', 'generar_matricula'], true), 404);
 
         $ruta = $tipo === 'transferencia_dominio'
@@ -1195,6 +1217,7 @@ class ValidacionDocumentosController extends Controller
 
     public function corregirPlaca(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion, true);
         abort_unless($validacion->estado_revision === 'pendiente', 409, 'Solo se puede corregir la placa mientras el expediente está pendiente.');
 
         $validated = $request->validate([
@@ -1240,6 +1263,7 @@ class ValidacionDocumentosController extends Controller
     public function corregirLecturaMatricula(Request $request, ValidacionDocumento $validacion): RedirectResponse|JsonResponse
     {
         set_time_limit(180);
+        $this->asegurarAccesoExpediente($request->user(), $validacion, true);
 
         abort_unless(
             $validacion->estado_revision === 'pendiente',
@@ -1323,9 +1347,9 @@ class ValidacionDocumentosController extends Controller
         ];
     }
 
-    public function cuv(ValidacionDocumento $validacion): StreamedResponse
+    public function cuv(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
         abort_unless($validacion->ruta_cuv !== null, 404);
 
         $disk = Storage::disk(config('filesystems.default', 'r2'));
@@ -1345,7 +1369,7 @@ class ValidacionDocumentosController extends Controller
     {
         set_time_limit(180);
 
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
         if (! $request->hasFile('documento_cuv') && $request->hasFile('documento')) {
             $request->files->set('documento_cuv', $request->file('documento'));
@@ -2176,7 +2200,9 @@ class ValidacionDocumentosController extends Controller
                     ]);
                 }
 
-                if ($categoriaNormalizada === 'empresa' && empty($validacionBloqueada->ruta_documento)) {
+                $esProveedorBanco = (bool) ($this->resolverProveedorExpediente($validacionBloqueada)?->es_tipo_banco ?? false);
+
+                if ($categoriaNormalizada === 'empresa' && ! $esProveedorBanco && empty($validacionBloqueada->ruta_documento)) {
                     throw ValidationException::withMessages([
                         'matricula' => 'Para la categoría Empresa es obligatorio subir la matrícula antes de aprobar o rechazar el expediente.',
                     ]);
@@ -2359,13 +2385,7 @@ class ValidacionDocumentosController extends Controller
             },
         );
 
-        if ($tarifa === null) {
-            return [
-                'orden' => null,
-                'advertencia' => "El expediente fue aprobado, pero la notaría «{$notaria->nombre}» no tiene una tarifa activa configurada para «{$nombreTipoContrato}». Configúrala en Catálogos → Notarías.",
-            ];
-        }
-
+        $montoOrden = $tarifa !== null ? round((float) $tarifa->monto, 2) : 0.00;
         $concepto = "Notaría — {$nombreTipoContrato}";
 
         $yaExiste = OrdenPagoProveedor::query()
@@ -2379,24 +2399,31 @@ class ValidacionDocumentosController extends Controller
             return ['orden' => null, 'advertencia' => null];
         }
 
+        $idProveedorBeneficiario = $notaria->asegurarProveedorIndependiente();
+
+        $observacionOrden = $tarifa !== null
+            ? "Generada automáticamente para expediente #{$validacion->id} (Proveedor origen: {$proveedorOrigen->nombre})."
+            : "Generada automáticamente en \$0.00 para expediente #{$validacion->id} (sin tarifa fija para «{$nombreTipoContrato}»; pendiente editar monto según factura de notaría).";
+
         $ahora = now();
         $orden = OrdenPagoProveedor::query()->create([
             'numero_orden' => OrdenPagoProveedor::generarNumeroOrden(),
             'vehiculo_id' => $validacion->placa,
             'expediente_id' => $validacion->id,
-            'proveedor_id' => $proveedorOrigen->id_proveedor,
+            'proveedor_id' => $idProveedorBeneficiario,
             'notaria_id' => $notaria->id,
             'proveedor_origen_id' => $proveedorOrigen->id_proveedor,
             'tipo_contrato' => $nombreTipoContrato,
             'concepto' => $concepto,
-            'subtotal' => $tarifa->monto,
+            'subtotal' => $montoOrden,
             'iva' => 0,
             'retencion' => 0,
             'categoria_pago' => OrdenPagoProveedor::CATEGORIA_NOTARIA,
-            'monto' => $tarifa->monto,
+            'monto' => $montoOrden,
+            'monto_referencia' => $montoOrden,
             'estado' => OrdenPagoProveedor::ESTADO_PENDIENTE,
             'fecha_emision' => $ahora,
-            'observaciones' => "Generada automáticamente al aprobar expediente #{$validacion->id} (Proveedor: {$proveedorOrigen->nombre}).",
+            'observaciones' => $observacionOrden,
             'creado_por' => $usuario->id,
         ]);
 
@@ -2408,6 +2435,7 @@ class ValidacionDocumentosController extends Controller
             'referencia_id' => $orden->id,
             'id_vehiculo' => $orden->vehiculo_id,
             'id_proveedor' => $orden->proveedor_id,
+            'aplicar_retencion_proveedor_default' => false,
             'user_id' => $usuario->id,
             'fecha_emision_factura' => $ahora->toDateString(),
             'razon_social_emisor' => $notaria->nombre,
@@ -2427,7 +2455,7 @@ class ValidacionDocumentosController extends Controller
                 'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
                 'id_usuario' => $usuario->id,
                 'descripcion' => sprintf(
-                    'Orden de pago automática %s emitida a notaría «%s» por %s ($%s) tras aprobar expediente #%d.',
+                    'Orden de pago automática %s emitida a notaría «%s» por %s ($%s) en expediente #%d.',
                     $orden->numero_orden,
                     $notaria->nombre,
                     $nombreTipoContrato,
@@ -2438,24 +2466,39 @@ class ValidacionDocumentosController extends Controller
             ]);
         }
 
-        return ['orden' => $orden, 'advertencia' => null];
+        $advertenciaSinTarifa = $tarifa === null
+            ? "La notaría «{$notaria->nombre}» no tiene tarifa fija para «{$nombreTipoContrato}». Se generó la orden {$orden->numero_orden} con monto \$0.00 para editarla cuando llegue la factura."
+            : null;
+
+        return ['orden' => $orden, 'advertencia' => $advertenciaSinTarifa];
     }
 
-    public function comprobante(ValidacionDocumento $validacion): StreamedResponse
+    public function comprobante(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
-        abort_unless(
-            $validacion->ruta_comprobante_pago !== null
-                && Storage::disk(config('filesystems.default', 'r2'))->exists($validacion->ruta_comprobante_pago),
-            404,
-        );
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
-        $extension = pathinfo($validacion->ruta_comprobante_pago, PATHINFO_EXTENSION);
+        $ruta = $validacion->ruta_comprobante_pago;
+        abort_unless(is_string($ruta) && $ruta !== '', 404);
+
+        $disk = Storage::disk('local')->exists($ruta)
+            ? Storage::disk('local')
+            : Storage::disk(config('filesystems.default', 'r2'));
+
+        abort_unless($disk->exists($ruta), 404);
+
+        $extension = pathinfo($ruta, PATHINFO_EXTENSION);
         $nombreDescarga = $extension !== ''
             ? "comprobante-{$validacion->placa}.{$extension}"
             : "comprobante-{$validacion->placa}";
 
-        return Storage::disk(config('filesystems.default', 'r2'))->download(
-            $validacion->ruta_comprobante_pago,
+        if ($request->boolean('inline')) {
+            return $disk->response($ruta, null, [
+                'X-Content-Type-Options' => 'nosniff',
+            ]);
+        }
+
+        return $disk->download(
+            $ruta,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
         );
@@ -2463,15 +2506,40 @@ class ValidacionDocumentosController extends Controller
 
     public function subirComprobante(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
         $this->asegurarChecklistRecepcionCompletadoSiParticular($validacion);
 
-        $request->validate([
-            'documento_comprobante' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+        $categoria = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular')));
+        $esEmpresaNoLote = $categoria === 'empresa' && $validacion->es_ingreso_lote === false;
+
+        if ($categoria === 'empresa' && ! $esEmpresaNoLote) {
+            throw ValidationException::withMessages([
+                'documento_comprobante' => 'Los vehículos categoría Empresa ingresados por lote requieren subir la factura para ingresar al inventario.',
+            ]);
+        }
+
+        $validatedComprobante = $request->validate([
+            'documento_comprobante' => ['required', 'file', 'extensions:jpg,jpeg,png,webp,pdf', 'max:10240'],
+            'monto' => ['nullable', 'numeric', 'gt:0', 'max:999999999999.99'],
+            'fecha_comprobante' => ['nullable', 'date'],
+            'nombre_pagador' => ['nullable', 'string', 'max:180'],
+            'beneficiario' => ['nullable', 'string', 'max:180'],
+            'numero_comprobante' => ['nullable', 'string', 'max:100'],
+            'banco_comprobante' => ['nullable', 'string', 'max:120'],
+            'lectura_manual_forzada' => ['nullable', 'boolean'],
+            'datos_ocr_comprobante' => ['nullable', 'string', 'max:4000'],
+            'observaciones' => ['nullable', 'string', 'max:1000'],
+        ], [
+            'documento_comprobante.required' => 'Debes adjuntar el comprobante de pago (PDF o imagen).',
+            'documento_comprobante.extensions' => 'El comprobante de pago debe ser un PDF o imagen (JPG, JPEG, PNG o WebP).',
+            'documento_comprobante.max' => 'El comprobante de pago no debe superar los 10 MB.',
+            'monto.gt' => 'El monto pagado debe ser mayor a $0.00.',
         ]);
 
+        $discoComprobante = $esEmpresaNoLote ? 'local' : config('filesystems.default', 'r2');
         $rutaComprobante = $request->file('documento_comprobante')->store(
             "validacion-documentos/{$validacion->id}/comprobante",
-            config('filesystems.default', 'r2'),
+            $discoComprobante,
         );
 
         if ($rutaComprobante === false) {
@@ -2486,7 +2554,9 @@ class ValidacionDocumentosController extends Controller
             DB::transaction(function () use (
                 $request,
                 $validacion,
+                $validatedComprobante,
                 $rutaComprobante,
+                $esEmpresaNoLote,
                 &$rutaComprobanteAnterior,
                 &$rutasImagenesPublicas,
                 &$rutasImagenesTemporales,
@@ -2496,22 +2566,184 @@ class ValidacionDocumentosController extends Controller
                     ->lockForUpdate()
                     ->firstOrFail();
 
+                $estadosPermitidos = $esEmpresaNoLote
+                    ? ['pendiente_comprobante', 'aprobada']
+                    : ['pendiente_comprobante'];
+
                 abort_unless(
-                    $validacionBloqueada->estado_revision === 'pendiente_comprobante',
+                    in_array($validacionBloqueada->estado_revision, $estadosPermitidos, true),
                     409,
-                    'Este expediente no está pendiente de comprobante de pago.',
+                    'Este expediente no está habilitado para registrar comprobante de pago.',
                 );
 
                 $rutaComprobanteAnterior = $validacionBloqueada->ruta_comprobante_pago;
+                $tieneFactura = is_string($validacionBloqueada->ruta_factura) && trim($validacionBloqueada->ruta_factura) !== '';
+                $ahora = now();
 
-                $validacionBloqueada->update([
+                $datosActualizarExp = [
                     'ruta_comprobante_pago' => $rutaComprobante,
-                ]);
+                ];
+                if ($esEmpresaNoLote) {
+                    $datosActualizarExp['factura_pendiente'] = ! $tieneFactura;
+                }
+                $validacionBloqueada->update($datosActualizarExp);
 
-                $rutasImagenesTemporales = $this->crearVehiculoDesdeExpediente(
-                    $validacionBloqueada,
-                    $rutasImagenesPublicas,
-                );
+                $vehiculoExistente = Vehiculo::query()
+                    ->whereKey($validacionBloqueada->placa)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($vehiculoExistente !== null) {
+                    $cambiosVeh = [
+                        'facturado' => true,
+                        'fecha_facturacion' => $vehiculoExistente->fecha_facturacion ?? $ahora,
+                    ];
+                    if ($esEmpresaNoLote) {
+                        $cambiosVeh['factura_pendiente'] = ! $tieneFactura;
+                        $cambiosVeh['estado_pago_proveedor'] = LoteProveedor::ESTADO_PAGADO;
+                    }
+                    if ($validacionBloqueada->id_tipo_contrato !== null) {
+                        $cambiosVeh['id_tipo_contrato'] = $validacionBloqueada->id_tipo_contrato;
+                    }
+                    $vehiculoExistente->update($cambiosVeh);
+
+                    if ($validacionBloqueada->ruta_documento !== null || $validacionBloqueada->ruta_cuv !== null) {
+                        Documentos_vehiculo::query()->updateOrCreate(
+                            ['id_vehiculo' => $vehiculoExistente->id_vehiculo],
+                            array_filter([
+                                'ruta_matricula' => $validacionBloqueada->ruta_documento,
+                                'ruta_cuv' => $validacionBloqueada->ruta_cuv,
+                            ], static fn (mixed $v): bool => is_string($v) && $v !== ''),
+                        );
+                    }
+                } else {
+                    $rutasImagenesTemporales = $this->crearVehiculoDesdeExpediente(
+                        $validacionBloqueada,
+                        $rutasImagenesPublicas,
+                    );
+
+                    if ($esEmpresaNoLote) {
+                        Vehiculo::query()
+                            ->whereKey($validacionBloqueada->placa)
+                            ->update([
+                                'facturado' => true,
+                                'fecha_facturacion' => $ahora,
+                                'factura_pendiente' => ! $tieneFactura,
+                                'estado_pago_proveedor' => LoteProveedor::ESTADO_PAGADO,
+                            ]);
+                    }
+                }
+
+                if ($esEmpresaNoLote) {
+                    $datosIngresoExp = is_array($validacionBloqueada->datos_ingreso) ? $validacionBloqueada->datos_ingreso : [];
+                    $idProveedorExp = isset($datosIngresoExp['id_proveedor']) && is_numeric($datosIngresoExp['id_proveedor'])
+                        ? (int) $datosIngresoExp['id_proveedor']
+                        : ($vehiculoExistente?->id_proveedor ? (int) $vehiculoExistente->id_proveedor : null);
+                    $costoAdquisicionExp = round((float) ($datosIngresoExp['costo_adquisicion'] ?? $vehiculoExistente?->costo_adquisicion ?? 0), 2);
+                    $montoPagado = isset($validatedComprobante['monto']) && $validatedComprobante['monto'] !== ''
+                        ? round((float) $validatedComprobante['monto'], 2)
+                        : max(0.01, $costoAdquisicionExp);
+                    $fechaComprobante = ! empty($validatedComprobante['fecha_comprobante'])
+                        ? (string) $validatedComprobante['fecha_comprobante']
+                        : $ahora->toDateString();
+                    $nombrePagador = isset($validatedComprobante['nombre_pagador']) && trim((string) $validatedComprobante['nombre_pagador']) !== ''
+                        ? trim((string) $validatedComprobante['nombre_pagador'])
+                        : null;
+                    $beneficiario = isset($validatedComprobante['beneficiario']) && trim((string) $validatedComprobante['beneficiario']) !== ''
+                        ? trim((string) $validatedComprobante['beneficiario'])
+                        : null;
+                    $numeroComprobante = isset($validatedComprobante['numero_comprobante']) && trim((string) $validatedComprobante['numero_comprobante']) !== ''
+                        ? trim((string) $validatedComprobante['numero_comprobante'])
+                        : null;
+                    $bancoComprobante = isset($validatedComprobante['banco_comprobante']) && trim((string) $validatedComprobante['banco_comprobante']) !== ''
+                        ? trim((string) $validatedComprobante['banco_comprobante'])
+                        : null;
+                    $observacionesComprobante = isset($validatedComprobante['observaciones']) && trim((string) $validatedComprobante['observaciones']) !== ''
+                        ? trim((string) $validatedComprobante['observaciones'])
+                        : null;
+                    $datosOcrDecoded = null;
+                    if (! empty($validatedComprobante['datos_ocr_comprobante'])) {
+                        $decoded = json_decode((string) $validatedComprobante['datos_ocr_comprobante'], true);
+                        if (is_array($decoded)) {
+                            $datosOcrDecoded = $decoded;
+                        }
+                    }
+
+                    PagoVehiculo::query()->updateOrCreate(
+                        [
+                            'validacion_documento_id' => $validacionBloqueada->id,
+                            'tipo_pago' => 'empresa_individual',
+                        ],
+                        [
+                            'id_vehiculo' => $validacionBloqueada->placa,
+                            'ruta_comprobante' => $rutaComprobante,
+                            'monto' => $montoPagado,
+                            'fecha_pago' => $fechaComprobante,
+                            'fecha_comprobante' => $fechaComprobante,
+                            'nombre_pagador' => $nombrePagador,
+                            'beneficiario' => $beneficiario,
+                            'numero_comprobante' => $numeroComprobante,
+                            'banco_comprobante' => $bancoComprobante,
+                            'lectura_manual_forzada' => (bool) ($validatedComprobante['lectura_manual_forzada'] ?? false),
+                            'datos_ocr_comprobante' => $datosOcrDecoded,
+                            'registrado_por' => $request->user()->id,
+                        ],
+                    );
+
+                    // Sincronizar con Módulo Contable (`asientos_contables`) sin duplicar cuando se suba la factura después
+                    if (Schema::hasTable('asientos_contables')) {
+                        $asientoExistente = AsientoContable::query()
+                            ->where('referencia_tabla', 'validacion_documentos')
+                            ->where('referencia_id', $validacionBloqueada->id)
+                            ->lockForUpdate()
+                            ->first();
+
+                        if ($asientoExistente !== null && $tieneFactura) {
+                            // La factura ya existía: complementar únicamente los datos del comprobante de pago sin alterar desglose fiscal
+                            $asientoExistente->update([
+                                'tipo_movimiento' => AsientoContable::TIPO_EGRESO,
+                                'estado' => AsientoContable::ESTADO_PAGADO,
+                                'numero_comprobante' => $numeroComprobante ?? $asientoExistente->numero_comprobante,
+                                'fecha_hora_comprobante' => $fechaComprobante,
+                                'nombre_pagador' => $nombrePagador ?? $asientoExistente->nombre_pagador,
+                                'beneficiario' => $beneficiario ?? $asientoExistente->beneficiario,
+                                'ruta_comprobante' => $rutaComprobante,
+                            ]);
+                        } else {
+                            $notasPartes = ['Pago registrado con comprobante (Empresa - Ingreso individual / No lote).'];
+                            if (! $tieneFactura) {
+                                $notasPartes[] = 'Factura pendiente de carga posterior.';
+                            }
+                            if ($bancoComprobante !== null) {
+                                $notasPartes[] = "Banco: {$bancoComprobante}.";
+                            }
+                            if ($observacionesComprobante !== null) {
+                                $notasPartes[] = $observacionesComprobante;
+                            }
+
+                            app(ContabilidadService::class)->registrarDesdeModulo([
+                                'tipo_movimiento' => 'egreso',
+                                'origen_modulo' => 'Validacion Documentos',
+                                'referencia_tabla' => 'validacion_documentos',
+                                'referencia_id' => $validacionBloqueada->id,
+                                'id_vehiculo' => $validacionBloqueada->placa,
+                                'id_proveedor' => $idProveedorExp,
+                                'aplicar_retencion_proveedor_default' => false,
+                                'user_id' => $request->user()->id,
+                                'fecha_emision_factura' => $fechaComprobante,
+                                'total_factura' => $montoPagado,
+                                'numero_comprobante' => $numeroComprobante,
+                                'fecha_hora_comprobante' => $fechaComprobante,
+                                'nombre_pagador' => $nombrePagador,
+                                'beneficiario' => $beneficiario,
+                                'ruta_comprobante' => $rutaComprobante,
+                                'estado' => 'pagado',
+                                'observaciones' => implode(' ', $notasPartes),
+                                'datos_ocr_json' => $datosOcrDecoded,
+                            ]);
+                        }
+                    }
+                }
 
                 $esEmpresaONuevo = in_array($validacionBloqueada->categoria_ingreso, ['empresa', 'nuevos'], true);
                 $tipoMovimiento = Tipo_movimiento::firstOrCreate([
@@ -2521,16 +2753,20 @@ class ValidacionDocumentosController extends Controller
                     'id_vehiculo' => $validacionBloqueada->placa,
                     'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                     'id_usuario' => $request->user()->id,
-                    'descripcion' => $esEmpresaONuevo
-                        ? 'Documentación aprobada y comprobante de pago registrado. Pendiente confirmación manual de Listo para Retirar.'
-                        : 'Documentación aprobada y comprobante registrado. Vehículo enviado a Alistamiento.',
-                    'fecha_movimiento' => now(),
+                    'descripcion' => $esEmpresaNoLote
+                        ? ($tieneFactura
+                            ? 'Comprobante de pago registrado en ingreso individual (Empresa - No lote).'
+                            : 'Comprobante de pago registrado en ingreso individual (Empresa - No lote). Vehículo habilitado en Inventario con factura pendiente.')
+                        : ($esEmpresaONuevo
+                            ? 'Documentación aprobada y comprobante de pago registrado. Pendiente confirmación manual de Listo para Retirar.'
+                            : 'Documentación aprobada y comprobante registrado. Vehículo enviado a Alistamiento.'),
+                    'fecha_movimiento' => $ahora,
                 ]);
 
                 $validacionBloqueada->update([
                     'estado_revision' => 'aprobada',
                     'revisado_por' => $validacionBloqueada->revisado_por ?? $request->user()->id,
-                    'revisado_en' => $validacionBloqueada->revisado_en ?? now(),
+                    'revisado_en' => $validacionBloqueada->revisado_en ?? $ahora,
                 ]);
             });
         } catch (Throwable $exception) {
@@ -2542,7 +2778,7 @@ class ValidacionDocumentosController extends Controller
                 ]);
             }
 
-            if (! Storage::disk(config('filesystems.default', 'r2'))->delete($rutaComprobante)) {
+            if (! Storage::disk($discoComprobante)->delete($rutaComprobante)) {
                 Log::warning('A newly uploaded payment receipt could not be removed after a failed upload.', [
                     'validacion_id' => $validacion->id,
                     'file_path' => $rutaComprobante,
@@ -2552,13 +2788,12 @@ class ValidacionDocumentosController extends Controller
             throw $exception;
         }
 
-        if ($rutaComprobanteAnterior !== null
-            && $rutaComprobanteAnterior !== $rutaComprobante
-            && ! Storage::disk(config('filesystems.default', 'r2'))->delete($rutaComprobanteAnterior)) {
-            Log::warning('A replaced payment receipt could not be removed from temporary storage.', [
-                'validacion_id' => $validacion->id,
-                'file_path' => $rutaComprobanteAnterior,
-            ]);
+        if ($rutaComprobanteAnterior !== null && $rutaComprobanteAnterior !== $rutaComprobante) {
+            if (Storage::disk($discoComprobante)->exists($rutaComprobanteAnterior)) {
+                Storage::disk($discoComprobante)->delete($rutaComprobanteAnterior);
+            } elseif (Storage::disk(config('filesystems.default', 'r2'))->exists($rutaComprobanteAnterior)) {
+                Storage::disk(config('filesystems.default', 'r2'))->delete($rutaComprobanteAnterior);
+            }
         }
 
         if ($rutasImagenesTemporales !== []
@@ -2569,14 +2804,17 @@ class ValidacionDocumentosController extends Controller
             ]);
         }
 
-        return back()->with(
-            'success',
-            "Comprobante de pago registrado y vehículo {$validacion->placa} incorporado al inventario. Ahora puedes generar la constancia.",
-        );
+        $mensajeExito = $esEmpresaNoLote
+            ? "Comprobante de pago registrado y vehículo {$validacion->placa} habilitado en inventario. La factura queda marcada como pendiente para subirse después."
+            : "Comprobante de pago registrado y vehículo {$validacion->placa} incorporado al inventario. Ahora puedes generar la constancia.";
+
+        return back()->with('success', $mensajeExito);
     }
 
     public function subirFacturaEmpresa(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion, true);
+
         abort_unless(
             in_array(strtolower(trim((string) $validacion->categoria_ingreso)), ['empresa', 'nuevos'], true),
             403,
@@ -2642,19 +2880,86 @@ class ValidacionDocumentosController extends Controller
                 );
 
                 $rutaFacturaAnterior = $validacionBloqueada->ruta_factura;
+                $esIngresoLoteExp = $validacionBloqueada->categoria_ingreso !== 'empresa'
+                    || (bool) ($validacionBloqueada->es_ingreso_lote ?? true);
+
                 $validacionBloqueada->update([
                     'ruta_factura' => $rutaFactura,
+                    'factura_pendiente' => false,
                 ]);
 
-                if ($validacionBloqueada->estado_revision === 'pendiente_comprobante') {
-                    if (! Vehiculo::query()->whereKey($validacionBloqueada->placa)->exists()) {
-                        $rutasImagenesTemporales = $this->crearVehiculoDesdeExpediente(
-                            $validacionBloqueada,
-                            $rutasImagenesPublicas,
-                        );
+                $vehiculoExistente = Vehiculo::query()
+                    ->whereKey($validacionBloqueada->placa)
+                    ->lockForUpdate()
+                    ->first();
+
+                $marcoFacturadoAhora = false;
+                $ahoraFacturacion = now();
+
+                if ($vehiculoExistente !== null) {
+                    $cambiosVehiculo = ['factura_pendiente' => false];
+                    if (! (bool) $vehiculoExistente->facturado) {
+                        $cambiosVehiculo['facturado'] = true;
+                        $cambiosVehiculo['fecha_facturacion'] = $ahoraFacturacion;
+                        $marcoFacturadoAhora = true;
                         $ingresoAlInventario = true;
+                    } elseif ($vehiculoExistente->fecha_facturacion === null) {
+                        $cambiosVehiculo['fecha_facturacion'] = $ahoraFacturacion;
                     }
 
+                    if ($validacionBloqueada->id_tipo_contrato !== null) {
+                        $cambiosVehiculo['id_tipo_contrato'] = $validacionBloqueada->id_tipo_contrato;
+                    }
+                    if (is_string($validacionBloqueada->lugar_matricula) && trim($validacionBloqueada->lugar_matricula) !== '') {
+                        $cambiosVehiculo['lugar_matricula'] = trim($validacionBloqueada->lugar_matricula);
+                    }
+                    if ($validacionBloqueada->lugar_matricula_cuv !== null) {
+                        $cambiosVehiculo['lugar_matricula_cuv'] = $validacionBloqueada->lugar_matricula_cuv;
+                    }
+                    if ($validacionBloqueada->lugar_emision_cuv !== null) {
+                        $cambiosVehiculo['lugar_emision_cuv'] = $validacionBloqueada->lugar_emision_cuv;
+                    }
+
+                    if ($cambiosVehiculo !== []) {
+                        $vehiculoExistente->update($cambiosVehiculo);
+                    }
+
+                    if ($validacionBloqueada->ruta_documento !== null || $validacionBloqueada->ruta_cuv !== null) {
+                        Documentos_vehiculo::query()->updateOrCreate(
+                            ['id_vehiculo' => $vehiculoExistente->id_vehiculo],
+                            array_filter([
+                                'ruta_matricula' => $validacionBloqueada->ruta_documento,
+                                'ruta_cuv' => $validacionBloqueada->ruta_cuv,
+                            ], static fn (mixed $v): bool => is_string($v) && $v !== ''),
+                        );
+                    }
+
+                    if ($esIngresoLoteExp && ! empty($vehiculoExistente->id_proveedor)) {
+                        LoteProveedor::registrarVehiculoEnLote(
+                            (int) $vehiculoExistente->id_proveedor,
+                            $validacionBloqueada->created_at ?? $ahoraFacturacion,
+                            $vehiculoExistente,
+                            $validacionBloqueada,
+                            $request->user(),
+                        );
+                    }
+                } elseif ($validacionBloqueada->estado_revision === 'pendiente_comprobante') {
+                    $rutasImagenesTemporales = $this->crearVehiculoDesdeExpediente(
+                        $validacionBloqueada,
+                        $rutasImagenesPublicas,
+                    );
+                    Vehiculo::query()
+                        ->whereKey($validacionBloqueada->placa)
+                        ->update([
+                            'facturado' => true,
+                            'factura_pendiente' => false,
+                            'fecha_facturacion' => $ahoraFacturacion,
+                        ]);
+                    $marcoFacturadoAhora = true;
+                    $ingresoAlInventario = true;
+                }
+
+                if ($marcoFacturadoAhora || $validacionBloqueada->estado_revision === 'pendiente_comprobante') {
                     $tipoMovimiento = Tipo_movimiento::firstOrCreate([
                         'nombre' => 'Registro de Factura (Empresa / Nuevos)',
                     ]);
@@ -2662,14 +2967,16 @@ class ValidacionDocumentosController extends Controller
                         'id_vehiculo' => $validacionBloqueada->placa,
                         'id_tipo_movimiento' => $tipoMovimiento->id_tipo_movimiento,
                         'id_usuario' => $request->user()->id,
-                        'descripcion' => 'Factura registrada para vehículo categoría Empresa / Nuevos. El pago se gestiona por Lote en Pago a Proveedores.',
-                        'fecha_movimiento' => now(),
+                        'descripcion' => 'Factura registrada. Vehículo marcado como facturado y habilitado en Inventario.',
+                        'fecha_movimiento' => $ahoraFacturacion,
                     ]);
+                }
 
+                if ($validacionBloqueada->estado_revision === 'pendiente_comprobante') {
                     $validacionBloqueada->update([
                         'estado_revision' => 'aprobada',
                         'revisado_por' => $validacionBloqueada->revisado_por ?? $request->user()->id,
-                        'revisado_en' => $validacionBloqueada->revisado_en ?? now(),
+                        'revisado_en' => $validacionBloqueada->revisado_en ?? $ahoraFacturacion,
                     ]);
                 }
 
@@ -2700,8 +3007,20 @@ class ValidacionDocumentosController extends Controller
                         || ($datosOcrFactura['success'] ?? true) === false
                     );
 
+                $yaTieneComprobanteNoLote = ! $esIngresoLoteExp
+                    && is_string($validacionBloqueada->ruta_comprobante_pago)
+                    && trim($validacionBloqueada->ruta_comprobante_pago) !== '';
+
+                $pagoComprobanteNoLote = $yaTieneComprobanteNoLote
+                    ? PagoVehiculo::query()
+                        ->where('validacion_documento_id', $validacionBloqueada->id)
+                        ->where('tipo_pago', 'empresa_individual')
+                        ->latest('id_pago')
+                        ->first()
+                    : null;
+
                 $asientoCreado = app(ContabilidadService::class)->registrarDesdeModulo([
-                    'tipo_movimiento' => 'cxp',
+                    'tipo_movimiento' => $yaTieneComprobanteNoLote ? 'egreso' : 'cxp',
                     'origen_modulo' => 'Validacion Documentos',
                     'referencia_tabla' => 'validacion_documentos',
                     'referencia_id' => $validacionBloqueada->id,
@@ -2720,11 +3039,17 @@ class ValidacionDocumentosController extends Controller
                     'total_factura' => $totalFacturaExp,
                     'retencion_ir_id' => $request->filled('retencion_ir_id') ? (int) $request->input('retencion_ir_id') : null,
                     'retencion_iva_id' => $request->filled('retencion_iva_id') ? (int) $request->input('retencion_iva_id') : null,
+                    'numero_comprobante' => $pagoComprobanteNoLote?->numero_comprobante,
+                    'fecha_hora_comprobante' => $pagoComprobanteNoLote?->fecha_comprobante?->toDateString()
+                        ?? $pagoComprobanteNoLote?->fecha_pago?->toDateString(),
+                    'nombre_pagador' => $pagoComprobanteNoLote?->nombre_pagador,
+                    'beneficiario' => $pagoComprobanteNoLote?->beneficiario,
                     'ruta_factura' => $rutaFactura,
-                    'estado' => 'pendiente',
+                    'ruta_comprobante' => $yaTieneComprobanteNoLote ? $validacionBloqueada->ruta_comprobante_pago : null,
+                    'estado' => $yaTieneComprobanteNoLote ? 'pagado' : 'pendiente',
                     'observaciones' => $requiereRevisionManual
                         ? 'Factura cargada con respaldo manual (lectura IA omitida o fallida — pendiente revisión contable).'
-                        : null,
+                        : ($yaTieneComprobanteNoLote ? 'Factura fiscal vinculada al comprobante de pago previo (sin duplicar egreso).' : null),
                     'datos_ocr_json' => $datosOcrFactura,
                 ]);
 
@@ -2752,7 +3077,8 @@ class ValidacionDocumentosController extends Controller
                     $numFacturaEtiqueta = trim((string) ($asientoCreado->numero_factura ?? ''));
                     $sufijoFactura = $numFacturaEtiqueta !== '' ? "Factura {$numFacturaEtiqueta}" : 'Factura de adquisición';
 
-                    $montoImpuestosSri = round($ivaDesglose + $retencionDesglose, 2);
+                    // El IVA en compras es crédito tributario (no una deuda al SRI); al SRI solo se enteran las retenciones practicadas (IR + IVA retenido).
+                    $montoImpuestosSri = round($retencionDesglose, 2);
                     $ordenSriExistente = OrdenPagoProveedor::query()
                         ->where('expediente_id', $validacionBloqueada->id)
                         ->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)
@@ -2766,16 +3092,16 @@ class ValidacionDocumentosController extends Controller
                             'proveedor_id' => null,
                             'notaria_id' => null,
                             'proveedor_origen_id' => $idProveedorExp,
-                            'concepto' => "SRI / Impuestos Mensuales (IVA + Retenciones) — {$sufijoFactura} ({$validacionBloqueada->placa})",
+                            'concepto' => "SRI / Retenciones Mensuales — {$sufijoFactura} ({$validacionBloqueada->placa})",
                             'subtotal' => $subtotalDesglose,
                             'iva' => $ivaDesglose,
                             'retencion' => $retencionDesglose,
                             'categoria_pago' => OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI,
                             'monto' => $montoImpuestosSri,
                             'observaciones' => sprintf(
-                                'IVA: $%s · Retenciones: $%s (Liquidación mensual SRI)',
-                                number_format($ivaDesglose, 2),
+                                'Retenciones practicadas (IR + IVA retenido): $%s · IVA compra informativo: $%s (Liquidación mensual SRI)',
                                 number_format($retencionDesglose, 2),
+                                number_format($ivaDesglose, 2),
                             ),
                         ];
 
@@ -2796,6 +3122,9 @@ class ValidacionDocumentosController extends Controller
                         $ordenSriExistente->delete();
                     }
                 }
+
+                // Garantizar de forma idempotente la orden de pago a notaría (con tarifa fija o en $0.00 si no tiene tarifa fija) al subir la factura del vehículo
+                $this->generarOrdenPagoNotariaAlAprobar($validacionBloqueada, $request->user());
 
                 if ($request->boolean('actualizar_retencion_proveedor') && $idProveedorExp !== null) {
                     Proveedor::query()
@@ -2836,6 +3165,8 @@ class ValidacionDocumentosController extends Controller
 
     public function descargarFacturaEmpresa(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         $ruta = $validacion->ruta_factura;
         abort_unless(
             is_string($ruta) && $ruta !== '' && Storage::disk('local')->exists($ruta),
@@ -2859,6 +3190,8 @@ class ValidacionDocumentosController extends Controller
 
     public function registrarFormaPago(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         if (in_array(strtolower(trim((string) $validacion->categoria_ingreso)), ['empresa', 'nuevos'], true)) {
             throw ValidationException::withMessages([
                 'forma_pago' => 'El pago de vehículos categoría Empresa / Nuevos se gestiona por Lote en el módulo Pago a Proveedores. Sube únicamente la factura en este paso.',
@@ -3583,7 +3916,7 @@ class ValidacionDocumentosController extends Controller
 
     public function enviarDocsFisicosAdmin(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
-        abort_unless($validacion->estado_revision !== 'borrador', 404);
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
 
         $categoria = strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular')));
         abort_unless(
@@ -3690,20 +4023,24 @@ class ValidacionDocumentosController extends Controller
         }
     }
 
-    public function descargarComprobantePago(ValidacionDocumento $validacion, PagoVehiculo $pago): StreamedResponse
+    public function descargarComprobantePago(Request $request, ValidacionDocumento $validacion, PagoVehiculo $pago): StreamedResponse
     {
-        abort_unless(
-            $pago->validacion_documento_id === $validacion->id
-                && Storage::disk(config('filesystems.default', 'r2'))->exists($pago->ruta_comprobante),
-            404,
-        );
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
+        abort_unless($pago->validacion_documento_id === $validacion->id, 404);
+
+        $disk = Storage::disk('local')->exists($pago->ruta_comprobante)
+            ? Storage::disk('local')
+            : Storage::disk(config('filesystems.default', 'r2'));
+
+        abort_unless($disk->exists($pago->ruta_comprobante), 404);
 
         $extension = pathinfo($pago->ruta_comprobante, PATHINFO_EXTENSION);
         $nombreDescarga = $extension !== ''
             ? "comprobante-pago-{$validacion->placa}-{$pago->id_pago}.{$extension}"
             : "comprobante-pago-{$validacion->placa}-{$pago->id_pago}";
 
-        return Storage::disk(config('filesystems.default', 'r2'))->download(
+        return $disk->download(
             $pago->ruta_comprobante,
             $nombreDescarga,
             ['X-Content-Type-Options' => 'nosniff'],
@@ -3712,6 +4049,8 @@ class ValidacionDocumentosController extends Controller
 
     public function registrarAbonoCuota(Request $request, ValidacionDocumento $validacion): RedirectResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         abort_unless(
             $validacion->estado_revision === 'aprobada',
             409,
@@ -3844,6 +4183,8 @@ class ValidacionDocumentosController extends Controller
 
     public function escanearCedula(Request $request, ValidacionDocumento $validacion): JsonResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         if ($validacion->categoria_ingreso === 'empresa') {
             return response()->json([
                 'success' => false,
@@ -4023,6 +4364,8 @@ class ValidacionDocumentosController extends Controller
 
     public function generarConstancia(Request $request, ValidacionDocumento $validacion): JsonResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         if ($validacion->categoria_ingreso === 'empresa') {
             return response()->json([
                 'success' => false,
@@ -4224,8 +4567,10 @@ class ValidacionDocumentosController extends Controller
         ]);
     }
 
-    public function descargarContrato(ValidacionDocumento $validacion): StreamedResponse
+    public function descargarContrato(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         abort_unless(
             $validacion->ruta_contrato_generado !== null
                 && Storage::disk(config('filesystems.default', 'r2'))->exists($validacion->ruta_contrato_generado),
@@ -4239,8 +4584,10 @@ class ValidacionDocumentosController extends Controller
         );
     }
 
-    public function descargarCedula(ValidacionDocumento $validacion): StreamedResponse
+    public function descargarCedula(Request $request, ValidacionDocumento $validacion): StreamedResponse
     {
+        $this->asegurarAccesoExpediente($request->user(), $validacion);
+
         abort_unless(
             $validacion->ruta_cedula_cliente !== null
                 && Storage::disk(config('filesystems.default', 'r2'))->exists($validacion->ruta_cedula_cliente),
@@ -4426,7 +4773,7 @@ class ValidacionDocumentosController extends Controller
             'id_vehiculo' => $validacion->placa,
             'user_id' => $userId,
             'fecha_emision_factura' => now()->toDateString(),
-            'total_factura' => $costoAdquisicion,
+            'total_factura' => round((float) $planCredito['monto_financiado'], 2),
             'estado' => 'pendiente',
         ]);
 
@@ -4539,6 +4886,60 @@ class ValidacionDocumentosController extends Controller
         );
     }
 
+    private function resolverProveedorExpediente(ValidacionDocumento $validacion): ?Proveedor
+    {
+        $datosIngreso = is_array($validacion->datos_ingreso) ? $validacion->datos_ingreso : [];
+        $idProveedor = isset($datosIngreso['id_proveedor']) && is_numeric($datosIngreso['id_proveedor'])
+            ? (int) $datosIngreso['id_proveedor']
+            : null;
+
+        if ($idProveedor === null && $validacion->loteProveedor?->id_proveedor !== null) {
+            $idProveedor = (int) $validacion->loteProveedor->id_proveedor;
+        }
+
+        if ($idProveedor === null && is_string($validacion->placa) && $validacion->placa !== '') {
+            $idProveedorVeh = Vehiculo::query()
+                ->whereKey($validacion->placa)
+                ->value('id_proveedor');
+            if (is_numeric($idProveedorVeh)) {
+                $idProveedor = (int) $idProveedorVeh;
+            }
+        }
+
+        if ($idProveedor === null) {
+            return null;
+        }
+
+        $columnas = ['id_proveedor', 'nombre'];
+        if (Schema::hasColumn('proveedores', 'es_tipo_banco')) {
+            $columnas[] = 'es_tipo_banco';
+        }
+
+        return Proveedor::query()
+            ->where('id_proveedor', $idProveedor)
+            ->first($columnas);
+    }
+
+    private function asegurarAccesoExpediente(
+        ?User $user,
+        ValidacionDocumento $validacion,
+        bool $requiereGestionAdmin = false,
+    ): void {
+        abort_unless($user !== null, 403, 'No autorizado.');
+        abort_unless($validacion->estado_revision !== 'borrador', 404);
+
+        if (
+            $this->debeOcultarEmpresaParaUsuario($user)
+            && strtolower(trim((string) ($validacion->categoria_ingreso ?? 'particular'))) === 'empresa'
+        ) {
+            abort(403, 'No autorizado.');
+        }
+
+        if ($requiereGestionAdmin && ! $this->puedeAprobarORechazar($user)) {
+            abort(403, 'Solo Administración o Administrador puede realizar esta acción.');
+        }
+    }
+
     private function debeOcultarEmpresaParaUsuario(?User $user): bool
     {
         if ($user === null) {
@@ -4546,23 +4947,19 @@ class ValidacionDocumentosController extends Controller
         }
 
         return $user->hasRole('Vendedor')
-            && ! $user->hasAnyRole(['Administrador', 'Administración', 'Administrativo', 'Documentacion', 'Documentación']);
+            && ! $user->hasAnyRole(array_merge(self::ROLES_ADMINISTRATIVOS, ['Documentacion', 'Documentación']));
     }
 
     private function puedeAprobarORechazar(User $user): bool
     {
-        return $user->hasAnyRole(['Administracion', 'Administrador'])
+        return $user->hasAnyRole(self::ROLES_ADMINISTRATIVOS)
             || $user->can('aprobar o rechazar solicitudes de compra');
     }
 
     private function puedeMarcarListoParaRetirar(User $user): bool
     {
-        return $user->hasAnyRole([
-            'Administrador',
-            'Administracion',
-            'Administración',
-            'Administrativo',
-        ]) || $user->can('aprobar o rechazar solicitudes de compra');
+        return $user->hasAnyRole(self::ROLES_ADMINISTRATIVOS)
+            || $user->can('aprobar o rechazar solicitudes de compra');
     }
 
     public function marcarListoParaRetirar(Request $request, ValidacionDocumento $validacion): RedirectResponse
@@ -4579,15 +4976,17 @@ class ValidacionDocumentosController extends Controller
             'Esta acción aplica únicamente a expedientes de categoría Empresa o Nuevos.',
         );
 
-        $tienePagoRegistrado = $validacion->ruta_comprobante_pago !== null
-            || (is_string($validacion->ruta_factura) && trim($validacion->ruta_factura) !== '')
-            || $validacion->pagos()->exists()
-            || $validacion->credito()->exists();
+        if ($validacion->categoria_ingreso !== 'empresa') {
+            $tienePagoRegistrado = $validacion->ruta_comprobante_pago !== null
+                || (is_string($validacion->ruta_factura) && trim($validacion->ruta_factura) !== '')
+                || $validacion->pagos()->exists()
+                || $validacion->credito()->exists();
 
-        if ($validacion->estado_revision !== 'aprobada' || ! $tienePagoRegistrado) {
-            throw ValidationException::withMessages([
-                'listo_para_retirar' => 'Disponible después de aprobar el expediente y registrar el comprobante de pago o la factura correspondiente.',
-            ]);
+            if ($validacion->estado_revision !== 'aprobada' || ! $tienePagoRegistrado) {
+                throw ValidationException::withMessages([
+                    'listo_para_retirar' => 'Disponible después de aprobar el expediente y registrar el comprobante de pago o la factura correspondiente.',
+                ]);
+            }
         }
 
         $yaExistia = false;
@@ -5233,6 +5632,12 @@ class ValidacionDocumentosController extends Controller
             ->whereNotNull('id_vehiculo')
             ->value('id_vehiculo');
 
+        if (! is_string($vehiculoYaIngresadoPorConductor) && $validacion->categoria_ingreso === 'empresa') {
+            $vehiculoYaIngresadoPorConductor = Vehiculo::query()
+                ->whereKey($validacion->placa)
+                ->value('id_vehiculo');
+        }
+
         $uniquePlaca = is_string($vehiculoYaIngresadoPorConductor)
             ? Rule::unique('vehiculos', 'id_vehiculo')->ignore($vehiculoYaIngresadoPorConductor, 'id_vehiculo')
             : 'unique:vehiculos,id_vehiculo';
@@ -5442,6 +5847,15 @@ class ValidacionDocumentosController extends Controller
         if ($vehiculoExistente !== null) {
             $atributosActualizar = $atributosVehiculo;
             unset($atributosActualizar['id_vehiculo']);
+            if ($vehiculoExistente->id_estado !== null) {
+                unset($atributosActualizar['id_estado']);
+            }
+            if ($vehiculoExistente->id_patio !== null) {
+                unset($atributosActualizar['id_patio']);
+            }
+            if ((bool) $vehiculoExistente->llaves_en_posesion) {
+                unset($atributosActualizar['llaves_en_posesion'], $atributosActualizar['cantidad_llaves_fisicas']);
+            }
             $vehiculoExistente->update($atributosActualizar);
             $vehiculo = $vehiculoExistente->fresh();
         } else {

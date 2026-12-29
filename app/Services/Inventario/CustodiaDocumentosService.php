@@ -146,9 +146,14 @@ class CustodiaDocumentosService
             'Administrativo',
         ]);
 
-        if ($custodia->usuario_recepcion_id !== null
-            && (int) $custodia->usuario_recepcion_id !== (int) $usuarioReceptor->id
-            && ! $esAdminOAdministrativo) {
+        if ($custodia->usuario_recepcion_id === null) {
+            abort_unless(
+                $esAdminOAdministrativo
+                    || $usuarioReceptor->hasAnyRole(['Jefe de Patio', 'Vendedor', 'Alistamiento', 'Jefe de Alistamiento']),
+                403,
+                'No tienes permiso para confirmar recepciones sin destinatario asignado.',
+            );
+        } elseif ((int) $custodia->usuario_recepcion_id !== (int) $usuarioReceptor->id && ! $esAdminOAdministrativo) {
             abort(403, 'Solo el usuario destinatario o Administración puede confirmar esta recepción.');
         }
 

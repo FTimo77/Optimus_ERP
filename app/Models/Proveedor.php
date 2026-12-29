@@ -23,6 +23,7 @@ class Proveedor extends Model
 
     protected $fillable = [
         'tipo',
+        'es_tipo_banco',
         'notaria_id',
         'retencion_ir_id',
         'retencion_iva_id',
@@ -33,6 +34,7 @@ class Proveedor extends Model
         'email',
         'direccion',
         'ciudad',
+        'lugares_retiro',
         'ruta_cedula_ruc',
         'ruta_nombramiento_contrato',
         'ruta_certificado_bancario',
@@ -41,6 +43,17 @@ class Proveedor extends Model
         'correo',
         'ruta_cedula',
     ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'es_tipo_banco' => 'boolean',
+            'lugares_retiro' => 'array',
+        ];
+    }
 
     public function vehiculos(): HasMany
     {

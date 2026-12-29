@@ -11,11 +11,13 @@ use App\Models\Documentos_vehiculo;
 use App\Models\Estado_vehiculo as EstadoVehiculo;
 use App\Models\Movimientos_vehiculo;
 use App\Models\MultaVehiculo;
+use App\Models\OrdenPagoProveedor;
 use App\Models\PagoVehiculo;
 use App\Models\SolicitudAnulacionVehiculo;
 use App\Models\SolicitudCompraAlistamiento;
 use App\Models\Tipo_movimiento;
 use App\Models\TipoContrato;
+use App\Models\User;
 use App\Models\ValidacionDocumento;
 use App\Models\Vehiculo;
 use App\Models\Venta;
@@ -42,6 +44,49 @@ use Throwable;
 
 class InventarioVehiculoController extends Controller
 {
+    /**
+     * @var list<string>
+     */
+    private const ROLES_ADMINISTRATIVOS = [
+        'Administrador',
+        'Administracion',
+        'Administración',
+        'Administrativo',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const ROLES_ACCESO_INVENTARIO = [
+        'Administrador',
+        'Administracion',
+        'Administración',
+        'Administrativo',
+        'Contabilidad',
+        'Vendedor',
+        'Jefe de Patio',
+        'Alistamiento',
+        'Jefe de Alistamiento',
+        'Alistamiento Interno',
+        'Alistamiento Externo',
+        'Compras',
+        'Bodega',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const ROLES_GESTION_CUSTODIA = [
+        'Administrador',
+        'Administracion',
+        'Administración',
+        'Administrativo',
+        'Jefe de Patio',
+        'Vendedor',
+        'Alistamiento',
+        'Jefe de Alistamiento',
+    ];
+
     public function __construct(
         private readonly InventarioConsultaService $consultaService,
         private readonly MultasPagosVehiculoService $multasPagosService,
@@ -50,8 +95,28 @@ class InventarioVehiculoController extends Controller
         private readonly InventarioExcelExportService $excelExportService,
     ) {}
 
+    private function asegurarAccesoInventario(?User $usuario): void
+    {
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole(self::ROLES_ACCESO_INVENTARIO),
+            403,
+            'No tienes permiso para acceder al módulo de Inventario.',
+        );
+    }
+
+    private function asegurarGestionAdministrativa(?User $usuario, string $mensaje = 'Solo Administración o Administrador puede realizar esta acción.'): void
+    {
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole(self::ROLES_ADMINISTRATIVOS),
+            403,
+            $mensaje,
+        );
+    }
+
     public function index(Request $request): Response
     {
+        $this->asegurarAccesoInventario($request->user());
+
         return Inertia::render('Vehiculos/Inventario', [
             ...$this->consultaService->obtenerDatosDashboard($request->user()),
             'success' => session('success'),
@@ -60,13 +125,24 @@ class InventarioVehiculoController extends Controller
 
     public function exportarExcel(Request $request): StreamedResponse
     {
-        return $this->excelExportService->exportar($request->user());
+        $usuario = $request->user();
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole(array_merge(self::ROLES_ADMINISTRATIVOS, ['Contabilidad'])),
+            403,
+            'Solo Administración, Contabilidad o Administrador puede exportar el inventario a Excel.',
+        );
+
+        return $this->excelExportService->exportar($usuario);
     }
 
     public function confirmarDuplicadoLlave(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
         $usuario = $request->user();
-        abort_unless($usuario !== null, 403);
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole(self::ROLES_GESTION_CUSTODIA),
+            403,
+            'No tienes permiso para confirmar la recepción del duplicado de llave.',
+        );
 
         DB::transaction(function () use ($vehiculo, $usuario): void {
             $vehiculoBloqueado = Vehiculo::query()
@@ -386,6 +462,8 @@ class InventarioVehiculoController extends Controller
 
     public function subirMatriculaActualizada(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
+        $this->asegurarGestionAdministrativa($request->user(), 'Solo Administración o Administrador puede cargar la matrícula actualizada.');
+
         $request->validate([
             'archivo' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
         ], [
@@ -449,6 +527,8 @@ class InventarioVehiculoController extends Controller
 
     public function descargarMatriculaActualizada(Request $request, Vehiculo $vehiculo): StreamedResponse
     {
+        $this->asegurarAccesoInventario($request->user());
+
         $ruta = $vehiculo->ruta_matricula_actualizada
             ?: Documentos_vehiculo::query()
                 ->where('id_vehiculo', $vehiculo->id_vehiculo)
@@ -472,6 +552,117 @@ class InventarioVehiculoController extends Controller
             $ruta,
             "matricula-actualizada-{$vehiculo->id_vehiculo}.{$extension}",
             $headers,
+        );
+    }
+
+    public function generarOrdenPagoMatricula(Request $request, Vehiculo $vehiculo): RedirectResponse
+    {
+        abort_unless(
+            $this->consultaService->puedeSubirContrato($request->user()),
+            403,
+            'Solo Administración o Administrador puede generar órdenes de pago de matrícula.',
+        );
+
+        $metodo = strtolower(trim((string) ($vehiculo->metodo_ingreso ?? '')));
+        if (! in_array($metodo, ['nuevos', 'nuevo', 'empresa_nuevos', 'empresa_nuevo'], true)) {
+            throw ValidationException::withMessages([
+                'monto' => 'La generación directa de orden de pago de matrícula aplica únicamente a vehículos de categoría Nuevos.',
+            ]);
+        }
+
+        $validated = $request->validate([
+            'monto' => ['required', 'numeric', 'min:0.01', 'max:99999999.99'],
+            'observaciones' => ['nullable', 'string', 'max:500'],
+        ], [
+            'monto.required' => 'Debes ingresar el valor a pagar de la matrícula.',
+            'monto.numeric' => 'El valor de la matrícula debe ser numérico.',
+            'monto.min' => 'El valor de la matrícula debe ser mayor a $0.00.',
+        ]);
+
+        $monto = round((float) $validated['monto'], 2);
+        $observaciones = trim((string) ($validated['observaciones'] ?? ''));
+        $usuario = $request->user();
+        $ordenCreada = null;
+
+        DB::transaction(function () use ($vehiculo, $monto, $observaciones, $usuario, &$ordenCreada): void {
+            $vehiculoBloqueado = Vehiculo::query()
+                ->whereKey($vehiculo->id_vehiculo)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $yaExisteActiva = OrdenPagoProveedor::query()
+                ->where('vehiculo_id', $vehiculoBloqueado->id_vehiculo)
+                ->where('categoria_pago', OrdenPagoProveedor::CATEGORIA_MATRICULA)
+                ->whereIn('estado', [OrdenPagoProveedor::ESTADO_PENDIENTE, OrdenPagoProveedor::ESTADO_PAGADO])
+                ->lockForUpdate()
+                ->exists();
+
+            if ($yaExisteActiva) {
+                throw ValidationException::withMessages([
+                    'monto' => 'Ya existe una orden de pago de matrícula activa para este vehículo.',
+                ]);
+            }
+
+            $ahora = now();
+            $ordenCreada = OrdenPagoProveedor::query()->create([
+                'numero_orden' => OrdenPagoProveedor::generarNumeroOrden(),
+                'vehiculo_id' => $vehiculoBloqueado->id_vehiculo,
+                'proveedor_id' => null,
+                'notaria_id' => null,
+                'proveedor_origen_id' => $vehiculoBloqueado->id_proveedor,
+                'concepto' => "Pago de Matrícula — {$vehiculoBloqueado->id_vehiculo}",
+                'categoria_pago' => OrdenPagoProveedor::CATEGORIA_MATRICULA,
+                'subtotal' => $monto,
+                'iva' => 0,
+                'retencion' => 0,
+                'monto' => $monto,
+                'monto_referencia' => $monto,
+                'estado' => OrdenPagoProveedor::ESTADO_PENDIENTE,
+                'fecha_emision' => $ahora,
+                'observaciones' => $observaciones !== '' ? $observaciones : null,
+                'creado_por' => $usuario->id,
+            ]);
+
+            app(ContabilidadService::class)->registrarDesdeModulo([
+                'tipo_movimiento' => 'cxp',
+                'origen_modulo' => 'Pago a Proveedores',
+                'referencia_tabla' => 'ordenes_pago_proveedores',
+                'referencia_id' => $ordenCreada->id,
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_proveedor' => null,
+                'aplicar_retencion_proveedor_default' => false,
+                'user_id' => $usuario->id,
+                'fecha_emision_factura' => $ahora->toDateString(),
+                'razon_social_emisor' => 'Matrícula Vehicular',
+                'total_factura' => $monto,
+                'beneficiario' => 'Matrícula Vehicular',
+                'estado' => 'pendiente',
+                'observaciones' => $observaciones !== '' ? $observaciones : "Orden {$ordenCreada->numero_orden} de pago de matrícula.",
+            ]);
+
+            $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Orden de Pago de Matrícula']);
+            Movimientos_vehiculo::create([
+                'id_vehiculo' => $vehiculoBloqueado->id_vehiculo,
+                'id_tipo_movimiento' => $tipoMov->id_tipo_movimiento,
+                'id_usuario' => $usuario->id,
+                'descripcion' => sprintf(
+                    'Orden de pago de matrícula %s generada por %s ($%s) y enviada a Pago a Proveedores.%s',
+                    $ordenCreada->numero_orden,
+                    $usuario->name,
+                    number_format($monto, 2),
+                    $observaciones !== '' ? " Detalle: {$observaciones}" : '',
+                ),
+                'fecha_movimiento' => $ahora,
+            ]);
+        });
+
+        return back()->with(
+            'success',
+            sprintf(
+                'Orden de pago de matrícula %s generada ($%s) y enviada al módulo Pago a Proveedores.',
+                $ordenCreada->numero_orden,
+                number_format($monto, 2),
+            ),
         );
     }
 
@@ -732,6 +923,13 @@ class InventarioVehiculoController extends Controller
 
     public function solicitarEntregaCustodia(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
+        $usuario = $request->user();
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole(self::ROLES_GESTION_CUSTODIA),
+            403,
+            'No tienes permiso para solicitar entregas de custodia.',
+        );
+
         $validated = $request->validate([
             'items' => ['required', 'array', 'min:1'],
             'items.*' => ['required', 'string', Rule::in(array_keys(CustodiaDocumentoVehiculo::ITEMS))],
@@ -742,6 +940,14 @@ class InventarioVehiculoController extends Controller
         ]);
 
         $esAutosolicitud = (bool) ($validated['es_autosolicitud'] ?? false);
+        if ($esAutosolicitud) {
+            abort_unless(
+                $usuario->hasAnyRole(self::ROLES_ADMINISTRATIVOS)
+                    || $this->consultaService->puedeTransferirPatio($usuario),
+                403,
+                'Solo Administración, Jefe de Patio o Administrador puede registrar una autosolicitud directa.',
+            );
+        }
 
         $this->custodiaDocumentosService->solicitarEntrega(
             $vehiculo,
@@ -904,10 +1110,28 @@ class InventarioVehiculoController extends Controller
 
     public function descargarDocumento(Request $request, Vehiculo $vehiculo, string $tipo): StreamedResponse
     {
-        if ($this->consultaService->esSoloVendedor($request->user())) {
+        $usuario = $request->user();
+        $this->asegurarAccesoInventario($usuario);
+
+        if (
+            in_array($tipo, ['cedula', 'factura', 'comprobante_pago', 'constancia', 'acta_entrega', 'cuv'], true)
+            && ! $usuario->hasAnyRole([...self::ROLES_ADMINISTRATIVOS, 'Contabilidad', 'Vendedor'])
+        ) {
+            abort(403, 'No tienes permiso para descargar este documento confidencial.');
+        }
+
+        if (
+            in_array($tipo, ['matricula', 'revision'], true)
+            && ! $usuario->hasAnyRole([...self::ROLES_GESTION_CUSTODIA, 'Contabilidad'])
+        ) {
+            abort(403, 'No tienes permiso para descargar este documento vehicular.');
+        }
+
+        if ($this->consultaService->esSoloVendedor($usuario)) {
             $vehiculo->loadMissing('estado:id_estado,nombre');
             abort_if(
-                in_array($vehiculo->estado?->nombre, InventarioConsultaService::ESTADOS_OCULTOS_VENDEDOR, true),
+                ! (bool) $vehiculo->facturado
+                || in_array($vehiculo->estado?->nombre, InventarioConsultaService::ESTADOS_OCULTOS_VENDEDOR, true),
                 403,
                 'Este vehículo aún no está disponible para el equipo de ventas.',
             );
@@ -934,6 +1158,8 @@ class InventarioVehiculoController extends Controller
 
     public function subirDocumentoVehiculoNuevo(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
+        $this->asegurarGestionAdministrativa($request->user(), 'Solo Administración o Administrador puede cargar documentos de vehículos nuevos.');
+
         $validated = $request->validate([
             'tipo' => ['required', 'string', 'in:matricula,revision,factura'],
             'archivo' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
@@ -957,6 +1183,8 @@ class InventarioVehiculoController extends Controller
 
     public function subirMatriculaNuevo(Request $request, Vehiculo $vehiculo): JsonResponse|RedirectResponse
     {
+        $this->asegurarGestionAdministrativa($request->user(), 'Solo Administración o Administrador puede cargar la matrícula de vehículos nuevos.');
+
         $validated = $request->validate([
             'archivo' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:10240'],
             'autocompletar_ia' => ['nullable', 'boolean'],
@@ -1021,6 +1249,12 @@ class InventarioVehiculoController extends Controller
 
     public function confirmarRecepcionLlaves(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
+        abort_unless(
+            $request->user() !== null && $request->user()->hasAnyRole(self::ROLES_GESTION_CUSTODIA),
+            403,
+            'No tienes permiso para confirmar la recepción física de llaves.',
+        );
+
         $validated = $request->validate([
             'cantidad_llaves_fisicas' => ['nullable', 'integer', 'min:1', 'max:10'],
             'observacion_llaves' => ['nullable', 'string', 'max:500'],
@@ -1410,7 +1644,11 @@ class InventarioVehiculoController extends Controller
     public function solicitarAnulacion(Request $request, Vehiculo $vehiculo): RedirectResponse
     {
         $usuario = $request->user();
-        abort_unless($usuario !== null, 403);
+        abort_unless(
+            $usuario !== null && $usuario->hasAnyRole([...self::ROLES_ADMINISTRATIVOS, 'Contabilidad']),
+            403,
+            'Solo Administración, Contabilidad o Administrador puede solicitar la anulación de un vehículo.',
+        );
 
         $validated = $request->validate([
             'motivo' => ['required', 'string', 'min:5', 'max:2000'],
@@ -1673,22 +1911,23 @@ class InventarioVehiculoController extends Controller
 
         try {
             DB::transaction(function () use ($vehiculo, $validated, $rutaFactura, $datosOcr, $usuario): void {
-                $asientoExistente = AsientoContable::query()
-                    ->where('id_vehiculo', $vehiculo->id_vehiculo)
-                    ->where('origen_modulo', 'Ventas')
-                    ->latest('id')
-                    ->lockForUpdate()
-                    ->first();
-
                 $venta = Venta::query()
-                    ->with('cliente:id_cliente,nombre_completo')
+                    ->with('cliente:id_cliente,nombre,apellido')
                     ->where('id_vehiculo', $vehiculo->id_vehiculo)
                     ->latest('id_venta')
                     ->first();
 
+                $asientoFacturaExistente = $venta !== null
+                    ? AsientoContable::query()
+                        ->where('referencia_tabla', 'ventas_facturas')
+                        ->where('referencia_id', $venta->id_venta)
+                        ->lockForUpdate()
+                        ->first()
+                    : null;
+
                 $totalFallback = round(
                     (float) ($validated['total_factura']
-                        ?? ($asientoExistente?->total_factura
+                        ?? ($asientoFacturaExistente?->total_factura
                             ?? ($venta?->precio_venta ?: ($venta?->precio_acordado ?: ($vehiculo->precio_final ?: 0))))),
                     2,
                 );
@@ -1696,8 +1935,8 @@ class InventarioVehiculoController extends Controller
                 app(ContabilidadService::class)->registrarDesdeModulo([
                     'tipo_movimiento' => 'ingreso',
                     'origen_modulo' => 'Ventas',
-                    'referencia_tabla' => $asientoExistente?->referencia_tabla ?? 'ventas_facturas',
-                    'referencia_id' => $asientoExistente?->referencia_id ?? $venta?->id_venta,
+                    'referencia_tabla' => 'ventas_facturas',
+                    'referencia_id' => $venta?->id_venta,
                     'id_vehiculo' => $vehiculo->id_vehiculo,
                     'user_id' => $usuario->id,
                     'numero_factura' => $validated['numero_factura'] ?? null,
@@ -1710,13 +1949,13 @@ class InventarioVehiculoController extends Controller
                     'porcentaje_iva' => isset($validated['porcentaje_iva']) ? (float) $validated['porcentaje_iva'] : null,
                     'valor_iva' => isset($validated['valor_iva']) ? (float) $validated['valor_iva'] : null,
                     'total_factura' => $totalFallback,
-                    'numero_comprobante' => $asientoExistente?->numero_comprobante,
-                    'fecha_hora_comprobante' => $asientoExistente?->fecha_hora_comprobante?->toDateTimeString(),
-                    'nombre_pagador' => $asientoExistente?->nombre_pagador ?? $venta?->cliente?->nombre_completo,
+                    'numero_comprobante' => $asientoFacturaExistente?->numero_comprobante,
+                    'fecha_hora_comprobante' => $asientoFacturaExistente?->fecha_hora_comprobante?->toDateTimeString(),
+                    'nombre_pagador' => $asientoFacturaExistente?->nombre_pagador ?? $venta?->cliente?->nombre_completo,
                     'ruta_factura' => $rutaFactura,
-                    'ruta_comprobante' => $asientoExistente?->ruta_comprobante,
-                    'estado' => $asientoExistente?->estado ?? AsientoContable::ESTADO_PAGADO,
-                    'datos_ocr_json' => $datosOcr ?? $asientoExistente?->datos_ocr_json,
+                    'ruta_comprobante' => $asientoFacturaExistente?->ruta_comprobante,
+                    'estado' => $asientoFacturaExistente?->estado ?? AsientoContable::ESTADO_PAGADO,
+                    'datos_ocr_json' => $datosOcr ?? $asientoFacturaExistente?->datos_ocr_json,
                 ]);
 
                 $tipoMov = Tipo_movimiento::firstOrCreate(['nombre' => 'Factura de Venta Cargada']);

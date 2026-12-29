@@ -5,6 +5,7 @@ namespace App\Services\Costos;
 use App\Models\AlistamientoPreparacionServicio;
 use App\Models\CostoVehiculo;
 use App\Models\MultaVehiculo;
+use App\Models\OrdenPagoProveedor;
 use App\Models\PagoVehiculo;
 use App\Models\SolicitudCompraAlistamiento;
 use App\Models\ValidacionDocumento;
@@ -141,14 +142,29 @@ class CostoVehiculoService
         $placas = $vehiculosPorPlaca->keys()->all();
         $placasAfectadas = [];
 
-        // 1. Compras saldadas (solicitudes_compra_alistamiento)
+        // 1. Compras saldadas de repuestos/herramientas (solicitudes_compra_alistamiento — excluye servicios y desvinculados)
         if (Schema::hasTable('solicitudes_compra_alistamiento')) {
-            $compras = SolicitudCompraAlistamiento::query()
+            $comprasQuery = SolicitudCompraAlistamiento::query()
                 ->whereIn('id_vehiculo', $placas)
                 ->where('estado', 'comprado')
                 ->whereNotNull('monto_final')
-                ->where('monto_final', '>', 0)
-                ->get();
+                ->where('monto_final', '>', 0);
+
+            if (Schema::hasColumn('solicitudes_compra_alistamiento', 'categoria_solicitud')) {
+                $comprasQuery->where(static function ($q): void {
+                    $q->whereNull('categoria_solicitud')
+                        ->orWhere('categoria_solicitud', '!=', SolicitudCompraAlistamiento::CATEGORIA_SERVICIO);
+                });
+            }
+
+            if (Schema::hasColumn('solicitudes_compra_alistamiento', 'desvinculado_logico')) {
+                $comprasQuery->where(static function ($q): void {
+                    $q->whereNull('desvinculado_logico')
+                        ->orWhere('desvinculado_logico', false);
+                });
+            }
+
+            $compras = $comprasQuery->get();
 
             foreach ($compras as $sol) {
                 $vehiculo = $vehiculosPorPlaca->get($sol->id_vehiculo);
@@ -350,6 +366,71 @@ class CostoVehiculoService
                         'lectura_manual_forzada' => (bool) $srv->lectura_manual_forzada,
                         'datos_ocr_json' => is_array($srv->datos_ocr_json) ? $srv->datos_ocr_json : null,
                         'observaciones' => $srv->descripcion_trabajo,
+                    ],
+                );
+                $placasAfectadas[$vehiculo->id_vehiculo] = true;
+            }
+        }
+
+        // 5. Órdenes de pago del vehículo en Pago a Proveedores (notaría, matrícula y proveedor, excluyendo SRI mensual)
+        if (Schema::hasTable('ordenes_pago_proveedores')) {
+            $ordenesPago = OrdenPagoProveedor::query()
+                ->whereIn('vehiculo_id', $placas)
+                ->where('estado', '!=', OrdenPagoProveedor::ESTADO_ANULADO)
+                ->where('categoria_pago', '!=', OrdenPagoProveedor::CATEGORIA_IMPUESTOS_SRI)
+                ->whereNotNull('monto')
+                ->where('monto', '>', 0)
+                ->get();
+
+            $idsOrdenesVigentes = $ordenesPago->pluck('id')->all();
+
+            // Limpiar registros de órdenes que hayan sido anuladas o reducidas a $0
+            $costosObsoletos = CostoVehiculo::query()
+                ->whereIn('id_vehiculo', $placas)
+                ->where('origen_modulo', 'Pago a Proveedores')
+                ->when($idsOrdenesVigentes !== [], static fn ($q) => $q->whereNotIn('referencia_origen_id', $idsOrdenesVigentes))
+                ->get(['id', 'id_vehiculo']);
+
+            foreach ($costosObsoletos as $obsoleto) {
+                $placasAfectadas[$obsoleto->id_vehiculo] = true;
+                $obsoleto->delete();
+            }
+
+            foreach ($ordenesPago as $orden) {
+                $vehiculo = $vehiculosPorPlaca->get($orden->vehiculo_id);
+                if ($vehiculo === null) {
+                    continue;
+                }
+
+                // Las órdenes de categoría 'proveedor' corresponden a la adquisición del vehículo
+                // y se marcan con CATEGORIA_ADQUISICION para evitar duplicar vehiculos.costo_adquisicion.
+                $categoriaCosto = $orden->categoria_pago === OrdenPagoProveedor::CATEGORIA_PROVEEDOR
+                    ? self::CATEGORIA_ADQUISICION
+                    : 'Trámites / Matrícula / Multas';
+
+                $fechaPago = $orden->fecha_pago?->format('Y-m-d')
+                    ?? $orden->fecha_emision?->format('Y-m-d')
+                    ?? now()->format('Y-m-d');
+
+                $etiquetaEstado = $orden->estado === OrdenPagoProveedor::ESTADO_PAGADO ? 'Pagada' : 'Pendiente';
+                $conceptoBase = trim((string) ($orden->concepto ?: "Orden de pago {$orden->numero_orden}"));
+                $concepto = "{$conceptoBase} ({$orden->numero_orden} · {$etiquetaEstado})";
+
+                CostoVehiculo::query()->updateOrCreate(
+                    [
+                        'id_vehiculo' => $vehiculo->id_vehiculo,
+                        'origen_modulo' => 'Pago a Proveedores',
+                        'referencia_origen_id' => (int) $orden->id,
+                    ],
+                    [
+                        'user_id' => $orden->pagado_por ?? $orden->creado_por,
+                        'proveedor_id' => $orden->proveedor_id,
+                        'categoria' => $categoriaCosto,
+                        'concepto' => mb_substr($concepto, 0, 255),
+                        'monto' => round((float) $orden->monto, 2),
+                        'fecha_pago' => $fechaPago,
+                        'ruta_comprobante' => $orden->ruta_comprobante_pago,
+                        'observaciones' => $orden->observaciones,
                     ],
                 );
                 $placasAfectadas[$vehiculo->id_vehiculo] = true;

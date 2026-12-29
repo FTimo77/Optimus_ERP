@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\NotariaTarifa;
 use App\Models\Patio;
+use App\Models\Proveedor;
 use App\Models\ProveedorAlistamiento;
 use App\Models\ProveedorAlistamientoTarifa;
 use Illuminate\Http\RedirectResponse;
@@ -220,7 +221,7 @@ class AdminCatalogosController extends Controller
         'proveedores_limpieza_interiores' => 'limpieza_interiores',
     ];
 
-    public function index(): Response
+    public function index(Request $request): Response
     {
         $catalogos = [];
 
@@ -321,6 +322,9 @@ class AdminCatalogosController extends Controller
                             ->values();
                         $item['tarifas'] = $listaTarifasNotaria->all();
                         $item['tarifas_activas_count'] = $listaTarifasNotaria->where('activo', true)->count();
+                        $item['proveedor_id'] = property_exists($fila, 'proveedor_id') && $fila->proveedor_id !== null
+                            ? (int) $fila->proveedor_id
+                            : null;
                     }
 
                     return $item;
@@ -340,6 +344,11 @@ class AdminCatalogosController extends Controller
             ];
         }
 
+        $catalogoSolicitado = trim((string) $request->query('catalogo', ''));
+        if ($catalogoSolicitado !== '' && isset($catalogos[$catalogoSolicitado])) {
+            $catalogos = [$catalogoSolicitado => $catalogos[$catalogoSolicitado]] + $catalogos;
+        }
+
         return Inertia::render('Admin/Catalogos/Index', [
             'catalogos' => $catalogos,
             'clasesVehiculo' => $clasesVehiculo,
@@ -354,7 +363,7 @@ class AdminCatalogosController extends Controller
         [$datos, $tarifas] = $this->validarYConstruirDatos($request, $catalogo, $meta);
         $rubroTarifa = self::RUBRO_TARIFA_MAP[$catalogo] ?? null;
 
-        DB::transaction(function () use ($catalogo, $meta, $datos, $tarifas, $rubroTarifa): void {
+        DB::transaction(function () use ($request, $catalogo, $meta, $datos, $tarifas, $rubroTarifa): void {
             $ahora = now();
             if (Schema::hasColumn($meta['tabla'], 'created_at')) {
                 $datos['created_at'] = $ahora;
@@ -367,8 +376,11 @@ class AdminCatalogosController extends Controller
 
             if ($rubroTarifa !== null && $tarifas !== null) {
                 $this->sincronizarTarifasProveedor($rubroTarifa, $nuevoId, $tarifas);
-            } elseif ($catalogo === 'notarias' && $tarifas !== null) {
-                $this->sincronizarTarifasNotaria($nuevoId, $tarifas);
+            } elseif ($catalogo === 'notarias') {
+                if ($tarifas !== null) {
+                    $this->sincronizarTarifasNotaria($nuevoId, $tarifas);
+                }
+                $this->sincronizarProveedorDesdeNotaria($nuevoId, $datos, $request);
             }
         });
 
@@ -387,7 +399,7 @@ class AdminCatalogosController extends Controller
         [$datos, $tarifas] = $this->validarYConstruirDatos($request, $catalogo, $meta, $id);
         $rubroTarifa = self::RUBRO_TARIFA_MAP[$catalogo] ?? null;
 
-        DB::transaction(function () use ($catalogo, $meta, $id, $datos, $tarifas, $rubroTarifa): void {
+        DB::transaction(function () use ($request, $catalogo, $meta, $id, $datos, $tarifas, $rubroTarifa): void {
             if (Schema::hasColumn($meta['tabla'], 'updated_at')) {
                 $datos['updated_at'] = now();
             }
@@ -399,8 +411,11 @@ class AdminCatalogosController extends Controller
 
             if ($rubroTarifa !== null && $tarifas !== null) {
                 $this->sincronizarTarifasProveedor($rubroTarifa, $id, $tarifas);
-            } elseif ($catalogo === 'notarias' && $tarifas !== null) {
-                $this->sincronizarTarifasNotaria($id, $tarifas);
+            } elseif ($catalogo === 'notarias') {
+                if ($tarifas !== null) {
+                    $this->sincronizarTarifasNotaria($id, $tarifas);
+                }
+                $this->sincronizarProveedorDesdeNotaria($id, $datos, $request);
             }
         });
 
@@ -492,6 +507,8 @@ class AdminCatalogosController extends Controller
             $reglas['direccion'] = ['nullable', 'string', 'max:255'];
             $reglas['telefono'] = ['nullable', 'string', 'max:40'];
             $reglas['correo'] = ['nullable', 'email', 'max:120'];
+            $reglas['retencion_ir_id'] = ['nullable', 'integer', 'exists:configuracion_retenciones,id'];
+            $reglas['retencion_iva_id'] = ['nullable', 'integer', 'exists:configuracion_retenciones,id'];
             $reglas['tarifas_notaria'] = ['nullable', 'array', 'max:50'];
             $reglas['tarifas_notaria.*.concepto'] = ['required', 'string', 'max:150'];
             $reglas['tarifas_notaria.*.monto'] = ['required', 'numeric', 'min:0', 'max:99999999.99'];
@@ -721,6 +738,115 @@ class AdminCatalogosController extends Controller
             ->where('notaria_id', $notariaId)
             ->when($idsConservar !== [], static fn ($q) => $q->whereNotIn('id', $idsConservar))
             ->delete();
+    }
+
+    /**
+     * Crea o sincroniza el registro independiente en `proveedores` (`tipo = 'Notaria'`)
+     * vinculado a la notaría para permitir retenciones propias (`retencion_ir_id`, `retencion_iva_id`)
+     * y gestión de anticipos a favor (`proveedor_anticipos_favor`).
+     *
+     * @param  array<string, mixed>  $datosNotaria
+     */
+    private function sincronizarProveedorDesdeNotaria(int $notariaId, array $datosNotaria, Request $request): void
+    {
+        if (! Schema::hasTable('proveedores')) {
+            return;
+        }
+
+        $tieneColumnaProveedorId = Schema::hasColumn('notarias', 'proveedor_id');
+        $proveedorExistenteId = $tieneColumnaProveedorId
+            ? DB::table('notarias')->where('id', $notariaId)->value('proveedor_id')
+            : null;
+
+        $rucLimpio = strtoupper(preg_replace('/[^0-9A-Za-z]/', '', (string) ($datosNotaria['ruc'] ?? '')) ?? '');
+        $nombreNotaria = trim((string) ($datosNotaria['nombre'] ?? ''));
+
+        $proveedor = null;
+        if ($proveedorExistenteId !== null) {
+            $proveedor = Proveedor::query()->find((int) $proveedorExistenteId);
+        }
+
+        if ($proveedor === null && $rucLimpio !== '') {
+            $proveedor = Proveedor::query()
+                ->where('tipo', 'Notaria')
+                ->where('ruc_cedula', $rucLimpio)
+                ->first();
+        }
+
+        if ($proveedor === null && $nombreNotaria !== '') {
+            $proveedor = Proveedor::query()
+                ->where('tipo', 'Notaria')
+                ->where('nombre', $nombreNotaria)
+                ->first();
+        }
+
+        $rucFinal = strlen($rucLimpio) >= 6
+            ? substr($rucLimpio, 0, 20)
+            : 'NOTARIA'.str_pad((string) $notariaId, 5, '0', STR_PAD_LEFT);
+
+        $rucOcupadoPorOtro = Proveedor::query()
+            ->where('ruc_cedula', $rucFinal)
+            ->when($proveedor !== null, static fn ($q) => $q->where('id_proveedor', '!=', $proveedor->id_proveedor))
+            ->exists();
+
+        if ($rucOcupadoPorOtro) {
+            $sufijo = 'N'.$notariaId;
+            $rucFinal = substr($rucFinal, 0, max(1, 20 - strlen($sufijo))).$sufijo;
+        }
+
+        $telefono = isset($datosNotaria['telefono']) && trim((string) $datosNotaria['telefono']) !== ''
+            ? substr(trim((string) $datosNotaria['telefono']), 0, 30)
+            : null;
+        $correo = isset($datosNotaria['correo']) && trim((string) $datosNotaria['correo']) !== ''
+            ? substr(trim((string) $datosNotaria['correo']), 0, 120)
+            : null;
+        $direccion = isset($datosNotaria['direccion']) && trim((string) $datosNotaria['direccion']) !== ''
+            ? substr(trim((string) $datosNotaria['direccion']), 0, 255)
+            : ($proveedor?->direccion ?: 'Sin dirección registrada');
+        $ciudad = isset($datosNotaria['ciudad']) && trim((string) $datosNotaria['ciudad']) !== ''
+            ? substr(trim((string) $datosNotaria['ciudad']), 0, 100)
+            : null;
+
+        $atributos = [
+            'tipo' => 'Notaria',
+            'es_tipo_banco' => false,
+            'notaria_id' => null,
+            'ruc_cedula' => $rucFinal,
+            'nombre' => substr($nombreNotaria !== '' ? $nombreNotaria : "Notaría #{$notariaId}", 0, 150),
+            'telefono' => $telefono,
+            'email' => $correo,
+            'direccion' => $direccion,
+            'ciudad' => $ciudad,
+        ];
+
+        if (Schema::hasColumn('proveedores', 'cedula')) {
+            $atributos['cedula'] = $rucFinal;
+        }
+        if (Schema::hasColumn('proveedores', 'correo')) {
+            $atributos['correo'] = $correo;
+        }
+        if ($request->has('retencion_ir_id') && Schema::hasColumn('proveedores', 'retencion_ir_id')) {
+            $atributos['retencion_ir_id'] = $request->filled('retencion_ir_id')
+                ? (int) $request->input('retencion_ir_id')
+                : null;
+        }
+        if ($request->has('retencion_iva_id') && Schema::hasColumn('proveedores', 'retencion_iva_id')) {
+            $atributos['retencion_iva_id'] = $request->filled('retencion_iva_id')
+                ? (int) $request->input('retencion_iva_id')
+                : null;
+        }
+
+        if ($proveedor !== null) {
+            $proveedor->update($atributos);
+        } else {
+            $proveedor = Proveedor::query()->create($atributos);
+        }
+
+        if ($tieneColumnaProveedorId && $proveedor !== null) {
+            DB::table('notarias')
+                ->where('id', $notariaId)
+                ->update(['proveedor_id' => $proveedor->id_proveedor]);
+        }
     }
 
     /**

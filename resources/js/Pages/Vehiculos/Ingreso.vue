@@ -69,6 +69,7 @@ const form = useForm({
     id_tipo_combustible: '',
     id_transmision: '',
     id_proveedor: '',
+    es_ingreso_lote: true,
     lugar_retiro: '',
     cantidad_llaves_confirmadas: 0,
     modelo: '',
@@ -84,6 +85,31 @@ const form = useForm({
     forma_pago: '',
     imagenes: [],
 });
+
+const proveedorSeleccionado = computed(() =>
+    (props.proveedores || []).find((p) => Number(p.id_proveedor) === Number(form.id_proveedor)) || null,
+);
+
+const lugaresRetiroProveedor = computed(() => {
+    const lugares = proveedorSeleccionado.value?.lugares_retiro;
+    if (!Array.isArray(lugares)) {
+        return [];
+    }
+
+    return lugares
+        .map((l) => String(l ?? '').trim())
+        .filter((l) => l.length > 0);
+});
+
+watch(
+    () => form.id_proveedor,
+    () => {
+        const opciones = lugaresRetiroProveedor.value;
+        if (!opciones.includes(form.lugar_retiro)) {
+            form.lugar_retiro = opciones.length === 1 ? opciones[0] : '';
+        }
+    },
+);
 
 const erroresImagenes = computed(() =>
     Object.entries(form.errors)
@@ -294,6 +320,9 @@ const enviarFormulario = () => {
     }
 
     form.categoria_ingreso = categoriaSeleccionada.value || 'particular';
+    if (form.categoria_ingreso === 'empresa') {
+        form.forma_pago = '';
+    }
     form.post(route('vehiculos.store'), {
         onSuccess: () => {
             form.reset();
@@ -362,12 +391,13 @@ watch(categoriaSeleccionada, (nuevaCategoria) => {
     form.categoria_ingreso = nuevaCategoria;
     form.validacion_id = null;
     form.documento_matricula = null;
-    if (nuevaCategoria !== 'particular' && nuevaCategoria !== 'empresa') {
-        form.forma_pago = '';
-    }
     if (nuevaCategoria !== 'particular') {
+        form.forma_pago = '';
         form.tiene_descuento_multas = false;
         form.descuento_multas = '';
+    }
+    if (nuevaCategoria === 'empresa') {
+        form.es_ingreso_lote = true;
     }
     form.clearErrors();
     errorAuditoria.value = '';
@@ -1949,9 +1979,9 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                         <p v-else-if="form.errors.descuento_multas" class="mt-1 text-xs text-red-300">{{ form.errors.descuento_multas }}</p>
                                     </div>
                                 </div>
-                                <div v-if="categoriaSeleccionada === 'particular' || categoriaSeleccionada === 'empresa'">
+                                <div v-if="categoriaSeleccionada === 'particular'">
                                     <label for="forma-pago-auditoria" class="block text-sm font-medium text-gray-200">
-                                        {{ categoriaSeleccionada === 'empresa' ? 'Método de pago *' : 'Forma de Pago *' }}
+                                        Forma de Pago *
                                     </label>
                                     <select
                                         id="forma-pago-auditoria"
@@ -1961,9 +1991,8 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     >
                                         <option value="" disabled>Seleccione método de pago...</option>
                                         <option value="contado">De contado</option>
-                                        <option v-if="categoriaSeleccionada === 'empresa'" value="cuotas">Por cuotas</option>
-                                        <option value="credito">{{ categoriaSeleccionada === 'empresa' ? 'A crédito' : 'Crédito' }}</option>
-                                        <option v-if="categoriaSeleccionada === 'particular'" value="cuotas_contado">Cuotas de contado</option>
+                                        <option value="credito">Crédito</option>
+                                        <option value="cuotas_contado">Cuotas de contado</option>
                                     </select>
                                     <p v-if="form.errors.forma_pago" class="mt-1 text-xs text-red-300">{{ form.errors.forma_pago }}</p>
                                 </div>
@@ -2247,15 +2276,45 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 <label for="nuevos-lugar-retiro" class="block text-sm font-medium text-gray-800">
                                     Lugar a retirar el vehículo *
                                 </label>
-                                <input
+                                <select
                                     id="nuevos-lugar-retiro"
                                     v-model="form.lugar_retiro"
-                                    type="text"
-                                    maxlength="255"
                                     required
-                                    placeholder="Ej. Agencia / Patio Matriz / Bodega Importadora"
-                                    class="mt-1 block w-full rounded-md border-gray-300 bg-white text-sm shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
-                                />
+                                    :disabled="!form.id_proveedor || !lugaresRetiroProveedor.length"
+                                    class="mt-1 block w-full rounded-md border-gray-300 bg-white text-sm shadow-sm focus:border-yellow-500 focus:ring-yellow-500 disabled:cursor-not-allowed disabled:bg-gray-100"
+                                >
+                                    <option value="" disabled>
+                                        {{
+                                            !form.id_proveedor
+                                                ? 'Seleccione primero un proveedor...'
+                                                : lugaresRetiroProveedor.length
+                                                    ? 'Seleccione un lugar de retiro...'
+                                                    : 'Sin lugares de retiro configurados en este proveedor'
+                                        }}
+                                    </option>
+                                    <option
+                                        v-for="(lugar, idx) in lugaresRetiroProveedor"
+                                        :key="`nuevo-lugar-${idx}`"
+                                        :value="lugar"
+                                    >
+                                        {{ lugar }}
+                                    </option>
+                                </select>
+                                <p
+                                    v-if="form.id_proveedor && !lugaresRetiroProveedor.length"
+                                    class="mt-1 text-xs text-amber-700"
+                                >
+                                    Este proveedor no tiene lugares de retiro registrados. Edítalo en
+                                    <a
+                                        :href="route('proveedores.index')"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="font-bold underline hover:text-amber-900"
+                                    >
+                                        Proveedores ↗
+                                    </a>
+                                    y recarga la página.
+                                </p>
                                 <p v-if="form.errors.lugar_retiro" class="mt-1 text-xs text-red-600">
                                     {{ form.errors.lugar_retiro }}
                                 </p>
@@ -2360,8 +2419,8 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 </a>
                             </div>
 
-                            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <div>
+                            <div class="grid grid-cols-1 gap-4 md:grid-cols-12">
+                                <div class="md:col-span-5">
                                     <label for="empresa-proveedor" class="block text-sm font-medium text-gray-800">
                                         Proveedor *
                                     </label>
@@ -2388,19 +2447,82 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     </p>
                                 </div>
 
-                                <div>
+                                <div class="md:col-span-3">
+                                    <span class="block text-sm font-medium text-gray-800">
+                                        Modalidad de agrupación
+                                    </span>
+                                    <label
+                                        for="empresa-es-ingreso-lote"
+                                        class="mt-1 flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 transition"
+                                        :class="
+                                            form.es_ingreso_lote
+                                                ? 'border-indigo-300 bg-indigo-50/70'
+                                                : 'border-amber-300 bg-amber-50/80'
+                                        "
+                                    >
+                                        <input
+                                            id="empresa-es-ingreso-lote"
+                                            v-model="form.es_ingreso_lote"
+                                            type="checkbox"
+                                            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                                        />
+                                        <span class="text-xs leading-snug">
+                                            <span class="block font-bold text-gray-900">
+                                                Ingreso por lote
+                                            </span>
+                                            <span class="mt-0.5 block text-[11px] text-gray-600">
+                                                Si se desmarca, en Documentos se permitirá subir comprobante de pago y dejar la factura pendiente.
+                                            </span>
+                                        </span>
+                                    </label>
+                                    <p v-if="form.errors.es_ingreso_lote" class="mt-1 text-xs text-red-600">
+                                        {{ form.errors.es_ingreso_lote }}
+                                    </p>
+                                </div>
+
+                                <div class="md:col-span-4">
                                     <label for="empresa-lugar-retiro" class="block text-sm font-medium text-gray-800">
                                         Lugar a retirar el vehículo *
                                     </label>
-                                    <input
+                                    <select
                                         id="empresa-lugar-retiro"
                                         v-model="form.lugar_retiro"
-                                        type="text"
-                                        maxlength="255"
                                         required
-                                        placeholder="Ej. Patio Guayaquil Norte / Concesionario Matriz"
-                                        class="mt-1 block w-full rounded-md border-gray-300 bg-white text-sm shadow-sm focus:border-yellow-500 focus:ring-yellow-500"
-                                    />
+                                        :disabled="!form.id_proveedor || !lugaresRetiroProveedor.length"
+                                        class="mt-1 block w-full rounded-md border-gray-300 bg-white text-sm shadow-sm focus:border-yellow-500 focus:ring-yellow-500 disabled:cursor-not-allowed disabled:bg-gray-100"
+                                    >
+                                        <option value="" disabled>
+                                            {{
+                                                !form.id_proveedor
+                                                    ? 'Seleccione primero un proveedor...'
+                                                    : lugaresRetiroProveedor.length
+                                                        ? 'Seleccione un lugar de retiro...'
+                                                        : 'Sin lugares de retiro configurados en este proveedor'
+                                            }}
+                                        </option>
+                                        <option
+                                            v-for="(lugar, idx) in lugaresRetiroProveedor"
+                                            :key="`empresa-lugar-${idx}`"
+                                            :value="lugar"
+                                        >
+                                            {{ lugar }}
+                                        </option>
+                                    </select>
+                                    <p
+                                        v-if="form.id_proveedor && !lugaresRetiroProveedor.length"
+                                        class="mt-1 text-xs text-amber-700"
+                                    >
+                                        Este proveedor no tiene lugares de retiro registrados. Edítalo en
+                                        <a
+                                            :href="route('proveedores.index')"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            class="font-bold underline hover:text-amber-900"
+                                        >
+                                            Proveedores ↗
+                                        </a>
+                                        y recarga la página.
+                                    </p>
                                     <p v-if="form.errors.lugar_retiro" class="mt-1 text-xs text-red-600">
                                         {{ form.errors.lugar_retiro }}
                                     </p>
@@ -2695,9 +2817,9 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                     <p v-else-if="form.errors.descuento_multas" class="mt-1 text-xs text-red-600">{{ form.errors.descuento_multas }}</p>
                                 </div>
                             </div>
-                            <div v-if="categoriaSeleccionada === 'particular' || categoriaSeleccionada === 'empresa'">
+                            <div v-if="categoriaSeleccionada === 'particular'">
                                 <label for="forma-pago-manual" class="block text-sm font-medium text-gray-700">
-                                    {{ categoriaSeleccionada === 'empresa' ? 'Método de pago *' : 'Forma de Pago *' }}
+                                    Forma de Pago *
                                 </label>
                                 <select
                                     id="forma-pago-manual"
@@ -2707,9 +2829,8 @@ const onAuditoriaError = ({ message, manualReviewAvailable, file }) => {
                                 >
                                     <option value="" disabled>Seleccione método de pago...</option>
                                     <option value="contado">De contado</option>
-                                    <option v-if="categoriaSeleccionada === 'empresa'" value="cuotas">Por cuotas</option>
-                                    <option value="credito">{{ categoriaSeleccionada === 'empresa' ? 'A crédito' : 'Crédito' }}</option>
-                                    <option v-if="categoriaSeleccionada === 'particular'" value="cuotas_contado">Cuotas de contado</option>
+                                    <option value="credito">Crédito</option>
+                                    <option value="cuotas_contado">Cuotas de contado</option>
                                 </select>
                                 <p v-if="form.errors.forma_pago" class="mt-1 text-xs text-red-600">{{ form.errors.forma_pago }}</p>
                             </div>

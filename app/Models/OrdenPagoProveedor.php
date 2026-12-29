@@ -18,6 +18,8 @@ class OrdenPagoProveedor extends Model
 
     public const CATEGORIA_NOTARIA = 'notaria';
 
+    public const CATEGORIA_MATRICULA = 'matricula';
+
     public const CATEGORIA_IMPUESTOS_SRI = 'impuestos_sri';
 
     /**
@@ -26,6 +28,7 @@ class OrdenPagoProveedor extends Model
     public const CATEGORIAS = [
         self::CATEGORIA_PROVEEDOR,
         self::CATEGORIA_NOTARIA,
+        self::CATEGORIA_MATRICULA,
         self::CATEGORIA_IMPUESTOS_SRI,
     ];
 
@@ -55,6 +58,7 @@ class OrdenPagoProveedor extends Model
         'retencion',
         'categoria_pago',
         'monto',
+        'monto_referencia',
         'estado',
         'fecha_emision',
         'fecha_pago',
@@ -74,6 +78,7 @@ class OrdenPagoProveedor extends Model
             'iva' => 'decimal:2',
             'retencion' => 'decimal:2',
             'monto' => 'decimal:2',
+            'monto_referencia' => 'decimal:2',
             'fecha_emision' => 'datetime',
             'fecha_pago' => 'datetime',
         ];

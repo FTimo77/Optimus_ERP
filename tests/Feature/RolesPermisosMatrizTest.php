@@ -115,4 +115,75 @@ class RolesPermisosMatrizTest extends TestCase
         $this->actingAs($conductor)->get(route('vehiculos.create'))->assertForbidden();
         $this->actingAs($conductor)->post(route('vehiculos.store'), [])->assertForbidden();
     }
+
+    public function test_administrador_puede_crear_usuarios_compras_y_vendedor_jefe_patio_y_pueden_iniciar_sesion(): void
+    {
+        $admin = User::factory()->create();
+        $admin->assignRole('Administrador');
+
+        $vendedorSinPermiso = User::factory()->create();
+        $vendedorSinPermiso->assignRole('Vendedor');
+
+        $patioNorte = \App\Models\Patio::firstOrCreate(['nombre' => 'Patio Norte']);
+        $patioSur = \App\Models\Patio::firstOrCreate(['nombre' => 'Patio Sur']);
+
+        // 1. No-administrador recibe 403
+        $this->actingAs($vendedorSinPermiso)
+            ->post(route('usuarios.store'), [
+                'name' => 'Intruso',
+                'email' => 'intruso@erp.test',
+                'password' => 'Password123!',
+                'password_confirmation' => 'Password123!',
+                'role' => 'Compras',
+            ])
+            ->assertForbidden();
+
+        // 2. Admin crea usuario con rol Compras
+        $this->actingAs($admin)
+            ->post(route('usuarios.store'), [
+                'name' => 'Ana Compras',
+                'email' => 'ana.compras@erp.test',
+                'password' => 'Password123!',
+                'password_confirmation' => 'Password123!',
+                'role' => 'Compras',
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $userCompras = User::where('email', 'ana.compras@erp.test')->firstOrFail();
+        $this->assertTrue($userCompras->hasRole('Compras'));
+        $this->assertFalse($userCompras->es_jefe_patio);
+
+        // 3. Admin crea usuario Vendedor con Jefe de Patio y 2 patios asignados
+        $this->actingAs($admin)
+            ->post(route('usuarios.store'), [
+                'name' => 'Carlos Jefe',
+                'email' => 'carlos.jefe@erp.test',
+                'password' => 'Password123!',
+                'password_confirmation' => 'Password123!',
+                'role' => 'Vendedor',
+                'es_jefe_patio' => true,
+                'patio_ids' => [$patioNorte->id_patio, $patioSur->id_patio],
+            ])
+            ->assertRedirect()
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('success');
+
+        $userJefe = User::where('email', 'carlos.jefe@erp.test')->firstOrFail();
+        $this->assertTrue($userJefe->hasRole('Vendedor'));
+        $this->assertTrue($userJefe->es_jefe_patio);
+        $this->assertEqualsCanonicalizing(
+            [$patioNorte->id_patio, $patioSur->id_patio],
+            $userJefe->patiosACargo()->pluck('patios.id_patio')->map(static fn ($id): int => (int) $id)->all(),
+        );
+
+        // 4. Ambos aparecen en /usuarios y pueden iniciar sesión y acceder a sus módulos
+        $this->actingAs($admin)
+            ->get(route('usuarios.index'))
+            ->assertOk();
+
+        $this->actingAs($userCompras)->get(route('compras.index'))->assertOk();
+        $this->actingAs($userJefe)->get(route('mis-ventas.index'))->assertOk();
+    }
 }
